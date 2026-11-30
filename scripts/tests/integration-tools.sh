@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# cspell:ignore doub duplicacy flock gilbertchen mktemp txz
-# Prints the paths of the duplicacy CLIs that the integration tests restore with as
-# NAME=value lines, fit for "${GITHUB_ENV}" and for export: MEGA_DOUB_IT_UPSTREAM, the
-# release of gilbertchen/duplicacy, and MEGA_DOUB_IT_PATCHED, the patched build of
-# update-graves. Each CLI is downloaded into RUNNER_TEMP, or /tmp without it, only when
-# it is not there yet or does not match its SHA256 below, which is checked at every run.
-# The cache directory and its path must be closed for changes by users but root and the
-# current one; the printed paths are canonical.
+# cspell:ignore doub duplicacy flock gilbertchen mktemp rustfs txz unzip
+# Prints the paths of the tools of the integration tests as NAME=value lines, fit for
+# "${GITHUB_ENV}" and for export.
 set -euo pipefail
+# The duplicacy CLIs that the tests restore with: MEGA_DOUB_IT_UPSTREAM, the release of
+# gilbertchen/duplicacy, and MEGA_DOUB_IT_PATCHED, the patched build of update-graves.
 upstream_url='https://github.com/gilbertchen/duplicacy/releases/download/v3.3.1'
 upstream_name='duplicacy_linux_x64_3.3.1'
 upstream_sha256='3ab76827dded13cf935a1886216145e6'  # DevSkim: ignore DS173237
@@ -19,7 +16,21 @@ patched_sha256='b90a607c25a912347f13cf15d0f97525'      # DevSkim: ignore DS17323
 patched_sha256+='77eac4739636f9b1399bf0e16e641ea5'     # DevSkim: ignore DS173237
 patched_bin_sha256='763b4d60f360678daf83e42c2eb97306'  # DevSkim: ignore DS173237
 patched_bin_sha256+='3e33dcb792e22f34f012ef5f8726b734' # DevSkim: ignore DS173237
+# MEGA_DOUB_IT_RUSTFS is the S3 server rustfs. Its name in the cache has the version, so
+# runs of branches with other versions do not replace the binary for each other.
+rustfs_url='https://github.com/rustfs/rustfs/releases/download/1.0.7'
+rustfs_url+='/rustfs-linux-x86_64-musl-v1.0.7.zip'
+rustfs_name='rustfs-1.0.7'
+rustfs_member='rustfs'
+rustfs_sha256='c90a40ba8cdc1468c71029a4d65fdd13'      # DevSkim: ignore DS173237
+rustfs_sha256+='449720183d3a8e00bc61ab09fcd448a5'     # DevSkim: ignore DS173237
+rustfs_bin_sha256='8943cca5bea1735dc924b52b3cdb5f4f'  # DevSkim: ignore DS173237
+rustfs_bin_sha256+='62499dba092f0b74f43e80f5c395fba3' # DevSkim: ignore DS173237
+# Each tool is downloaded into RUNNER_TEMP, or /tmp without it, only when it is not there
+# yet or does not match its SHA256 above, which is checked at every run.
 root="${RUNNER_TEMP:-/tmp}/mega-doub-it-tools"
+# The cache directory and its path must be closed for changes by users but root and the
+# current one; the printed paths are canonical.
 if [[ ! "${root}" =~ ^/[A-Za-z0-9/._-]+$ ]]; then
   echo "integration-tools.sh: [${root}] is not an absolute path of ASCII letters," \
     "digits and '/._-'" >&2
@@ -107,11 +118,12 @@ verified() {
   [[ "${owner}" == "${uid}" ]] && ! ((8#${mode} & 8#022)) &&
     printf '%s  %s\n' "$2" "$1" | sha256sum --check --status
 }
-# fetch <url> <name> <sha256> <bin sha256> puts the executable <name> with the SHA256
-# <bin sha256> into the cache unless it is there. The download of <url> with the SHA256
-# <sha256> is either the executable or a .txz archive that holds it.
+# fetch <url> <name> <sha256> <bin sha256> [member] puts the executable <name> with the
+# SHA256 <bin sha256> into the cache unless it is there.
 fetch() {
-  local url="$1" name="$2" sha256="$3" bin_sha256="$4"
+  local url="$1" name="$2" sha256="$3" bin_sha256="$4" member="${5:-$2}"
+  # The download of <url> with the SHA256 <sha256> is the executable or a .txz or .zip
+  # archive that holds it; the member of a .zip archive is [member], or <name> without.
   if verified "${root}/${name}" "${bin_sha256}"; then
     return
   fi
@@ -125,6 +137,11 @@ fetch() {
   if [[ "${url}" == *.txz ]]; then
     # Under root, tar keeps the archive owner; verified needs the current user.
     tar --no-same-owner -C "${work}" -xJf "${work}/download" "${name}"
+  elif [[ "${url}" == *.zip ]]; then
+    unzip -q -d "${work}" "${work}/download" "${member}"
+    if [[ "${member}" != "${name}" ]]; then
+      mv -T "${work}/${member}" "${work}/${name}"
+    fi
   else
     mv -T "${work}/download" "${work}/${name}"
   fi
@@ -143,5 +160,8 @@ fetch "${upstream_url}/${upstream_name}" "${upstream_name}" "${upstream_sha256}"
   "${upstream_sha256}"
 fetch "${patched_url}/${patched_name}.txz" "${patched_name}" "${patched_sha256}" \
   "${patched_bin_sha256}"
+fetch "${rustfs_url}" "${rustfs_name}" "${rustfs_sha256}" "${rustfs_bin_sha256}" \
+  "${rustfs_member}"
 printf 'MEGA_DOUB_IT_UPSTREAM=%s\n' "${root}/${upstream_name}"
 printf 'MEGA_DOUB_IT_PATCHED=%s\n' "${root}/${patched_name}"
+printf 'MEGA_DOUB_IT_RUSTFS=%s\n' "${root}/${rustfs_name}"

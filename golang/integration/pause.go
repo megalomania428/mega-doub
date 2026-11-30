@@ -3,7 +3,7 @@
 // Package integration is documented in manifest.go.
 package integration
 
-// cspell:ignore clis duplicacy
+// cspell:ignore clis duplicacy rustfs
 
 import (
 	"bufio"
@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -34,17 +35,23 @@ const (
 var pauseTitles = [...]string{"init done", "r1 backup done", "r3 backup done",
 	"exclusive prune done", "r4 upstream restore done"}
 
+// stoppedAt is the title of the pause where the user chose q, or nil. It is shared by
+// the scenarios of the test process, which may run in parallel goroutines.
+var stoppedAt atomic.Pointer[string]
+
 // pauseHint is printed before the pause waits for next or q.
 const pauseHint = "next and Enter – continue, q and Enter – stop"
 
-// pauser shows the pauses on a terminal and reads the key of the user there.
+// pauser shows the pauses on a terminal and reads there the words of the user that end
+// a pause: next and q.
 type pauser struct {
 	in  *bufio.Reader
 	out io.Writer
 }
 
-// pauseBlock is the text that a pause prints before it waits for a key.
+// pauseBlock is the text that a pause prints before it waits for next or q.
 type pauseBlock struct {
+	storage  string   // name of the storage, such as local
 	number   int      // number of the pause from 1 to len(pauseTitles)
 	done     []string // what has been done, the lines indented in the text
 	paths    []string // directories and files as name: value
@@ -171,12 +178,18 @@ func (l shellLine) String() string {
 	return strings.Join(append(parts, l.args...), " ")
 }
 
+// title returns the storage, the number and the name of the pause, such as
+// rustfs 2/5 r1 backup done.
+func (b pauseBlock) title() string {
+	return fmt.Sprintf("%s %d/%d %s", b.storage, b.number, len(pauseTitles),
+		pauseTitles[b.number-1])
+}
+
 // String returns the text of the pause without the hint. Done comes last, next to the
 // hint: the list of commands is long and would push it off the screen.
 func (b pauseBlock) String() string {
 	var text strings.Builder
-	fmt.Fprintf(&text, "\n== %d/%d %s ==\n", b.number, len(pauseTitles),
-		pauseTitles[b.number-1])
+	fmt.Fprintf(&text, "\n== %s ==\n", b.title())
 	for _, section := range []struct {
 		name  string
 		lines []string
@@ -193,8 +206,8 @@ func (b pauseBlock) String() string {
 	return text.String()
 }
 
-// pause prints the block, waits for a key and, at q, stops the scenario: the later steps
-// do not run, see halt.
+// pause prints the block and waits for a word of the user: next goes on, and q stops the
+// scenario, so the later steps do not run, see halt.
 func (s *scenario) pause(t *testing.T, b pauseBlock) {
 	t.Helper()
 	_, err := io.WriteString(s.pauser.out, b.String())
@@ -202,9 +215,25 @@ func (s *scenario) pause(t *testing.T, b pauseBlock) {
 	stop, err := s.pauser.wait()
 	must(t, err)
 	if stop {
-		s.stopped = fmt.Sprintf("stopped at pause %d/%d %s", b.number, len(pauseTitles),
-			pauseTitles[b.number-1])
+		title := b.title()
+		stoppedAt.Store(&title)
+		s.stopped = "stopped at pause " + title
 		t.Fatal(s.stopped)
+	}
+}
+
+// skipper is the part of *testing.T that skipIfStopped uses.
+type skipper interface {
+	Helper()
+	Skip(args ...any)
+}
+
+// skipIfStopped skips the test when the user chose q at a pause of an earlier scenario
+// of the process, so a later scenario neither starts nor waits for input.
+func skipIfStopped(t skipper) {
+	t.Helper()
+	if title := stoppedAt.Load(); title != nil {
+		t.Skip("tests are stopped at pause " + *title)
 	}
 }
 
@@ -220,7 +249,8 @@ func (s *scenario) halt(t *testing.T) {
 // block returns the pause number with the paths and the commands that every pause shows.
 func (s *scenario) block(number int) pauseBlock {
 	return pauseBlock{
-		number: number,
+		storage: s.name,
+		number:  number,
 		paths: []string{
 			"work: " + s.cfg.dir,
 			"copy_dir: " + s.tree.root,
@@ -232,8 +262,8 @@ func (s *scenario) block(number int) pauseBlock {
 	}
 }
 
-// initBlock is the pause after init: the preparation of the scenario and the result of
-// init, the last record of mega-doub.
+// initBlock is the pause after init: the preparation of the scenario with the lines of
+// WithInitDone and the result of init, the last record of mega-doub.
 func (s *scenario) initBlock(recs records) pauseBlock {
 	result := "no log records"
 	if len(recs) > 0 {
@@ -244,6 +274,7 @@ func (s *scenario) initBlock(recs records) pauseBlock {
 	for _, cli := range s.clis {
 		b.done = append(b.done, cli.name+": "+cli.bin)
 	}
+	b.done = append(b.done, s.initDone...)
 	b.done = append(b.done, "init: "+result, "config:")
 	config := strings.TrimSuffix(s.cfg.yaml(), "\n")
 	for _, line := range strings.Split(config, "\n") {

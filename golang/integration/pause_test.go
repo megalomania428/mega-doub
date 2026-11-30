@@ -2,13 +2,16 @@
 
 package integration
 
-// cspell:ignore clis doub duplicacy
+// cspell:ignore clis doub duplicacy rustfs
 
 import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,6 +47,7 @@ const pauseCommand = "cd /work && MEGA_DOUB_IT_PASSWORD=*** /bin/mega-doub backu
 // the pauses read, and one command since the last pause.
 func pauseScenario(journal ...string) *scenario {
 	return &scenario{
+		name:   "local",
 		cfg:    storageConfig{dir: "/work", url: "/storage", snapshotID: "it-local-1"},
 		access: access{snapshotID: "it-local-1"},
 		mega:   &megaDoub{bin: "/bin/mega-doub", config: "/work/mega-doub.yaml"},
@@ -328,11 +332,14 @@ func Test_shellLine_String(t *testing.T) {
 
 func Test_pauseBlock_String(t *testing.T) {
 	type fields struct {
+		storage  string
 		number   int
 		done     []string
 		paths    []string
 		commands []string
 	}
+	paths := []string{"work: /work"}
+	commands := []string{"cd /work && /bin/x"}
 	rest := "Commands since the last pause:\n  cd /work && /bin/x\n" +
 		"Paths:\n  work: /work\nDone:\n"
 	tests := []struct {
@@ -342,38 +349,41 @@ func Test_pauseBlock_String(t *testing.T) {
 	}{
 		{
 			name: "after init",
-			fields: fields{number: 1, done: []string{"init: storage initialized"},
-				paths: []string{"work: /work"}, commands: []string{"cd /work && /bin/x"}},
-			want: "\n== 1/5 init done ==\n" + rest + "  init: storage initialized\n",
+			fields: fields{storage: "local", number: 1,
+				done: []string{"init: storage initialized"}, paths: paths, commands: commands},
+			want: "\n== local 1/5 init done ==\n" + rest + "  init: storage initialized\n",
 		},
 		{
 			name: "after the backup of r1",
-			fields: fields{number: 2, done: []string{"backup: revision 1"},
-				paths: []string{"work: /work"}, commands: []string{"cd /work && /bin/x"}},
-			want: "\n== 2/5 r1 backup done ==\n" + rest + "  backup: revision 1\n",
+			fields: fields{storage: "rustfs", number: 2, done: []string{"backup: revision 1"},
+				paths: paths, commands: commands},
+			want: "\n== rustfs 2/5 r1 backup done ==\n" + rest + "  backup: revision 1\n",
 		},
 		{
 			name: "after the backup of r3",
-			fields: fields{number: 3, done: []string{"backup: revision 3"},
-				paths: []string{"work: /work"}, commands: []string{"cd /work && /bin/x"}},
-			want: "\n== 3/5 r3 backup done ==\n" + rest + "  backup: revision 3\n",
+			fields: fields{storage: "local", number: 3, done: []string{"backup: revision 3"},
+				paths: paths, commands: commands},
+			want: "\n== local 3/5 r3 backup done ==\n" + rest + "  backup: revision 3\n",
 		},
 		{
 			name: "after the exclusive prune",
-			fields: fields{number: 4, done: []string{"removed revisions: 2"},
-				paths: []string{"work: /work"}, commands: []string{"cd /work && /bin/x"}},
-			want: "\n== 4/5 exclusive prune done ==\n" + rest + "  removed revisions: 2\n",
+			fields: fields{storage: "local", number: 4, done: []string{"removed revisions: 2"},
+				paths: paths, commands: commands},
+			want: "\n== local 4/5 exclusive prune done ==\n" + rest +
+				"  removed revisions: 2\n",
 		},
 		{
 			name: "after the restore of r4",
-			fields: fields{number: 5, done: []string{"restored revision 4"},
-				paths: []string{"work: /work"}, commands: []string{"cd /work && /bin/x"}},
-			want: "\n== 5/5 r4 upstream restore done ==\n" + rest + "  restored revision 4\n",
+			fields: fields{storage: "local", number: 5, done: []string{"restored revision 4"},
+				paths: paths, commands: commands},
+			want: "\n== local 5/5 r4 upstream restore done ==\n" + rest +
+				"  restored revision 4\n",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := pauseBlock{
+				storage:  tt.fields.storage,
 				number:   tt.fields.number,
 				done:     tt.fields.done,
 				paths:    tt.fields.paths,
@@ -381,6 +391,46 @@ func Test_pauseBlock_String(t *testing.T) {
 			}
 			if got := b.String(); got != tt.want {
 				t.Errorf("pauseBlock.String() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_pauseBlock_title(t *testing.T) {
+	type fields struct {
+		storage  string
+		number   int
+		done     []string
+		paths    []string
+		commands []string
+	}
+	tests := []struct {
+		name   string
+		fields fields
+		want   string
+	}{
+		{
+			name:   "local after init",
+			fields: fields{storage: "local", number: pauseInit},
+			want:   "local 1/5 init done",
+		},
+		{
+			name:   "rustfs after the backup of r1",
+			fields: fields{storage: "rustfs", number: pauseR1},
+			want:   "rustfs 2/5 r1 backup done",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := pauseBlock{
+				storage:  tt.fields.storage,
+				number:   tt.fields.number,
+				done:     tt.fields.done,
+				paths:    tt.fields.paths,
+				commands: tt.fields.commands,
+			}
+			if got := b.title(); got != tt.want {
+				t.Errorf("pauseBlock.title() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -400,7 +450,8 @@ func Test_scenario_block(t *testing.T) {
 			name: "paths and commands",
 			s:    pauseScenario(),
 			args: args{number: pauseExclusive},
-			want: pauseBlock{number: 4, paths: pausePaths, commands: []string{pauseCommand}},
+			want: pauseBlock{storage: "local", number: 4, paths: pausePaths,
+				commands: []string{pauseCommand}},
 		},
 	}
 	for _, tt := range tests {
@@ -432,6 +483,14 @@ func Test_scenario_initBlock(t *testing.T) {
 	}
 	noRecords := append([]string{}, done...)
 	noRecords[4] = "init: no log records"
+	// The lines of WithInitDone come after the CLIs, before the result of init.
+	notes := []string{"rustfs endpoint: 127.0.0.1:20001", "rustfs data: /run/rustfs-data",
+		"rustfs: RUSTFS_ACCESS_KEY=*** /bin/rustfs server",
+		"bucket b1: created with aws-sdk-go"}
+	withNotes := slices.Concat(done[:4], notes, done[4:])
+	rustfs := pauseScenario()
+	rustfs.name = "rustfs"
+	rustfs.initDone = notes
 	tests := []struct {
 		name string
 		s    *scenario
@@ -442,13 +501,20 @@ func Test_scenario_initBlock(t *testing.T) {
 			name: "the last record is the result of init",
 			s:    pauseScenario(),
 			args: args{recs: records{{msg: "command"}, {msg: "storage initialized"}}},
-			want: pauseBlock{number: 1, done: done, paths: pausePaths,
+			want: pauseBlock{storage: "local", number: 1, done: done, paths: pausePaths,
 				commands: []string{pauseCommand}},
 		},
 		{
 			name: "no records",
 			s:    pauseScenario(),
-			want: pauseBlock{number: 1, done: noRecords, paths: pausePaths,
+			want: pauseBlock{storage: "local", number: 1, done: noRecords, paths: pausePaths,
+				commands: []string{pauseCommand}},
+		},
+		{
+			name: "rustfs with the lines of WithInitDone",
+			s:    rustfs,
+			args: args{recs: records{{msg: "storage initialized"}}},
+			want: pauseBlock{storage: "rustfs", number: 1, done: withNotes, paths: pausePaths,
 				commands: []string{pauseCommand}},
 		},
 	}
@@ -478,7 +544,8 @@ func Test_scenario_backupBlock(t *testing.T) {
 			s:    pauseScenario(r1...),
 			args: args{n: 1},
 			want: pauseBlock{
-				number: 2,
+				storage: "local",
+				number:  2,
 				done: []string{
 					"edits:",
 					"  r1: git archive HEAD~10 (a1b2c3d)",
@@ -494,7 +561,8 @@ func Test_scenario_backupBlock(t *testing.T) {
 			s:    pauseScenario(r2r3...),
 			args: args{n: 3},
 			want: pauseBlock{
-				number: 3,
+				storage: "local",
+				number:  3,
 				done: []string{
 					"edits:",
 					"  r2: synthetic/added-r2.txt: added",
@@ -537,7 +605,8 @@ func Test_scenario_pruneBlock(t *testing.T) {
 				after:  storageTotal{chunks: 14, bytes: 30546 << 10, revisions: []int{1, 3}},
 			},
 			want: pauseBlock{
-				number: 4,
+				storage: "local",
+				number:  4,
 				done: []string{
 					"removed revisions: 2",
 					"storage before: 17 chunks, 31280128 bytes, revisions 1 2 3",
@@ -575,7 +644,8 @@ func Test_scenario_restoreBlock(t *testing.T) {
 			s:    pauseScenario(),
 			args: args{r: restored{revision: 4, cli: upstreamName, dir: "/tmp/restore"}},
 			want: pauseBlock{
-				number: 5,
+				storage: "local",
+				number:  5,
 				done: []string{
 					"restored revision 4 with upstream-3.3.1",
 					"comparison: the tree equals the manifest",
@@ -590,7 +660,8 @@ func Test_scenario_restoreBlock(t *testing.T) {
 			args: args{r: restored{revision: 4, cli: upstreamName, dir: "/tmp/restore",
 				differences: 3}},
 			want: pauseBlock{
-				number: 5,
+				storage: "local",
+				number:  5,
 				done: []string{
 					"restored revision 4 with upstream-3.3.1",
 					"comparison: 3 differences from the manifest",
@@ -604,6 +675,79 @@ func Test_scenario_restoreBlock(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.s.restoreBlock(tt.args.r); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("scenario.restoreBlock() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// setStoppedAt sets the stop of the tests, as q at a pause does, until the test ends,
+// when the stop of the real run, which this test must not clear, comes back.
+func setStoppedAt(t *testing.T, title string) {
+	t.Helper()
+	previous := stoppedAt.Load()
+	stoppedAt.Store(nil)
+	t.Cleanup(func() { stoppedAt.Store(previous) })
+	if title != "" {
+		stoppedAt.Store(&title)
+	}
+}
+
+// fakeSkipper records a call of Skip and ends the test goroutine as testing.T.Skip does.
+type fakeSkipper struct {
+	skipped string
+}
+
+func (f *fakeSkipper) Helper() {}
+
+func (f *fakeSkipper) Skip(args ...any) {
+	f.skipped = fmt.Sprint(args...)
+	runtime.Goexit()
+}
+
+func Test_skipIfStopped(t *testing.T) {
+	type args struct {
+		t *fakeSkipper
+	}
+	tests := []struct {
+		name        string
+		title       string
+		args        args
+		wantSkipped string
+	}{
+		{
+			name: "no q at a pause, the scenario starts",
+			args: args{t: &fakeSkipper{}},
+		},
+		{
+			name:        "q at the pause of local",
+			title:       "local 2/5 r1 backup done",
+			args:        args{t: &fakeSkipper{}},
+			wantSkipped: "tests are stopped at pause local 2/5 r1 backup done",
+		},
+		{
+			name:        "q at the pause of rustfs",
+			title:       "rustfs 5/5 r4 upstream restore done",
+			args:        args{t: &fakeSkipper{}},
+			wantSkipped: "tests are stopped at pause rustfs 5/5 r4 upstream restore done",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setStoppedAt(t, tt.title)
+			started := make(chan bool, 1)
+			go func() {
+				defer close(started)
+				skipIfStopped(tt.args.t)
+				started <- true
+			}()
+			gotStarted := <-started
+			if gotStarted != (tt.wantSkipped == "") {
+				t.Errorf("skipIfStopped() let the scenario start = %v, want %v",
+					gotStarted, tt.wantSkipped == "")
+			}
+			if tt.args.t.skipped != tt.wantSkipped {
+				t.Errorf("skipIfStopped() skipped with %q, want %q", tt.args.t.skipped,
+					tt.wantSkipped)
 			}
 		})
 	}

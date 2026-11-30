@@ -26,11 +26,13 @@ const maxDiff = 50
 // Option sets a part of the storage of a scenario.
 type Option func(*scenarioOptions)
 
-// scenarioOptions are the storage of a scenario and the removal of the storage.
+// scenarioOptions are the storage of a scenario, the removal of the storage and the
+// lines about the storage in the pause after init.
 type scenarioOptions struct {
-	url     string
-	keys    map[string]string
-	cleanup func()
+	url      string
+	keys     map[string]string
+	cleanup  func()
+	initDone []string
 }
 
 // WithStorageURL sets storage.url of the scenario; it is required.
@@ -49,6 +51,12 @@ func WithKeys(keys map[string]string) Option {
 // failure or a skip.
 func WithCleanup(cleanup func()) Option {
 	return func(o *scenarioOptions) { o.cleanup = cleanup }
+}
+
+// WithInitDone adds lines to Done of the pause after init, such as where the storage
+// runs; the scenario without pauses does not show them.
+func WithInitDone(lines ...string) Option {
+	return func(o *scenarioOptions) { o.initDone = lines }
 }
 
 // scenario backs up the revisions r1 to r4 of a tree into one storage with mega-doub,
@@ -70,6 +78,7 @@ type scenario struct {
 	pauser   *pauser                 // terminal of the pauses, nil without them
 	commands *commandLog             // runs since the last pause
 	stopped  string                  // message of the pause where the user chose q
+	initDone []string                // lines of WithInitDone
 }
 
 // restoreCase is the restore of a revision with a CLI.
@@ -84,6 +93,7 @@ type restoreCase struct {
 // checks of the two CLIs are independent.
 func runScenario(t *testing.T, opts ...Option) {
 	t.Helper()
+	skipIfStopped(t)
 	var o scenarioOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -172,6 +182,7 @@ func newScenario(t *testing.T, o scenarioOptions) *scenario {
 		summary:  os.Getenv("MEGA_DOUB_IT_SUMMARY"),
 		pauser:   pauser,
 		commands: commands,
+		initDone: o.initDone,
 	}
 }
 
