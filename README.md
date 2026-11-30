@@ -37,32 +37,42 @@ A pushed tag `v*` builds the release of the tag with the archives of all platfor
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs the integration tests in `golang/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local` for now, and so does a run without an argument.
+`scripts/tests/integration.sh local` runs the integration tests in `golang/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local` and `rustfs`, and so does a run without an argument.
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
+The test `TestRustfs` runs the same scenario on S3 of rustfs 1.0.7 without a container, `minio://us-east-1@127.0.0.1:<port>/<bucket>/storage`, with the keys `s3_id` and `s3_secret`. The test creates a new bucket with aws-sdk-go, because duplicacy does not create buckets, and does not remove it.
+
+For `rustfs` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
+
+The script waits up to 60 s for `/health/ready` of rustfs, without a proxy. On a normal end, an error, `HUP`, `INT`, `TERM` and `q` at a pause it stops rustfs and removes its data directory; after `SIGKILL` rustfs and the directory `mega-doub-it.*` in `${RUNNER_TEMP:-/tmp}` stay. The end of the log of rustfs is printed when rustfs does not start or stops during the tests.
+
 Both kinds of prune are checked: a prune of mega-doub that finds nothing to delete among fresh revisions, and an exclusive prune of one revision by the patched CLI, after which the other revisions restore, `duplicacy check -a` of both CLIs passes and mega-doub still backs up and prunes.
 
-The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh` and the CLIs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
+The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh`, the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
 
 The output goes through gotestsum in the format `testdox`, or `github-actions` when `GITHUB_ACTIONS=true`, followed by a summary of the files, the bytes, the new chunks and the times of the backups and the restores. `MEGA_DOUB_IT_DEMO=1` also prints the output of mega-doub with its progress bars as lines of text to the terminal `/dev/tty`; without a terminal the tests run as usual.
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored. The script sets `-timeout=0`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
-The tests run only on Linux x86-64, because both downloaded duplicacy CLIs are linux/amd64 builds.
+The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket.
 
-The tests need Go of the version in `golang/go.mod`, `git` with the history of the repository, `curl`, `tar` with `xz` support, `sha256sum`, GNU `mktemp`, `stat`, `mv`, `realpath`, `dirname` and `flock`, bash 4.1 or newer for the redirection `exec {lock}>`, and the network for the downloads of the CLIs, of gotestsum and of `go mod download`.
+The tests run only on Linux x86-64, because the downloaded duplicacy CLIs and rustfs are linux/amd64 builds.
 
-Like `scripts/module-proxy.sh`, the scripts refuse a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`. The caches and the summary file go into `${RUNNER_TEMP:-/tmp}`, whose path must belong to root or the current user and must not be writable by the group or by others unless the sticky bit is set.
+The tests need Go of the version in `golang/go.mod`, `git` with the history of the repository, `curl`, `tar` with `xz` support, `unzip`, `sha256sum`, GNU `mktemp`, `stat`, `mv`, `realpath`, `dirname`, `flock`, `sleep`, `tail`, `pgrep` and `ss`, bash 4.1 or newer for the redirection `exec {lock}>`, and the network for the downloads of the CLIs, of rustfs, of gotestsum and of `go mod download`.
 
-The revision trees (about 74 MB each), the local storage, the state and the restored trees go into the temporary directory of Go: `TMPDIR`, or `/tmp` without it. To use another disk for them, set `TMPDIR`.
+Like `scripts/module-proxy.sh`, the scripts refuse a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`. The caches and a directory of the run with the summary and the data and the log of rustfs go into `${RUNNER_TEMP:-/tmp}`, whose path must belong to root or the current user and must not be writable by the group or by others unless the sticky bit is set.
+
+The script sets `TMPDIR` for Go and the tests to the directory `tmp` of the run directory, so the revision trees (about 74 MB each), the local storage, the state and the restored trees go into `${RUNNER_TEMP:-/tmp}` and are removed with it, also after a signal. To use another disk for them, set `RUNNER_TEMP`.
 
 The tests do not change the clock: the rules of `prune.keep` by the age of the revisions are not checked.
 
 ```bash
 scripts/tests/integration.sh local
+scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_DEMO=1 scripts/tests/integration.sh local
 MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh local
+MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
 ```
 
 ## Usage
@@ -179,4 +189,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`;
 - `1`, `5` and `6` are reserved for the failures of the sources, of the protection and of the verification and are not returned yet.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gofmt gonoproxy gonosumdb goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb sftpc smb storj testdata testdox wasabi webdav -->
+<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gofmt gonoproxy gonosumdb goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb pgrep rustfs sftpc smb storj testdata testdox unzip wasabi webdav -->
