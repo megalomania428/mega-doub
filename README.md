@@ -28,6 +28,8 @@ scripts/tests/go-smoke.sh "${RUNNER_TEMP:-/tmp}/mega-doub-build/linux-amd64/mega
 
 A pushed tag `v*` builds the release of the tag with the archives of all platforms and publishes it with the generated release notes; a tag skips the Go checks, the smoke checks and the integration tests. A pull request from this repository builds the one shared draft release `v999` instead: the archives of every build are added to it and replace the ones with the same name, the older ones stay, so the draft is cleaned up by deleting it by hand. `v999` must stay a draft: the pull requests do not touch a published release, but they do update a published prerelease `v999` and replace its archives. For pull requests from forks and from Dependabot the workflow `.github/workflows/build.yaml` does not run its job `build`: the checks, the build, the smoke checks, the integration tests and the publication. An archive `mega-doub-<version>-<os>-<arch>.tar.xz` holds the only file `mega-doub`, and its version has `.` and `/` replaced with `_`: the tag, such as `mega-doub-v0_0_1-linux-amd64.tar.xz`, or outside a tag `git describe` with `.dev.<run number>.<run attempt>` of GitHub Actions, such as `mega-doub-v0_0_1-3-g1a2b3c4_dev_42_1-linux-amd64.tar.xz`, where each number is `0` outside GitHub Actions. `mega-doub version` prints the same version with `.` and `/` kept.
 
+Once a week `.github/workflows/build.yaml` also runs by `schedule` on the default branch with all the steps except the publication: it builds and tests, but leaves the draft `v999` as the pull requests made it.
+
 - to release a version, tag `master` and push the tag:
 
   ```bash
@@ -37,11 +39,35 @@ A pushed tag `v*` builds the release of the tag with the archives of all platfor
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs the integration tests in `golang/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local` and `rustfs`, and so does a run without an argument.
+`scripts/tests/integration.sh local` runs the integration tests in `golang/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs` and `gdrive`, and so does a run without an argument.
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
 The test `TestRustfs` runs the same scenario on S3 of rustfs 1.0.7 without a container, `minio://us-east-1@127.0.0.1:<port>/<bucket>/storage`, with the keys `s3_id` and `s3_secret`. The test creates a new bucket with aws-sdk-go, because duplicacy does not create buckets, and does not remove it.
+
+The test `TestGoogleDrive` runs the same scenario on a test shared drive of Google Drive, `gcd://<drive>@mega-doub-it/<folder>`, with the key `gcd_token`. The folder `mega-doub-it` in the root of the drive is created by hand: the test refuses to run when the root has no object of this name, more than one, or one that is not a folder named exactly so. Drive ignores the case of names, so a name that differs only in the case is the same.
+
+For every run the test creates in `mega-doub-it` the folder `<run number>-<run attempt>-<random suffix>`, with the numbers of GitHub Actions or `0` outside it. After the scenario, also after a failure and after `q` at a pause, it moves this folder to the trash by its ID, but only when it still has its name, the only parent `mega-doub-it`, the type of a folder and is not in the trash.
+
+Inside the folder of the run duplicacy deletes files for good, such as by `prune`, and the folder itself goes to the trash, which Google empties by itself after 30 days. The test does not empty the trash and does not remove the folders of earlier runs, so what a run leaves is removed by hand. A pause is left with `q`, which removes the folder of the run.
+
+The folder of the run stays on the drive when `go test` ends without its cleanup: after `SIGKILL`, `Ctrl-C` or another signal and after the timeout `-timeout` of `go test` in the script. After `SIGKILL` the key file also stays in the directory `mega-doub-it.*` of `${RUNNER_TEMP:-/tmp}`.
+
+The folder of the run stays after a failed request of its creation that Drive has carried out, such as one with a lost answer or an answer without an ID, and after a failed check before the trash. After a failed move to the trash it stays or, when Drive has carried out the move and the answer is lost, is already in the trash. The error of the test names the folder.
+
+`MEGA_DOUB_IT_GCD_DRIVE` is the name of the shared drive, not its ID, which duplicacy does not accept. Exactly one drive of the account has this name, and it holds only `A`-`Z`, `a`-`z`, `0`-`9`, `_`, `.`, `!` and `-`, the characters that `storage.url` can hold before `@`; otherwise the test refuses to run and says why.
+
+`MEGA_DOUB_IT_GCD_JSON` is the content of the key: the JSON key of a service account with the optional fields `scope` and `subject`, or the OAuth token of a user in the format of duplicacy with `client_id`, `client_secret`, `end_point` and `token`. The refresh token of an OAuth client in the publishing status Testing expires after 7 days, and runs do not extend it, so such a key needs a new token every week.
+
+The script takes `MEGA_DOUB_IT_GCD_JSON` out of its environment before it starts any process and writes it into a file with the mode `0600` in its run directory, so the test gets only the path, no process that the script starts gets the key in its arguments or environment, and the key is not printed. The initial environment of the script itself in `/proc` keeps the key for processes of the same user.
+
+Without both variables `TestGoogleDrive` is skipped, and with `GITHUB_ACTIONS=true` it fails; the workflow passes both from the repository secrets of the same names. Like any secret of the repository, they reach pull requests from branches of this repository, so whoever can push a branch can read the key; pull requests from forks get no secrets.
+
+The account needs on the shared drive the rights to create folders and files, to delete files inside the storage, because `prune` of duplicacy deletes them for good, and to move files to the trash. The default scope of a service account is full access to everything the account sees.
+
+duplicacy ignores a failed search of the shared drive and goes on with its name, so the error `is not the id or name of a shared drive` or an unclear error of the first request means first to check the name of the drive and the access of the account to it.
+
+The workflow runs the tests once a week by `schedule` as well: the key is used, so the key of a service account does not look unused to Google, and the key and its rights are checked; the runs do not extend the refresh token of an OAuth key. In a public repository GitHub disables `schedule` after 60 days without activity in the repository; it is enabled again on the tab Actions.
 
 For `rustfs` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
 
@@ -55,13 +81,13 @@ The output goes through gotestsum in the format `testdox`, or `github-actions` w
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored. The script sets `-timeout=0`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
-The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket.
+The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
 The tests run only on Linux x86-64, because the downloaded duplicacy CLIs and rustfs are linux/amd64 builds.
 
-The tests need Go of the version in `golang/go.mod`, `git` with the history of the repository, `curl`, `tar` with `xz` support, `unzip`, `sha256sum`, GNU `mktemp`, `stat`, `mv`, `realpath`, `dirname`, `flock`, `sleep`, `tail`, `pgrep` and `ss`, bash 4.1 or newer for the redirection `exec {lock}>`, and the network for the downloads of the CLIs, of rustfs, of gotestsum and of `go mod download`.
+The tests need Go of the version in `golang/go.mod`, `git` with the history of the repository, `curl`, `tar` with `xz` support, `unzip`, `sha256sum`, GNU `mktemp`, `stat`, `mv`, `realpath`, `dirname`, `flock`, `sleep`, `tail`, `pgrep` and `ss`, bash 4.1 or newer for the redirection `exec {lock}>`, and the network for the downloads of the CLIs, of rustfs, of gotestsum and of `go mod download` and for Google Drive.
 
-Like `scripts/module-proxy.sh`, the scripts refuse a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`. The caches and a directory of the run with the summary and the data and the log of rustfs go into `${RUNNER_TEMP:-/tmp}`, whose path must belong to root or the current user and must not be writable by the group or by others unless the sticky bit is set.
+Like `scripts/module-proxy.sh`, the scripts refuse a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`. The caches and a directory of the run with the summary, the data and the log of rustfs and the key file of Google Drive go into `${RUNNER_TEMP:-/tmp}`, whose path must belong to root or the current user and must not be writable by the group or by others unless the sticky bit is set.
 
 The script sets `TMPDIR` for Go and the tests to the directory `tmp` of the run directory, so the revision trees (about 74 MB each), the local storage, the state and the restored trees go into `${RUNNER_TEMP:-/tmp}` and are removed with it, also after a signal. To use another disk for them, set `RUNNER_TEMP`.
 
@@ -73,6 +99,8 @@ scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_DEMO=1 scripts/tests/integration.sh local
 MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh local
 MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
+MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)" \
+  scripts/tests/integration.sh gdrive
 ```
 
 ## Usage
@@ -189,4 +217,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`;
 - `1`, `5` and `6` are reserved for the failures of the sources, of the protection and of the verification and are not returned yet.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gofmt gonoproxy gonosumdb goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb pgrep rustfs sftpc smb storj testdata testdox unzip wasabi webdav -->
+<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb pgrep rustfs sftpc smb storj testdata testdox unzip wasabi webdav -->
