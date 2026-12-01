@@ -4,7 +4,7 @@
 set -euo pipefail
 # Runs the integration tests of golang/integration, the Go tests with the build tag
 # integration, for the storage of the only argument: local, rustfs, gdrive or all, the
-# default, which is local and rustfs.
+# default, which is local, rustfs and gdrive.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then
   echo 'integration.sh: at most one argument: local, rustfs, gdrive or all' >&2
@@ -23,11 +23,10 @@ rustfs)
   tests='^(Test_.*|TestRustfs)$'
   ;;
 all)
-  tests='^(Test_.*|TestLocal|TestRustfs)$'
+  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive)$'
   ;;
 gdrive)
-  echo "integration.sh: the storage ${storage} is not implemented yet" >&2
-  exit 2
+  tests='^(Test_.*|TestGoogleDrive)$'
   ;;
 *)
   echo "integration.sh: unknown storage [${storage}]," \
@@ -35,6 +34,23 @@ gdrive)
   exit 2
   ;;
 esac
+# No process that the script starts gets the key of Google Drive in its environment:
+# the key moves to a variable of this shell that is not exported, even if the caller
+# exported one with the same name. The initial environment of this script in /proc
+# still shows the key to processes of the same user.
+# Tracing would print the key and allexport would export gcd_json again, so both are off
+# while the script handles the key, and on again afterwards if they were on.
+{
+  xtrace=0
+  allexport=0
+  [[ "$-" == *x* ]] && xtrace=1
+  [[ "$-" == *a* ]] && allexport=1
+  set +x +a
+} 2>/dev/null
+declare +x gcd_json="${MEGA_DOUB_IT_GCD_JSON:-}"
+unset MEGA_DOUB_IT_GCD_JSON MEGA_DOUB_IT_GCD_TOKEN
+if [[ "${allexport}" == 1 ]]; then set -a; fi
+if [[ "${xtrace}" == 1 ]]; then set -x; fi
 # GOPROXY and GONOSUMDB come from scripts/module-proxy.sh, the duplicacy CLIs and rustfs
 # from scripts/tests/integration-tools.sh.
 tmp="${RUNNER_TEMP:-/tmp}"
@@ -52,8 +68,9 @@ proxy="$("${scripts}/module-proxy.sh")"
 tools="$("${scripts}/tests/integration-tools.sh")"
 mapfile -t variables <<<"${proxy}"$'\n'"${tools}"
 export "${variables[@]}"
-# The run directory holds the data and the log of rustfs, the summary and the temporary
-# files of the tests; after SIGKILL it stays in ${tmp}, and so does rustfs.
+# The run directory holds the data and the log of rustfs, the key file of Google Drive,
+# the summary and the temporary files of the tests; after SIGKILL it stays in ${tmp},
+# and so does rustfs.
 run="$(mktemp -d -p "${tmp}" mega-doub-it.XXXXXX)"
 mkdir "${run}/tmp"
 # The script stops rustfs and removes the run directory on a normal end, on an error, on
@@ -198,7 +215,7 @@ start_rustfs() {
   rustfs_tail 'rustfs did not start in three attempts'
   exit 1
 }
-if [[ "${storage}" != 'local' ]]; then
+if [[ "${storage}" == 'rustfs' || "${storage}" == 'all' ]]; then
   # The keys are fake and new at every run; rustfs wants at least 3 and 8 bytes.
   rustfs_id="fake-${RANDOM}${RANDOM}"
   rustfs_secret="fake-${RANDOM}${RANDOM}${RANDOM}${RANDOM}"
@@ -206,6 +223,26 @@ if [[ "${storage}" != 'local' ]]; then
   export MEGA_DOUB_IT_RUSTFS_SECRET="${rustfs_secret}"
   start_rustfs
 fi
+# TestGoogleDrive gets the key only as the path of a file of the run directory in
+# MEGA_DOUB_IT_GCD_TOKEN; printf is a builtin, so the key is in no arguments of a process.
+{
+  xtrace=0
+  allexport=0
+  [[ "$-" == *x* ]] && xtrace=1
+  [[ "$-" == *a* ]] && allexport=1
+  set +x +a
+} 2>/dev/null
+if [[ "${storage}" == 'gdrive' || "${storage}" == 'all' ]] && [[ -n "${gcd_json}" ]]; then
+  gcd_token="${run}/gcd-token.json"
+  (
+    umask 077
+    printf '%s' "${gcd_json}" >"${gcd_token}"
+  )
+  export MEGA_DOUB_IT_GCD_TOKEN="${gcd_token}"
+fi
+unset gcd_json
+if [[ "${allexport}" == 1 ]]; then set -a; fi
+if [[ "${xtrace}" == 1 ]]; then set -x; fi
 summary="${run}/summary"
 : >"${summary}"
 export MEGA_DOUB_IT_SUMMARY="${summary}"

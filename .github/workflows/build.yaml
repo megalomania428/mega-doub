@@ -4,6 +4,11 @@
 name: build
 on:
   pull_request:
+  # The weekly run uses the Google Drive key, so the key of a service account does not
+  # look unused to Google, and checks the key and its rights; the runs do not extend
+  # the refresh token of an OAuth key.
+  schedule:
+    - cron: "17 3 * * 1"
   push:
     tags:
       - "v*"
@@ -17,7 +22,7 @@ jobs:
     if: github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]')
-    timeout-minutes: 33
+    timeout-minutes: 34
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -47,8 +52,12 @@ jobs:
         if: github.ref_type != 'tag'
         env:
           MEGA_DOUB_BIN: ${{ runner.temp }}/mega-doub-build/linux-amd64/mega-doub
+          MEGA_DOUB_IT_GCD_JSON: ${{ secrets.MEGA_DOUB_IT_GCD_JSON }}
+          MEGA_DOUB_IT_GCD_DRIVE: ${{ secrets.MEGA_DOUB_IT_GCD_DRIVE }}
         run: scripts/tests/integration.sh all
       - name: publish
+        # A scheduled run builds the default branch and must not replace the draft v999.
+        if: github.event_name != 'schedule'
         uses: ncipollo/release-action@v1
         with:
           tag: ${{ github.ref_type == 'tag' && github.ref_name || 'v999' }}
