@@ -4,7 +4,15 @@ Backup utility written in Go.
 
 ## Build
 
-Building and testing need the module `duplicacy.invalid/v3` from a file-based Go module proxy in a release archive, so `GOPROXY` and `GONOSUMDB` must be set for it; `duplicacy.invalid` must not be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` downloads and unpacks the archive into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and prints both variables as `NAME=value` lines; the integrity of the module is checked by `golang/go.sum`; a proxy that lost the archive of the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`, and refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
+Building and testing need the fork `duplicacy.invalid/v3` of update-graves, which `golang/go.mod` does not list: the Go workspace `go.work` in the root of the repository adds its source tree as a module next to `golang/`. The script `scripts/module-proxy.sh` writes `go.work` and prints `GOPROXY` and `GONOPROXY` as `NAME=value` lines; without `go.work` the build fails with `no required module provides package duplicacy.invalid/v3/src`.
+
+The script downloads the release archive with a file-based Go module proxy into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` and checks its SHA256; the proxy serves `github.com/segmentio/go-env`, which the fork requires and no public proxy serves. Every run checks the zip of the fork and the manifest of the proxy against SHA256 values set in the script, then every file by the manifest; a lost or damaged file or manifest means a new download.
+
+The source tree of the fork is unpacked from the zip into `${RUNNER_TEMP:-/tmp}/mega-doub-modules/duplicacy-3_3_0-p003-source/duplicacy.invalid/v3@v3.3.0-p003`, and `go version -m` shows the fork in a built binary as `(devel)` instead of its version. `go.work` and `go.work.sum`, which Go may write next to it, are ignored by git and are not committed.
+
+The script replaces only a `go.work` that starts with its own first line and refuses another one. It needs `curl`, `tar` with `xz` support, `unzip`, `sha256sum`, `find`, `sort` and GNU `mktemp`, `mv` and `flock`, and refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
+
+`golang/go.mod` must not require `duplicacy.invalid/v3`. `go mod tidy` ignores `go.work`, and `GONOPROXY` makes a plain `go mod tidy` fail on the fork on purpose instead of putting it back into `golang/go.mod`; `go mod tidy -e` in `golang/` reports the same error and tidies the rest. A new dependency is added with `go get module@version` and `go mod tidy -e` in `golang/`.
 
 ```bash
 proxy="$(scripts/module-proxy.sh)" && export ${proxy}
@@ -15,7 +23,19 @@ go build -o mega-doub -ldflags "-X main.version=${version} -X main.commit=${comm
   ./cmd/mega-doub
 ```
 
-The workflow `.github/workflows/build.yaml` runs the checks and the build through scripts that work from any directory and leave nothing in the working copy: the binaries, the archives and the files of the smoke checks go into `${RUNNER_TEMP:-/tmp}`, where [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`. [scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) runs `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/`, `scripts/build.sh` builds the binaries of all supported platforms with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary. `scripts/tests/go-checks.sh` and `scripts/build.sh` need the variables of `scripts/module-proxy.sh` in the environment; `scripts/build.sh` also needs bash 4.1 or newer (the redirection `exec {lock}>` does not parse in bash 3.2 of macOS), `scripts/tests/go-smoke.sh` needs bash 4.0 or newer (`mapfile` and `${name,,}` are missing in bash 3.2 of macOS), Go of the version in `golang/go.mod`, `git`, `file`, `flock` and GNU `tar` with `xz` support (the options `--owner`, `--group`, `--numeric-owner` and `--mode`), and `go test -race` needs cgo with a C compiler. `scripts/build.sh` waits for another run of itself with the same `${RUNNER_TEMP:-/tmp}`, so concurrent builds that run the smoke check of the built binary need a `RUNNER_TEMP` each, and both `scripts/build.sh` and `scripts/tests/go-smoke.sh` refuse a `RUNNER_TEMP` that is not an absolute path.
+The workflow `.github/workflows/build.yaml` runs the checks and the build through scripts that work from any directory and leave in the working copy nothing but the ignored `go.work` and `go.work.sum`: the binaries, the archives and the files of the smoke checks go into `${RUNNER_TEMP:-/tmp}`, where [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` on every run.
+
+[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) checks in `golang/` that `go env GOWORK` is the `go.work` of the root, checks that `golang/go.mod` and `golang/go.sum` have no `duplicacy.invalid`, runs `go mod verify`, checks that `go mod tidy -e -diff` prints no difference, then runs `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race`.
+
+`scripts/build.sh` builds the binaries of all supported platforms with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary.
+
+`scripts/tests/go-checks.sh` and `scripts/build.sh` need `go.work` and the variables of `scripts/module-proxy.sh` in the environment. The scripts need Go of the version in `golang/go.mod`, `git`, `file`, `flock` and GNU `tar` with `xz` support (the options `--owner`, `--group`, `--numeric-owner` and `--mode`), and `go test -race` needs cgo with a C compiler.
+
+`scripts/build.sh` and `scripts/module-proxy.sh` also need bash 4.1 or newer (the redirection `exec {lock}>` does not parse in bash 3.2 of macOS), and `scripts/tests/go-smoke.sh` needs bash 4.0 or newer (`mapfile` and `${name,,}` are missing in bash 3.2 of macOS).
+
+`RUNNER_TEMP` moves the directories of `scripts/build.sh` elsewhere, such as on a host where another user owns them in `/tmp`. `scripts/build.sh` waits for another run of itself with the same `${RUNNER_TEMP:-/tmp}`, so concurrent builds that run the smoke check of the built binary need a `RUNNER_TEMP` each, and both `scripts/build.sh` and `scripts/tests/go-smoke.sh` refuse a `RUNNER_TEMP` that is not an absolute path.
+
+The `go.work` of a working copy points at the fork tree in the `RUNNER_TEMP` of the last run of `scripts/module-proxy.sh`, so concurrent runs with different `RUNNER_TEMP` values need a working copy each.
 
 ```bash
 proxy="$(scripts/module-proxy.sh)" && export ${proxy}
@@ -75,7 +95,7 @@ The script waits up to 60 s for `/health/ready` of rustfs, without a proxy. On a
 
 Both kinds of prune are checked: a prune of mega-doub that finds nothing to delete among fresh revisions, and an exclusive prune of one revision by the patched CLI, after which the other revisions restore, `duplicacy check -a` of both CLIs passes and mega-doub still backs up and prunes.
 
-The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh`, the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
+The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script runs `scripts/module-proxy.sh` for `go.work`, `GOPROXY` and `GONOPROXY`, and takes the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
 
 The output goes through gotestsum in the format `testdox`, or `github-actions` when `GITHUB_ACTIONS=true`, followed by a summary of the files, the bytes, the new chunks and the times of the backups and the restores. `MEGA_DOUB_IT_DEMO=1` also prints the output of mega-doub with its progress bars as lines of text to the terminal `/dev/tty`; without a terminal the tests run as usual.
 
@@ -217,4 +237,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`;
 - `1`, `5` and `6` are reserved for the failures of the sources, of the protection and of the verification and are not returned yet.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb pgrep rustfs sftpc smb storj testdata testdox unzip wasabi webdav -->
+<!-- cspell:ignore acd dependabot devel doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy googledrive goproxy gotestsum gowork hubic ldflags mapfile minio minios mktemp odb pgrep rustfs segmentio sftpc smb storj testdata testdox unzip wasabi webdav -->

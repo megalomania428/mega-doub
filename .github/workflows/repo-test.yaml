@@ -1,5 +1,5 @@
 # kics-scan disable=555ab8f9-2001-455e-a077-f2d0f41e2fb9
-# cspell:ignore gonosumdb goproxy gotoolchain megalipase
+# cspell:ignore gonoproxy goproxy gotoolchain megalipase
 ---
 name: repo test
 on:
@@ -51,7 +51,7 @@ jobs:
         uses: megalomania428/github-actions/megalinter@master
         env:
           GOTOOLCHAIN: auto
-          MEGALIPASE: GOPROXY GONOSUMDB GOTOOLCHAIN
+          MEGALIPASE: GOPROXY GONOPROXY GOTOOLCHAIN
           PODMAN_ARGS: -v ${{ runner.temp }}:${{ runner.temp }}:ro
   all-green:
     name: all green

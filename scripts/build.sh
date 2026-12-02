@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# cspell:ignore doub freebsd goarch goarm gonosumdb goos goproxy ldflags loong mipsle
+# cspell:ignore doub freebsd goarch goarm gonoproxy goos goproxy ldflags loong mipsle
 # cspell:ignore flock riscv trimpath
 # Builds mega-doub with CGO_ENABLED=0 for every platform of the list below and packs each
 # binary into its own tar.xz archive in RUNNER_TEMP, or /tmp without it, then prints the
 # path of every archive. A tag build takes GITHUB_REF_NAME as the version, other builds
 # take git describe with .dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT> and 0 for a number
-# that is not set. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
+# that is not set. GOPROXY, GONOPROXY and go.work in the root of the repository come
+# from scripts/module-proxy.sh.
 set -euo pipefail
 tmp="${RUNNER_TEMP:-/tmp}"
 if [[ "${tmp}" != /* ]]; then

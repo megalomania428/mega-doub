@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cspell:ignore doub duplicacy gdrive gonosumdb goproxy gotest gotestsum mktemp rustfs
+# cspell:ignore doub duplicacy gdrive gonoproxy goproxy gotest gotestsum mktemp rustfs
 # cspell:ignore Hltnp testdox
 set -euo pipefail
 # Runs the integration tests of golang/integration, the Go tests with the build tag
@@ -51,8 +51,9 @@ declare +x gcd_json="${MEGA_DOUB_IT_GCD_JSON:-}"
 unset MEGA_DOUB_IT_GCD_JSON MEGA_DOUB_IT_GCD_TOKEN
 if [[ "${allexport}" == 1 ]]; then set -a; fi
 if [[ "${xtrace}" == 1 ]]; then set -x; fi
-# GOPROXY and GONOSUMDB come from scripts/module-proxy.sh, the duplicacy CLIs and rustfs
-# from scripts/tests/integration-tools.sh.
+# GOPROXY, GONOPROXY and go.work in the root of the repository come from
+# scripts/module-proxy.sh, the duplicacy CLIs and rustfs from
+# scripts/tests/integration-tools.sh.
 tmp="${RUNNER_TEMP:-/tmp}"
 if [[ "${tmp}" != /* ]]; then
   echo "integration.sh: [${tmp}] is not an absolute path" >&2

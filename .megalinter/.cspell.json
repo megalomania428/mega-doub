@@ -1,5 +1,6 @@
 {
   "version": "0.2",
   "import": [".cspell-action.json"],
+  "ignorePaths": ["**/go.mod", "**/go.sum", "**/go.work", "**/go.work.sum"],
   "words": ["doub", "lintignore", "rustfs", "testdata", "testsource"]
 }
