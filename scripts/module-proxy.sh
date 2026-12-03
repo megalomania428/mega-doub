@@ -3,9 +3,9 @@
 # Prints GOPROXY and GONOSUMDB for the module duplicacy.invalid/v3 as NAME=value lines,
 # fit for "${GITHUB_ENV}" and for export. The release archive with the file-based Go
 # module proxy is downloaded and unpacked into RUNNER_TEMP, or /tmp without it, only
-# when the module version is not there yet; go.sum checks the integrity of the module.
+# when the module version is not there yet; scripts/engine-mod.sh checks its integrity.
 set -euo pipefail
-# The tag, the archive and the version follow duplicacy.invalid/v3 in golang/go.mod.
+# The tag, the archive and the version follow the version in scripts/engine-mod.sh.
 tag='duplicacy-v3.3.0p003'
 name='duplicacy-3_3_0-p003-goproxy'
 version='v3.3.0-p003'

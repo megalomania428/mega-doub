@@ -14,4 +14,3 @@ https://api.githubcopilot.com/mcp/
 https://api.githubcopilot.com/mcp
 https://your-domain.com
 https://openrouter.ai/api/v1
-^https://search\.maven\.org/solrsearch/select$
