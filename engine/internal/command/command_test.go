@@ -380,8 +380,8 @@ func Test_handle_commands(t *testing.T) {
 }
 
 func Test_handle_show(t *testing.T) {
-	const full = "../../testdata/full.yaml"
-	golden, err := os.ReadFile("../../testdata/golden/show-full.yaml")
+	const full = "../../../golang/testdata/full.yaml"
+	golden, err := os.ReadFile("../../../golang/testdata/golden/show-full.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func Test_handle_output(t *testing.T) {
 }
 
 func Test_handle_canary(t *testing.T) {
-	const full = "../../testdata/full.yaml"
+	const full = "../../../golang/testdata/full.yaml"
 	dir := t.TempDir()
 	escaped := filepath.Join(dir, "escaped.yaml")
 	vault := filepath.Join(dir, "vault.yaml")

@@ -17,9 +17,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/dup"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
-	"github.com/megalomania428/mega-doub/pkg/dup"
 	"github.com/megalomania428/mega-doub/pkg/lock"
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/secret"

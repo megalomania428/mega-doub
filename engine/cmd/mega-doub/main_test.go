@@ -74,7 +74,7 @@ func Test_run(t *testing.T) {
 	const (
 		stamp     = `^time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(Z|[+-]\d{2}:\d{2}) `
 		jsonStamp = `^\{"time":"[^"]+",`
-		example   = "../../testdata/example.yaml"
+		example   = "../../../golang/testdata/example.yaml"
 	)
 	dir := t.TempDir()
 	invalid := filepath.Join(dir, "invalid.yaml")
@@ -189,7 +189,7 @@ func Test_run(t *testing.T) {
 		{
 			name: "unknown keys on many levels",
 			args: args{ctx: t.Context(), args: []string{"config", "validate", "-c",
-				"../../testdata/invalid/unknown-keys-many.yaml"}},
+				"../../../golang/testdata/invalid/unknown-keys-many.yaml"}},
 			want: 2,
 			wantStderr: []string{
 				`level=ERROR msg="invalid configuration" file=.*/unknown-keys-many\.yaml ` +
@@ -206,7 +206,7 @@ func Test_run(t *testing.T) {
 		{
 			name: "invalid log level with the flag",
 			args: args{ctx: t.Context(), args: []string{"config", "validate", "--log-level",
-				"debug", "-c", "../../testdata/invalid/bad-log-level.yaml"}},
+				"debug", "-c", "../../../golang/testdata/invalid/bad-log-level.yaml"}},
 			want: 2,
 			wantStderr: []string{
 				`level=ERROR msg="invalid configuration" file=.*/bad-log-level\.yaml ` +

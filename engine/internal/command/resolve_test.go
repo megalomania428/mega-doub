@@ -340,7 +340,7 @@ func Test_handle_resolveCanceled(t *testing.T) {
 }
 
 func Test_handle_resolveExample(t *testing.T) {
-	const example = "../../testdata/example.yaml"
+	const example = "../../../golang/testdata/example.yaml"
 	loaded, err := config.Load(example)
 	if err != nil {
 		t.Fatal(err)

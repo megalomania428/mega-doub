@@ -10,8 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/megalomania428/mega-doub/engine/internal/command"
 	"github.com/megalomania428/mega-doub/internal/cli"
-	"github.com/megalomania428/mega-doub/internal/command"
 )
 
 // Build metadata, overridden at link time with -X main.version and -X main.commit.

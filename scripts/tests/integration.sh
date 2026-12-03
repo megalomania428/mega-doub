@@ -2,7 +2,7 @@
 # cspell:ignore doub duplicacy gdrive gonosumdb goproxy gotest gotestsum mktemp rustfs
 # cspell:ignore Hltnp testdox
 set -euo pipefail
-# Runs the integration tests of golang/integration, the Go tests with the build tag
+# Runs the integration tests of engine/integration, the Go tests with the build tag
 # integration, for the storage of the only argument: local, rustfs, gdrive or all, the
 # default, which is local, rustfs and gdrive.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
@@ -260,7 +260,8 @@ if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' ]]; then
   test_timeout='0'
 fi
 # The tests take the binary of mega-doub from MEGA_DOUB_BIN or build one.
-cd "${scripts}/../golang"
+"${scripts}/engine-mod.sh"
+cd "${scripts}/../engine"
 status=0
 # The tests run in the background, so a signal to the script runs its trap at once. Go
 # and the tests keep their temporary files in the run directory, so cleanup removes them

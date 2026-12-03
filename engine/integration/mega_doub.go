@@ -174,7 +174,7 @@ func megaDoubBinary(t *testing.T) string {
 	}
 	bin := filepath.Join(t.TempDir(), "mega-doub")
 	cmd := exec.Command("go", "build", "-o", bin, "./cmd/mega-doub")
-	// The tests run in golang/integration, the module is its parent.
+	// The tests run in engine/integration, the module is its parent.
 	cmd.Dir = ".."
 	output(t, cmd)
 	return bin
