@@ -4,18 +4,46 @@ Backup utility written in Go.
 
 ## Build
 
-Building and testing need the module `duplicacy.invalid/v3` from a file-based Go module proxy in a release archive, so `GOPROXY` and `GONOSUMDB` must be set for it; `duplicacy.invalid` must not be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` downloads and unpacks the archive into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and prints both variables as `NAME=value` lines; the integrity of the module is checked by `golang/go.sum`; a proxy that lost the archive of the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`, and refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
+Building and testing need the module `duplicacy.invalid/v3` from a file-based Go module proxy in a release archive, so `GOPROXY` and `GONOSUMDB` must be set for it; `duplicacy.invalid` must not be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` prints both variables as `NAME=value` lines.
+
+`scripts/module-proxy.sh` downloads and unpacks the archive into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and a proxy that lost the archive of the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`.
+
+`scripts/module-proxy.sh` refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
+
+The Go code lives in two modules. `golang/` holds the packages without duplicacy and keeps its `go.mod` and `go.sum` in git. `engine/` holds the code that needs duplicacy: `cmd/mega-doub`, `internal/command`, `pkg/dup` and the integration tests, which use the packages of `golang/` through a `replace` line.
+
+`engine/go.mod` and `engine/go.sum` are not in git, so the scanners of the repository check only the dependencies of `golang/`. `scripts/engine-mod.sh` generates both files with `go mod tidy` from a template in the script, which requires `duplicacy.invalid/v3` and the module of `golang/`. After it the usual `go` commands work in `engine/`:
+
+- `scripts/engine-mod.sh` runs again after a change of `golang/go.mod` or of the imports of `engine/`;
+- a dependency of `engine/` is a `require` line with an exact version in the template of `scripts/engine-mod.sh`, while `go get` in `engine/` changes only the generated file;
+- `scripts/engine-mod.sh` checks the integrity of `duplicacy.invalid/v3` with the two lines of `go.sum` it keeps, and a new version of the module changes them together with `scripts/module-proxy.sh`;
+- before MegaLinter runs on a working copy, `engine/go.mod` and `engine/go.sum` are removed, otherwise its scanners find the dependencies of duplicacy.
 
 ```bash
 proxy="$(scripts/module-proxy.sh)" && export ${proxy}
-cd golang
+scripts/engine-mod.sh
+cd engine
 version="$(git describe --tags --always --dirty)"
 commit="$(git rev-parse --short HEAD)"
 go build -o mega-doub -ldflags "-X main.version=${version} -X main.commit=${commit}" \
   ./cmd/mega-doub
 ```
 
-The workflow `.github/workflows/build.yaml` runs the checks and the build through scripts that work from any directory and leave nothing in the working copy: the binaries, the archives and the files of the smoke checks go into `${RUNNER_TEMP:-/tmp}`, where [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`. [scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) runs `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/`, `scripts/build.sh` builds the binaries of all supported platforms with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary. `scripts/tests/go-checks.sh` and `scripts/build.sh` need the variables of `scripts/module-proxy.sh` in the environment; `scripts/build.sh` also needs bash 4.1 or newer (the redirection `exec {lock}>` does not parse in bash 3.2 of macOS), `scripts/tests/go-smoke.sh` needs bash 4.0 or newer (`mapfile` and `${name,,}` are missing in bash 3.2 of macOS), Go of the version in `golang/go.mod`, `git`, `file`, `flock` and GNU `tar` with `xz` support (the options `--owner`, `--group`, `--numeric-owner` and `--mode`), and `go test -race` needs cgo with a C compiler. `scripts/build.sh` waits for another run of itself with the same `${RUNNER_TEMP:-/tmp}`, so concurrent builds that run the smoke check of the built binary need a `RUNNER_TEMP` each, and both `scripts/build.sh` and `scripts/tests/go-smoke.sh` refuse a `RUNNER_TEMP` that is not an absolute path.
+The workflow `.github/workflows/build.yaml` runs the checks and the build through scripts that work from any directory. In the working copy they leave only `engine/go.mod` and `engine/go.sum`, which git ignores: the binaries, the archives and the files of the smoke checks go into `${RUNNER_TEMP:-/tmp}`.
+
+[scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` in `${RUNNER_TEMP:-/tmp}` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`.
+
+[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`. Last it runs [scripts/tests/engine-mod-test.sh](scripts/tests/engine-mod-test.sh), the tests of the generator.
+
+`scripts/build.sh` runs `scripts/engine-mod.sh`, builds the binaries of all supported platforms in `engine/` with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary.
+
+`scripts/engine-mod.sh`, `scripts/tests/go-checks.sh` and `scripts/build.sh` need Go of the version in `golang/go.mod` and the variables of `scripts/module-proxy.sh` in the environment, and `go test -race` needs cgo with a C compiler.
+
+`scripts/build.sh` also needs bash 4.1 or newer (the redirection `exec {lock}>` does not parse in bash 3.2 of macOS), `git`, `file`, `flock` and GNU `tar` with `xz` support (the options `--owner`, `--group`, `--numeric-owner` and `--mode`). `scripts/tests/go-smoke.sh` needs bash 4.0 or newer (`mapfile` and `${name,,}` are missing in bash 3.2 of macOS).
+
+`scripts/build.sh` waits for another run of itself with the same `${RUNNER_TEMP:-/tmp}`, so concurrent builds that run the smoke check of the built binary need a `RUNNER_TEMP` each.
+
+`scripts/build.sh`, `scripts/engine-mod.sh` and `scripts/tests/go-smoke.sh` refuse a `RUNNER_TEMP` that is not an absolute path.
 
 ```bash
 proxy="$(scripts/module-proxy.sh)" && export ${proxy}
@@ -39,7 +67,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs the integration tests in `golang/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs` and `gdrive`, and so does a run without an argument.
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs` and `gdrive`, and so does a run without an argument.
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 

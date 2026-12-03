@@ -96,8 +96,8 @@ var secrets = []string{"/srv/values", "MEGA_DOUB_VALUES_STORAGE_PASSWORD",
 
 func Test_handle_validate(t *testing.T) {
 	const (
-		invalid = "../../testdata/invalid/global-values.yaml"
-		example = "../../testdata/example.yaml"
+		invalid = "../../../golang/testdata/invalid/global-values.yaml"
+		example = "../../../golang/testdata/example.yaml"
 	)
 	mixed := filepath.Join(t.TempDir(), "mixed.yaml")
 	if err := os.WriteFile(mixed, []byte("---\nbogus: 1\nglobal:\n  parallel_targets: 0\n"),
@@ -223,7 +223,7 @@ func Test_handle_validate(t *testing.T) {
 }
 
 func Test_handle_validate_warnings(t *testing.T) {
-	const full = "../../testdata/full.yaml"
+	const full = "../../../golang/testdata/full.yaml"
 	dir := t.TempDir()
 	// unprefixed has a value without a prefix at 5:13 and a target without sources at 7:5.
 	unprefixed := filepath.Join(dir, "unprefixed.yaml")

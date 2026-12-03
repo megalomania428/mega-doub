@@ -95,7 +95,7 @@ func Test_vaultOptions(t *testing.T) {
 
 func Test_handle_vaultExample(t *testing.T) {
 	setRetryEnv(t, nil)
-	const example = "../../testdata/example-vault.yaml"
+	const example = "../../../golang/testdata/example-vault.yaml"
 	created := 0
 	deps := Deps{NewResolver: func(opts secret.VaultOptions) secret.Resolver {
 		created++
