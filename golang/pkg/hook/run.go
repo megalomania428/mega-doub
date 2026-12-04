@@ -19,11 +19,28 @@ import (
 )
 
 // call is one hook in one phase. parent is the context of the call of post, which runs
-// under a context that parent does not cancel; nil for the other phases.
+// under a context that parent does not cancel; nil for the other phases. A non-zero
+// deadline bounds the retries: the pauses end at it, and an attempt after a failed one
+// starts only when its timeout ends before it.
 type call struct {
-	hook   *Hook
-	phase  string
-	parent context.Context
+	hook     *Hook
+	phase    string
+	parent   context.Context
+	deadline time.Time
+}
+
+// pauseContext returns the context of the pauses between the attempts of c, which ends
+// at the deadline of c.
+func (c call) pauseContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.deadline.IsZero() {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, c.deadline)
+}
+
+// fits reports whether one more attempt of c ends before the deadline of c.
+func (c call) fits() bool {
+	return c.deadline.IsZero() || time.Until(c.deadline) >= c.hook.timeout()
 }
 
 // hookError is the failure of a hook; its text and its causes carry the masks.
@@ -42,13 +59,43 @@ func (e *hookError) Unwrap() error {
 	return e.err
 }
 
+// canceledError is the result of runHook for a hook that the cancellation of its call
+// ended or found at the end of an attempt. Its text and causes are those of the attempt
+// or, for a canceled ctx, the cancellation of the context.
+type canceledError struct {
+	err error
+}
+
+// Error implements error.
+func (e *canceledError) Error() string {
+	return e.err.Error()
+}
+
+// Unwrap returns the cause.
+func (e *canceledError) Unwrap() error {
+	return e.err
+}
+
+// canceledCall reports whether runHook decided that the error is the cancellation of
+// the call and not a failure of the hook. Only the type counts: the cancellation may
+// come after the decision, and a hook or a transport may return context.Canceled for
+// its own reasons.
+func canceledCall(err error) bool {
+	var canceled *canceledError
+	return errors.As(err, &canceled)
+}
+
 // runHook runs the hook of c with its retries and keeps what a successful attempt set.
 // A failed attempt writes hook failed: warn when another attempt starts, error for the
 // last one.
 //
 // The cancellation of ctx or of c.parent ends the hook without retries and without a
-// record of the last attempt, as the caller reports the interruption. The error of a
-// canceled ctx matches it by errors.Is.
+// record of the last attempt, as the caller reports the interruption. Every such end is
+// a *canceledError, the one of a canceled ctx matches it by errors.Is; a failure is
+// never a *canceledError.
+//
+// The deadline of c ends the hook with the error of its last attempt, which writes hook
+// failed of the error level.
 func (g *Guard) runHook(ctx context.Context, c call) error {
 	opts := g.opts.retry.CI(c.phase + " hook")
 	opts.Stderr = io.Discard
@@ -57,7 +104,7 @@ func (g *Guard) runHook(ctx context.Context, c call) error {
 	}
 	// pause is the context of the pauses: post runs its first attempt after the
 	// cancellation of its call, but does not wait a pause after it.
-	pause, stop := context.WithCancel(ctx)
+	pause, stop := c.pauseContext(ctx)
 	defer stop()
 	var (
 		number     int
@@ -76,6 +123,11 @@ func (g *Guard) runHook(ctx context.Context, c call) error {
 		}
 		if pending != nil {
 			if canceled() {
+				final, pending = &canceledError{err: pending.err}, nil
+				return nil
+			}
+			if !c.fits() {
+				pending.logFailure(slog.LevelError)
 				final, pending = pending.err, nil
 				return nil
 			}
@@ -89,7 +141,7 @@ func (g *Guard) runHook(ctx context.Context, c call) error {
 			return nil
 		}
 		if canceled() {
-			final = a.err
+			final = &canceledError{err: a.err}
 			return nil
 		}
 		if number > c.hook.Retries {
@@ -104,13 +156,20 @@ func (g *Guard) runHook(ctx context.Context, c call) error {
 	if err == nil {
 		return final
 	}
-	if pending != nil && !canceled() {
+	// One check decides both the record and the result: a failure that hook failed
+	// reports is never returned as a cancellation.
+	if canceled() {
+		if ctx.Err() != nil {
+			return &canceledError{err: fmt.Errorf("%s hook: %w", c.phase, ctx.Err())}
+		}
+		if pending != nil {
+			return &canceledError{err: pending.err}
+		}
+		return &canceledError{err: err}
+	}
+	// The budget of the retries and the deadline of c end the hook with its last attempt.
+	if pending != nil {
 		pending.logFailure(slog.LevelError)
-	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("%s hook: %w", c.phase, ctx.Err())
-	}
-	if pending != nil && canceled() {
 		return pending.err
 	}
 	return err
@@ -138,9 +197,9 @@ func (g *Guard) newAttempt(c call, number int) *attempt {
 	return &attempt{guard: g, call: c, number: number, vars: map[string]string{}}
 }
 
-// run runs the program once under the timeout of the hook. The result is nil or
-// a.err: the error of the transport with the masks known when the program ends, joined
-// with the first protocol error.
+// run runs the program once under the timeout of the hook and the deadline of the call.
+// The result is nil or a.err: the error of the transport with the masks known when the
+// program ends, joined with the first protocol error.
 func (a *attempt) run(ctx context.Context) error {
 	h := a.call.hook
 	tr := a.guard.opts.target
@@ -149,6 +208,13 @@ func (a *attempt) run(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, h.timeout())
 	defer cancel()
+	if !a.call.deadline.IsZero() {
+		// A slow start of the attempt must not give it a whole timeout after the
+		// deadline of the call; the deadline ends it as a failure, not a cancellation.
+		var stop context.CancelFunc
+		ctx, stop = context.WithDeadline(ctx, a.call.deadline)
+		defer stop()
+	}
 	stdout := &lineWriter{attempt: a, stream: streamStdout}
 	stderr := &lineWriter{attempt: a, stream: streamStderr}
 	err := tr.Run(ctx, transport.Cmd{Path: h.Command[0], Args: h.Command[1:],

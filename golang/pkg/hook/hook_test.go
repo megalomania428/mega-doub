@@ -58,6 +58,24 @@ func TestNewGuard(t *testing.T) {
 			WithScope(testScope), WithTargetVars(map[string]string{"TOKEN": "1"}),
 			WithPre(Hook{Command: []string{"true"}, RunOn: RunOnLocal,
 				Env: []string{"TOKEN"}})}}},
+		{name: "renew without pre", args: args{opts: []Option{WithScope(testScope),
+			WithRenew(local), WithPost(local)}},
+			wantErr: "renew hook: pre hook is required"},
+		{name: "negative every", args: args{opts: []Option{WithScope(testScope),
+			WithPre(local), WithRenew(Hook{Command: []string{"true"}, RunOn: RunOnLocal,
+				Every: -time.Second})}},
+			wantErr: "renew hook: every -1s is negative"},
+		{name: "renew hook without transport", args: args{opts: []Option{
+			WithScope(testScope), WithPre(local), WithRenew(Hook{Command: []string{"true"}})}},
+			wantErr: "renew hook: target transport is required"},
+		{name: "marker of a bad source", args: args{opts: []Option{
+			WithScope(Scope{RunID: "r", Target: "t", Source: "a/b"}), WithMarkerDir("hooks"),
+			WithPre(local), WithPost(local)}},
+			wantErr: `marker: source "a/b" is not a file name`},
+		{name: "marker of a dot target", args: args{opts: []Option{
+			WithScope(Scope{RunID: "r", Target: ".t"}), WithMarkerDir("hooks"),
+			WithPre(local), WithPost(local)}},
+			wantErr: `marker: target ".t" is not a file name`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -354,6 +354,8 @@ func TestGuard_Do_protocol(t *testing.T) {
 		phase       string
 		body        string
 		targetMasks []string
+		// renew adds a renew hook, which renew-every of pre needs.
+		renew bool
 	}
 	long := strings.Repeat("t", 100)
 	// limitBody prints the command warn of size bytes with the line break lineBreak.
@@ -373,7 +375,7 @@ func TestGuard_Do_protocol(t *testing.T) {
 		wantOutput   []string
 		wantMasks    []string
 	}{
-		{name: "pre commands", args: args{phase: PhasePre, body: `
+		{name: "pre commands", args: args{phase: PhasePre, renew: true, body: `
 echo '::mega-doub::set A=1'
 echo '::mega-doub::set EMPTY='
 echo '::mega-doub::mask secret-x1'
@@ -431,7 +433,7 @@ echo '::mega-doub::mask secret-x3'`},
 			body: "echo '::mega-doub::frobnicate' >&2"},
 			wantOutput: []string{"stderr ::mega-doub::frobnicate"}},
 		{name: "crlf and last line without line feed", args: args{phase: PhasePre,
-			body: `printf '::mega-doub::set A=1\r\n::mega-doub::renew-every 3m'`},
+			renew: true, body: `printf '::mega-doub::set A=1\r\n::mega-doub::renew-every 3m'`},
 			wantVars: map[string]string{"A": "1"}, wantRenew: 3 * time.Minute},
 		{name: "mask after a failed command", args: args{phase: PhasePre, body: `
 echo '::mega-doub::frobnicate'
@@ -484,8 +486,12 @@ exit 1`},
 				opt = WithPost(h)
 			}
 			log := newRecordLog()
-			g, err := NewGuard(append(baseOptions(log), opt,
-				WithTargetMasks(tt.args.targetMasks...))...)
+			opts := []Option{opt, WithTargetMasks(tt.args.targetMasks...)}
+			if tt.args.renew {
+				opts = append(opts, WithRenew(Hook{Command: []string{"true"},
+					RunOn: RunOnLocal}))
+			}
+			g, err := NewGuard(append(baseOptions(log), opts...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
