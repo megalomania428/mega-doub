@@ -140,7 +140,7 @@ mega-doub [global flags] <command> [flags]
 Commands:
 
 - `init` – initialize the storage, see [Storage](#storage);
-- `backup` – back up the copy directory `global.copy_dir` to the storage and then prune the storage when `prune.enabled` is set, see [Storage](#storage);
+- `backup` – collect the data of the targets into `global.copy_dir`, back it up to the storage and prune the storage when `prune.enabled` is set, see [Collection](#collection) and [Storage](#storage);
 - `prune` – prune old revisions in the storage by `prune.keep`, see [Storage](#storage);
 - `check [--files] [--chunks]` – check the storage integrity, optionally every file or every chunk;
 - `verify [--revision N] [--bytes SIZE]` – verify a revision by a test restore: revision `0` is the latest one, `SIZE` is a number with an optional `K`, `M`, `G` or `T` suffix;
@@ -213,6 +213,47 @@ The commands `init`, `backup`, `prune`, `check`, `verify` and `list`, also with 
 
 Every reference that fails is logged at once as a separate record `level=ERROR msg="secret resolution failed"` with the fields `path`, `kind` (`plain`, `env`, `file` or `vault`), `file` (absolute path), `line` and `column` of the value and `error`, which names the variable or the path but never the value, ordered by position, and the exit code is `2` with nothing in stdout. A failure of the token of Vault is logged once as a record with `path=vault.token`, the `kind` of the reference of the token, the position of its value and the full error, and every `vault:` reference that it fails gets a record with the short error `vault token is unresolved`; a failure of `vault.ca_file` or of the system certificates is logged with its full error at every `vault:` reference. When every reference resolves, `level=INFO msg="secrets resolved"` is logged with the number of the references in the field `count`. A boolean flag with a value is written as `--resolve=false` or `--dry-run=false`: `--resolve false` gives an extra argument and the exit code `2`.
 
+## Collection
+
+`mega-doub backup` collects the data of `targets` into `global.copy_dir` before the backup, see [Storage](#storage). The data of a source goes to `<copy_dir>/<target>/<source>`, the `name` of the target and the `id` of the source. The targets run in parallel up to `global.parallel_targets`, the sources of a target up to `global.parallel_sources`.
+
+- Without targets nothing is collected and the run writes no records of the collection: it goes on with the steps of `backup`, see [Storage](#storage).
+- A failed source or target does not stop the run: its data stays in the copy directory, but step 4 of `backup` removes the `.part` files, see [Storage](#storage). A skipped source is not a failure.
+- After a failed source or target the run exits with `1` when the backup and, with `prune.enabled`, the prune succeed, see [Exit codes](#exit-codes).
+- An entry of `global.copy_dir` or of the directory of a target without a target or a source in the configuration stays in the copy directory, except `.part` files that step 4 of `backup` removes, see [Storage](#storage).
+
+A signal or `global.timeout` during the collection stops it, and the run removes no `.part` files, does not back up and exits with `4`.
+
+- A program on the host of mega-doub gets `SIGTERM` to its process group and `SIGKILL` 10 seconds later.
+- Under `sudo` only the command that `sudo` starts gets the signals: its descendants that run as root, and the command itself when it ignores `SIGTERM`, may outlive the stop.
+- On an `ssh` target only the remote program of the session gets the signals, its children are not tracked.
+
+The collection logs these records, the values of the secrets of the storage in the fields `error`, `reason` and `text` replaced with `***`:
+
+- `level=INFO msg="collection started"` with `run_id`, the identifier of the run, and `targets`;
+- `level=INFO msg="source completed"` with `target`, `source`, `duration_ms`, `bytes`, `files` and `warnings`, then `level=WARN msg="source warning"` with `target`, `source` and `text` for every warning;
+- `level=ERROR msg="source failed"` with `target`, `source` and `error`, `level=ERROR msg="target failed"` with `target` and `error`;
+- `level=WARN msg="source skipped"` with `target`, `source` and `reason`, `level=WARN msg="target skipped"` with `target` and `reason`;
+- `level=WARN msg="copy entry not in configuration"` with `path`, relative to `global.copy_dir`, for every extra entry, or with `error` when a directory cannot be read; nothing is checked after a stop;
+- `level=INFO msg="collection completed"` with `run_id`, `sources`, all the sources of the configuration, `failed`, `skipped`, `interrupted` and `duration_ms`, also after a stop.
+
+A collection that the runner refuses to start logs `level=ERROR msg="collection failed"` with `error` and exits with `2`; a valid configuration does not lead there.
+
+### ssh targets
+
+The transport of an `ssh` target runs the commands that its sources execute through it over one connection, opened at the first command within `connect_timeout`. A lost connection is not opened again: the later commands through the transport fail.
+
+A source may also open its own connections to the host of the target, as `files` does with a local `rsync` over its own SSH: a lost transport connection does not touch them, and the transport neither counts nor limits them.
+
+- The login shell of `user` on the target must understand the quotes of POSIX `sh`.
+- `agent` and `key` of `auth` are one method, `publickey`, at the place of the first of them: with `auth: [agent, password, key]` the key goes before the password.
+- Many keys in the agent may exhaust `MaxAuthTries` of the server, then `key` goes first in `auth`.
+- The key types of the host in `known_hosts` come first, a host key of another type is rejected with its fingerprint.
+- A command of an `ssh` target cannot choose its working directory.
+- The transport connection has `parallel_sources + 1` service and `max(1, 10 - service)` data sessions. From 9 parallel sources the sum exceeds 10, the default `MaxSessions` of `sshd`, which must be raised.
+- The transport logs `level=INFO msg="ssh connected"` with `host`, `port` and `user`, and `msg="ssh keepalive failed"` at `DEBUG` with `host`, `port` and `error`; a lost connection shows in the errors of the commands.
+- A method of `auth` that is not ready is skipped with `msg="ssh auth method skipped"` and the fields `method` and `reason`: at `DEBUG` for an agent without a socket, at `WARN` for a broken key or password.
+
 ## Storage
 
 `mega-doub init` initializes the storage of `storage.url` as `duplicacy init` does without flags: a storage without a config gets a config encrypted with `storage.password` with the default chunk sizes of duplicacy and the subdirectories `chunks` and `snapshots`, and the run logs `level=INFO msg="storage initialized"`; a storage that has a config is only opened with the password and stays as it is, and the run logs `level=INFO msg="storage already initialized"`, so a repeated `init` changes nothing. Both records have the fields `instance` and `storage`, the URL of the storage without the password of its user information, and the exit code is `0`. duplicacy requires a storage password of at least 8 bytes when it creates the config. Without `--dry-run`, `init` logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command` as the stubs do, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage with `storage.threads` threads; it does not create or change `global.copy_dir`, while `global.state_dir` gets the file `lock` and the subdirectory `duplicacy` with the settings of duplicacy. With `--dry-run` it behaves as the stubs with `--dry-run` and touches neither the lock, nor `global.state_dir`, nor the storage.
@@ -223,7 +264,27 @@ The limits of `duplicacy init` stay: the first initialization of a shared storag
 
 `mega-doub backup` and `mega-doub prune` need an initialized storage: run `init` once, then `backup`. Without `--dry-run` each logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command`, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage without initializing it, with the larger of `storage.threads` and, when the run prunes, `prune.threads` threads; `global.state_dir` gets the file `lock` and the subdirectory `duplicacy`, as with `init`, and neither it nor `global.copy_dir` may overlap a local storage, see [Configuration](#configuration). A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage. With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the lock, nor `global.state_dir`, nor `global.copy_dir`, nor the storage.
 
-`backup` prepares `global.copy_dir` under the run lock before it opens the storage: a missing directory and its missing parents are created with the mode `0700`, an existing one keeps its mode, and in the directory and its subdirectories every entry whose name ends with `.part` in this letter case, an incomplete file of a source, is removed unless it is a directory; the other entries stay. The links inside the directory are not followed: a link with such a name is removed itself and its target stays, and a directory with such a name stays, while `global.copy_dir` itself may be a link to a directory, which duplicacy follows too. The preparation removes files only in the directory that `global.copy_dir` is or links to, never through a link inside it, so a link right in that directory with an absolute target outside it, which duplicacy follows, keeps the `.part` files of its target, and they go into the revision. When anything is removed, the run logs `level=INFO msg="partial files removed"` with the field `count`, also before a failure or a stop of the preparation. Then it backs up the copy directory with `storage.threads` threads and the tag `storage.tag` as a new revision of `storage.snapshot_id` and logs `level=INFO msg="backup completed"` with the fields `instance`, `storage`, `snapshot_id`, `revision`, `files`, `bytes`, `new_chunks`, `new_bytes`, `uploaded_bytes`, `skipped` and `duration`, such as `1.5s`; a copy directory without files is a failure. With `prune.enabled` the backup is followed by a prune. `prune` prunes the revisions of `storage.snapshot_id` by `prune.keep` with `prune.threads` threads and `prune.exclusive` and logs `level=INFO msg="prune completed"` with the fields `instance`, `storage`, `snapshot_id`, `nothing_to_delete`, `deleted`, `fossilized`, `resurrected` and `failed`, the chunks that the prune has changed, and `duration`.
+`backup` works under the run lock in this order:
+
+1. A missing `global.copy_dir` and its missing parents are created with the mode `0700`, an existing directory keeps its mode.
+2. With targets the storage is opened and the session of mega-doub is closed at once, but a backend connection, such as SFTP, may stay open to the end of the run; a failed opening stops the run before the collection.
+3. With targets their data is collected, see [Collection](#collection).
+4. The `.part` files are removed from the copy directory, also those that the sources of this run have left.
+5. The storage is opened, with targets for the second time, the copy directory is backed up and, with `prune.enabled`, the storage is pruned.
+
+The creation and the removal are the preparation of `global.copy_dir`. The removal takes every entry of the directory and its subdirectories whose name ends with `.part` in this letter case, an incomplete file of a source, unless it is a directory; the other entries stay.
+
+The links inside the directory are not followed: a link with such a name is removed itself and its target stays, and a directory with such a name stays, while `global.copy_dir` itself may be a link to a directory, which duplicacy follows too.
+
+The preparation removes files only in the directory that `global.copy_dir` is or links to, never through a link inside it, so a link right in that directory with an absolute target outside it, which duplicacy follows, keeps the `.part` files of its target, and they go into the revision.
+
+When anything is removed, the run logs `level=INFO msg="partial files removed"` with the field `count`, also before a failure or a stop of the preparation.
+
+Then it backs up the copy directory with `storage.threads` threads and the tag `storage.tag` as a new revision of `storage.snapshot_id` and logs `level=INFO msg="backup completed"` with the fields `instance`, `storage`, `snapshot_id`, `revision`, `files`, `bytes`, `new_chunks`, `new_bytes`, `uploaded_bytes`, `skipped` and `duration`, such as `1.5s`; a copy directory without files is a failure.
+
+With `prune.enabled` the backup is followed by a prune.
+
+`prune` prunes the revisions of `storage.snapshot_id` by `prune.keep` with `prune.threads` threads and `prune.exclusive` and logs `level=INFO msg="prune completed"` with the fields `instance`, `storage`, `snapshot_id`, `nothing_to_delete`, `deleted`, `fossilized`, `resurrected` and `failed`, the chunks that the prune has changed, and `duration`.
 
 A failure of the preparation or of the backup is logged as `level=ERROR msg="storage operation failed"` with `operation=backup`, a failure of the prune with `operation=prune`, and the exit code is `3`; a failure of the backup or of the prune has the fields `id` and `error` as above, while a failure of the preparation has no field `id` and its `error` is the text of the file system error with the prefix `prepare copy directory:` and a space, in which the values of secrets are not replaced; when the backup succeeds and its prune fails, the record `backup completed` stays. A signal or `global.timeout` stops the preparation before its next entry and a backup or a prune at the next check of duplicacy with the exit code `4` and without `storage operation failed`; a backup or a prune that completes after them logs its record and exits with `4`, and a backup then does not start its prune.
 
@@ -239,10 +300,13 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 ## Exit codes
 
-- `0` – success, help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run, `init` that has initialized the storage or found it initialized, a completed `backup` with its prune and a completed `prune`;
-- `2` – invalid invocation or configuration: no command, unknown command or flag, extra argument, invalid flag value, unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep`, a secret that fails to resolve, a failed write of the output or an output larger than 1048576 bytes;
+- `0` – success, help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run, `init` that has initialized the storage or found it initialized, a completed `backup` with its prune if enabled and without failed sources and targets, and a completed `prune`;
+- `1` – a source or a target has failed, while `backup` has created the revision and completed the prune if enabled; `source failed` and `target failed` tell the causes, see [Collection](#collection);
+- `2` – invalid invocation or configuration: no command, unknown command or flag, extra argument, invalid flag value, unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep`, a secret that fails to resolve, a collection that the runner refuses to start, a failed write of the output or an output larger than 1048576 bytes;
 - `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`: a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, a storage that is not initialized, another run of the instance holding the run lock or a failure to take it; also `check`, `verify` and `list`, which are not implemented yet;
-- `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`;
-- `1`, `5` and `6` are reserved for the failures of the sources, of the protection and of the verification and are not returned yet.
+- `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`, the collection included;
+- `5` and `6` are reserved for the failures of the protection and of the verification and are not returned yet.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic ldflags mapfile minio minios mktemp odb pgrep rustfs sftpc smb storj testdata testdox unzip wasabi webdav -->
+When several codes apply, `4` wins over `3`, and `3` wins over `1`.
+
+<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic keepalive ldflags mapfile minio minios mktemp odb pgrep publickey rustfs sftpc smb sshd storj testdata testdox unzip wasabi webdav -->

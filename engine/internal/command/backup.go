@@ -43,10 +43,13 @@ const partialSuffix = ".part"
 
 // runCommand runs the command name, init, backup or prune, with the storage and returns
 // its exit code. init opens the session with dup.WithInit and storage.threads threads.
-// backup and prune open it with the operation open and the larger of storage.threads
-// and, when the run prunes, prune.threads threads: prune always, backup with
-// prune.enabled. backup draws the bar to sr.progress when it is set and prepares the
-// copy directory under the lock before the opening; prune draws no bar.
+//
+// backup and prune open it with the larger of storage.threads and, when the run prunes,
+// prune.threads threads; backup draws the bar when sr.progress is set.
+//
+// backup without targets prepares the copy directory and opens the session once. With
+// targets it prepares the directory, opens a probe session, collects, removes the .part
+// files and opens the working session.
 func (sr storageRun) runCommand(ctx context.Context, name string) int {
 	c := sr.loaded.Config
 	threads := c.Storage.Threads
@@ -66,8 +69,13 @@ func (sr storageRun) runCommand(ctx context.Context, name string) int {
 	if sr.progress != nil {
 		sr.options = append(sr.options, withProgress(sr.progress, c.Global.Progress...))
 	}
-	sr.prepare = sr.prepareCopy
-	return sr.run(ctx, sr.backup)
+	if len(c.Targets) == 0 {
+		sr.prepare = sr.prepareCopy
+		return sr.run(ctx, sr.backup)
+	}
+	cl := &collection{sr: sr}
+	sr.prepare = cl.prepare
+	return sr.run(ctx, cl.backup)
 }
 
 // prepareCopy prepares global.copy_dir for the backup with partialFiles and returns the

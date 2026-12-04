@@ -15,6 +15,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/lock"
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
 // The msg of the records of a run with the storage.
@@ -54,6 +55,10 @@ type storageRun struct {
 	options   []dup.SessionOption
 	progress  io.Writer
 	prepare   func(context.Context) int
+	// newTransport and newSource are the transport factory and the source builder of
+	// the collection of backup, see Deps.
+	newTransport TransportFactory
+	newSource    source.Builder
 }
 
 // stepFailure is a failed step of a run with the storage: the operation of the record,
@@ -101,13 +106,20 @@ func (sr storageRun) run(
 	}
 	session, err := openSession(ctx, opts...)
 	if err != nil {
-		if errors.Is(err, dup.ErrNotInitialized) {
-			return sr.notInitialized()
-		}
-		return sr.failed(ctx, stepFailure{operation: sr.operation, err: err})
+		return sr.openFailed(ctx, err)
 	}
 	defer session.Close()
 	return work(ctx, session)
+}
+
+// openFailed logs the failure of the open of the session: the record of notInitialized
+// for a storage that is not initialized, otherwise the record of the failed operation.
+// It returns the exit code.
+func (sr storageRun) openFailed(ctx context.Context, err error) int {
+	if errors.Is(err, dup.ErrNotInitialized) {
+		return sr.notInitialized()
+	}
+	return sr.failed(ctx, stepFailure{operation: sr.operation, err: err})
 }
 
 // sessionOptions returns the options of the session: the directories of global and the
