@@ -22,7 +22,9 @@ type Cmd struct {
 	// with Sudo and on a remote target they are delivered by the environment wrapper,
 	// so they never get into argv.
 	Env []string
-	Dir string // working directory; empty means the default of the transport
+	// Dir is the working directory; empty means the default of the transport. The ssh
+	// transport refuses a non-empty Dir before the start.
+	Dir string
 	// Sudo makes sudo start the program, so a missing or forbidden program gives the
 	// exit code of sudo or of the wrapper (*ExitError), not a start error.
 	Sudo bool // run as sudo -n -- <path> <args>; a password prompt fails at once
