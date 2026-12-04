@@ -63,8 +63,17 @@ func newInitSetup(t *testing.T) *initSetup {
 	return s
 }
 
-// write writes the configuration of the setup and returns its path.
+// write writes the configuration of the setup with the target local and its source
+// data and returns its path.
 func (s *initSetup) write(t *testing.T) string {
+	t.Helper()
+	return s.writeTargets(t, "targets:\n  - name: local\n    transport: local\n"+
+		"    sources: [{type: test, id: data, path: /srv/data}]\n")
+}
+
+// writeTargets writes the configuration of the setup with the section targets, none
+// when it is empty, and returns its path.
+func (s *initSetup) writeTargets(t *testing.T, targets string) string {
 	t.Helper()
 	path := filepath.Join(s.dir, "init.yaml")
 	content := "---\nglobal:\n  instance: init\n" +
@@ -72,9 +81,7 @@ func (s *initSetup) write(t *testing.T) string {
 		"  state_dir: " + strconv.Quote(s.stateDir) + "\n" +
 		"  progress: " + s.progress + "\n" + s.global +
 		"storage:\n  url: " + strconv.Quote(s.url) + "\n  snapshot_id: init-main\n" +
-		"  password: 'env:MEGA_DOUB_INIT_PASSWORD'\n" + s.keys + s.prune +
-		"targets:\n  - name: local\n    transport: local\n" +
-		"    sources: [{type: test, id: data, path: /srv/data}]\n"
+		"  password: 'env:MEGA_DOUB_INIT_PASSWORD'\n" + s.keys + s.prune + targets
 	writeFiles(t, map[string]string{path: content})
 	return path
 }

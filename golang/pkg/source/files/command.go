@@ -35,6 +35,11 @@ func (j *job) command() transport.Cmd {
 	args := slices.Clone(j.exclude)
 	args = append(args, j.src.args...)
 	args = append(args, j.exclude...)
+	// A local copy under sudo would belong to root, whom mega-doub may not be.
+	if !j.ssh && j.sudo() {
+		uid, gid := processOwner()
+		args = append(args, ownership(j.src.args, uid, gid)...)
+	}
 	args = append(args, "-R", "--partial-dir="+j.partial, "--stats", "--no-human-readable")
 	if j.ssh {
 		args = append(args, "-e", j.shell(), "--rsync-path="+j.remoteRsync())

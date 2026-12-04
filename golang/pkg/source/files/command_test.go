@@ -24,6 +24,8 @@ func quoteWords(words ...string) string {
 }
 
 func Test_job_command(t *testing.T) {
+	// The cases keep the command of root, Test_job_commandOwner covers other users.
+	stubOwner(t, 0, 0)
 	type fields struct {
 		src        *Source
 		target     config.TargetSettings

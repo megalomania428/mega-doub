@@ -157,6 +157,8 @@ func Test_handle_backup(t *testing.T) {
 		wantConfig bool
 		// check checks the files after the run; nil – nothing.
 		check func(t *testing.T, s *initSetup)
+		// deps are the dependencies of the run, Deps{} – those of the product.
+		deps Deps
 	}{
 		{
 			name:    "backup before init",
@@ -185,7 +187,7 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), s.backupRecord(t, 1))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1))
 			},
 			wantConfig: true,
 		},
@@ -200,7 +202,7 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), s.backupRecord(t, 2), s.pruneRecord(t))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 2), s.pruneRecord(t))
 			},
 			wantConfig: true,
 		},
@@ -214,7 +216,7 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), s.backupRecord(t, 1), s.pruneRecord(t))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1), s.pruneRecord(t))
 			},
 			wantConfig: true,
 		},
@@ -277,8 +279,9 @@ func Test_handle_backup(t *testing.T) {
 			args:    args{command: "backup"},
 			prepare: func(t *testing.T, s *initSetup) { s.initialize(t) },
 			want:    model.ExitStorage,
+			deps:    Deps{NewSource: emptySource},
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), `level=ERROR `+
+				return append(s.backupStarted(t), `level=ERROR `+
 					`msg="storage operation failed" operation=backup id=SNAPSHOT_EMPTY `+
 					`error=".*copy directory has no files"`)
 			},
@@ -323,8 +326,9 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"),
-					`level=INFO msg="partial files removed" count=3`, s.backupRecord(t, 1))
+				return append(s.backupStarted(t, "F.PART", "a.part", "a.txt", "link.part",
+					"sub"), `level=INFO msg="partial files removed" count=3`,
+					s.backupRecord(t, 1))
 			},
 			wantConfig: true,
 			check: func(t *testing.T, s *initSetup) {
@@ -358,7 +362,7 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"),
+				return append(s.backupStarted(t, "a.txt", "x.part"),
 					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1))
 			},
 			wantConfig: true,
@@ -399,7 +403,7 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"),
+				return append(s.backupStarted(t, "a.txt", "x.part"),
 					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1))
 			},
 			wantConfig: true,
@@ -511,7 +515,7 @@ func Test_handle_backup(t *testing.T) {
 			if tt.args.dryRun {
 				args = append(args, "--dry-run")
 			}
-			got, stdout, stderr := execute(t, Deps{}, args...)
+			got, stdout, stderr := execute(t, tt.deps, args...)
 			if got != tt.want {
 				t.Errorf("cli.Execute() = %v, want %v: %s", got, tt.want, stderr)
 			}
@@ -589,14 +593,14 @@ func Test_handle_backupCancel(t *testing.T) {
 			name: "signal during the backup",
 			args: args{command: "backup", text: "id=PACK_END", signal: true},
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), interrupted)
+				return append(s.backupStarted(t, "a.txt"), interrupted)
 			},
 		},
 		{
 			name: "timeout during the backup",
 			args: args{command: "backup", text: "id=PACK_END"},
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), timedOut)
+				return append(s.backupStarted(t, "a.txt"), timedOut)
 			},
 		},
 		{
@@ -622,7 +626,7 @@ func Test_handle_backupCancel(t *testing.T) {
 			args:  args{command: "backup", text: "id=BACKUP_END", signal: true},
 			prune: pruneEnabled,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), s.backupRecord(t, 1), interrupted)
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1), interrupted)
 			},
 			wantRevision: true,
 		},
@@ -640,7 +644,7 @@ func Test_handle_backupCancel(t *testing.T) {
 			args:  args{command: "backup", text: "id=SNAPSHOT_NONE", signal: true},
 			prune: pruneEnabled,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.started(t, "backup"), s.backupRecord(t, 1), s.pruneRecord(t),
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1), s.pruneRecord(t),
 					interrupted)
 			},
 			wantRevision: true,
