@@ -562,7 +562,12 @@ func (v *validator) sources(i int, sources []SourceConfig) {
 	ids := map[string]bool{}
 	for j, s := range sources {
 		v.name(fmt.Sprintf("targets[%d].sources[%d].id", i, j), s.SourceID(), ids)
-		for _, p := range v.l.sourceProblems(i, j, s.Validate()) {
+		problems := s.Validate()
+		if tv, ok := s.(TargetValidator); ok {
+			target := &v.l.Config.Targets[i].TargetSettings
+			problems = append(problems, tv.ValidateTarget(target)...)
+		}
+		for _, p := range v.l.sourceProblems(i, j, problems) {
 			p.File = v.l.Path
 			v.problems = append(v.problems, p)
 		}

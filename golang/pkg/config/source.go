@@ -17,6 +17,12 @@ type SourceConfig interface {
 	Validate() []Problem
 }
 
+// TargetValidator is implemented by a source configuration whose rules need the
+// settings of the target; Validate adds its problems after those of Validate.
+type TargetValidator interface {
+	ValidateTarget(target *TargetSettings) []Problem
+}
+
 // SourceBase holds the fields every source has, source types embed it inline.
 type SourceBase struct {
 	Type string `yaml:"type"`
