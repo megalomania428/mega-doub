@@ -51,6 +51,9 @@ type Hook struct {
 	// Under Sudo the policy of sudo (env_reset) clears the environment, not the package.
 	// A variable that mega-doub does not have is skipped.
 	Env []string
+	// Every is the interval of a renew hook from the configuration, zero for none; the
+	// other phases do not read it.
+	Every time.Duration
 }
 
 // validate reports the first problem of h.
