@@ -47,7 +47,8 @@ const partialSuffix = ".part"
 // backup and prune open it with the larger of storage.threads and, when the run prunes,
 // prune.threads threads; backup draws the bar when sr.progress is set.
 //
-// backup without targets prepares the copy directory and opens the session once. With
+// backup first runs the post hooks of the markers of the earlier runs, see markers.
+// Without targets it then prepares the copy directory and opens the session once. With
 // targets it prepares the directory, opens a probe session, collects, removes the .part
 // files and opens the working session.
 func (sr storageRun) runCommand(ctx context.Context, name string) int {
@@ -70,10 +71,11 @@ func (sr storageRun) runCommand(ctx context.Context, name string) int {
 		sr.options = append(sr.options, withProgress(sr.progress, c.Global.Progress...))
 	}
 	if len(c.Targets) == 0 {
-		sr.prepare = sr.prepareCopy
-		return sr.run(ctx, sr.backup)
+		m := &markers{sr: sr}
+		sr.prepare = m.prepare
+		return sr.run(ctx, m.backup)
 	}
-	cl := &collection{sr: sr}
+	cl := &collection{sr: sr, markers: markers{sr: sr}}
 	sr.prepare = cl.prepare
 	return sr.run(ctx, cl.backup)
 }

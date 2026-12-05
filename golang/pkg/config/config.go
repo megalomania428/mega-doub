@@ -118,6 +118,7 @@ type TargetSettings struct {
 	KnownHosts     string     `yaml:"known_hosts,omitempty"`
 	ConnectTimeout Duration   `yaml:"connect_timeout,omitempty"`
 	Sudo           bool       `yaml:"sudo"`
+	Hooks          *Hooks     `yaml:"hooks,omitempty"`
 }
 
 // defaultConfig returns the configuration with the defaults of all sections.

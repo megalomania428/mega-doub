@@ -32,3 +32,17 @@ targets:
   - name: local
     transport: local
     sources: []
+    # Hooks run around the collection: pre freezes the data, renew extends
+    # the freeze while the sources read and post releases it. A command runs
+    # without a shell, so a shell command goes through sh -c.
+    hooks:
+      pre:
+        command: [sh, -c, 'echo "freeze $MEGA_DOUB_TARGET"']
+        timeout: 30s
+      renew:
+        command: [sh, -c, 'echo "renew $MEGA_DOUB_TARGET"']
+        # every must exceed timeout, so it is set below its 60s default.
+        timeout: 10s
+        every: 30s
+      post:
+        command: [sh, -c, 'echo "thaw $MEGA_DOUB_TARGET"']
