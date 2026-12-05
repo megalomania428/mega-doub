@@ -487,6 +487,7 @@ func (v *validator) targets() {
 		if len(t.Sources) == 0 {
 			v.warning(path, "target "+quoted(t.Name)+"has no sources")
 		}
+		v.hooks(path+".hooks", t.Hooks)
 		v.sources(i, t.Sources)
 	}
 }
@@ -556,13 +557,19 @@ func (v *validator) local(path string) {
 	}
 }
 
-// sources checks the identifiers of the sources of the target i and adds the problems
-// that the types of the sources report, at the joined paths.
+// sources checks the identifiers and the hooks of the sources of the target i and adds
+// the problems that the types of the sources report, at the joined paths.
 func (v *validator) sources(i int, sources []SourceConfig) {
 	ids := map[string]bool{}
 	for j, s := range sources {
 		v.name(fmt.Sprintf("targets[%d].sources[%d].id", i, j), s.SourceID(), ids)
-		for _, p := range v.l.sourceProblems(i, j, s.Validate()) {
+		v.hooks(fmt.Sprintf("targets[%d].sources[%d].hooks", i, j), s.SourceHooks())
+		problems := s.Validate()
+		if tv, ok := s.(TargetValidator); ok {
+			target := &v.l.Config.Targets[i].TargetSettings
+			problems = append(problems, tv.ValidateTarget(target)...)
+		}
+		for _, p := range v.l.sourceProblems(i, j, problems) {
 			p.File = v.l.Path
 			v.problems = append(v.problems, p)
 		}

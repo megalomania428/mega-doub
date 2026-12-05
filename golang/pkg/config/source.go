@@ -14,13 +14,21 @@ type Decoder func(node *yaml.Node, opts ...yaml.Option) (SourceConfig, error)
 type SourceConfig interface {
 	SourceID() string
 	SourceType() string
+	SourceHooks() *Hooks
 	Validate() []Problem
+}
+
+// TargetValidator is implemented by a source configuration whose rules need the
+// settings of the target; Validate adds its problems after those of Validate.
+type TargetValidator interface {
+	ValidateTarget(target *TargetSettings) []Problem
 }
 
 // SourceBase holds the fields every source has, source types embed it inline.
 type SourceBase struct {
-	Type string `yaml:"type"`
-	ID   string `yaml:"id"`
+	Type  string `yaml:"type"`
+	ID    string `yaml:"id"`
+	Hooks *Hooks `yaml:"hooks,omitempty"`
 }
 
 // SourceType returns the source type.
@@ -31,6 +39,11 @@ func (b SourceBase) SourceType() string {
 // SourceID returns the source identifier.
 func (b SourceBase) SourceID() string {
 	return b.ID
+}
+
+// SourceHooks returns the hooks of the source, nil without them.
+func (b SourceBase) SourceHooks() *Hooks {
+	return b.Hooks
 }
 
 var decoders = map[string]Decoder{}

@@ -1,0 +1,161 @@
+// cspell:ignore duplicacy openssh
+
+// Package command is documented in command.go.
+package command
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/megalomania428/mega-doub/engine/pkg/dup"
+	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/guards"
+	"github.com/megalomania428/mega-doub/pkg/hook"
+	"github.com/megalomania428/mega-doub/pkg/model"
+	"github.com/megalomania428/mega-doub/pkg/run"
+	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/transport"
+)
+
+// msgCollectionFailed is the record of a collection that the runner refuses to start.
+const msgCollectionFailed = "collection failed"
+
+// sshSessions is the default MaxSessions of OpenSSH, the sessions that a server allows
+// on one connection.
+const sshSessions = 10
+
+// TransportOptions are the settings of a run that the transport of a target gets.
+type TransportOptions struct {
+	// Resolver is the resolver of the run with the secrets of the configuration in its
+	// cache.
+	Resolver secret.Resolver
+	// Logger is the logger of the command.
+	Logger *slog.Logger
+	// ControlSessions and DataSessions are the session slots of an ssh target.
+	ControlSessions, DataSessions int
+}
+
+// TransportFactory returns the transport of the target t of a run with the settings o.
+type TransportFactory func(ctx context.Context, t config.TargetSettings,
+	o TransportOptions) (transport.Transport, error)
+
+// newTransport is the factory of the product. The ssh transport gets the resolver, the
+// logger and the session slots of o and connects at its first command.
+func newTransport(_ context.Context, t config.TargetSettings,
+	o TransportOptions) (transport.Transport, error) {
+	switch t.Transport {
+	case transport.KindLocal:
+		return transport.NewLocal(), nil
+	case transport.KindSSH:
+		s, err := transport.NewSSH(transport.WithTarget(t),
+			transport.WithResolver(o.Resolver), transport.WithLogger(o.Logger),
+			transport.WithControlSessions(o.ControlSessions),
+			transport.WithDataSessions(o.DataSessions))
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+	return nil, fmt.Errorf("unknown transport %q", t.Transport)
+}
+
+// transportOptions gives an ssh target a service slot per parallel source plus one, so
+// that a renew never waits behind a long pre. The rest of the sessions, at least one,
+// carries the data.
+func (sr storageRun) transportOptions() TransportOptions {
+	control := sr.loaded.Config.Global.ParallelSources + 1
+	return TransportOptions{Resolver: sr.resolver, Logger: sr.logger,
+		ControlSessions: control, DataSessions: max(1, sshSessions-control)}
+}
+
+// transportFactory returns the factory of the runner: the transport factory of the run,
+// newTransport when it is nil, with the settings of transportOptions.
+func (sr storageRun) transportFactory() run.TransportFactory {
+	o := sr.transportOptions()
+	factory := sr.newTransport
+	if factory == nil {
+		factory = newTransport
+	}
+	return func(ctx context.Context, t config.TargetSettings) (transport.Transport, error) {
+		return factory(ctx, t, o)
+	}
+}
+
+// collection is a backup with targets: prepare recovers the markers of the hooks and
+// collects the data of the targets into the copy directory, backup reports a failed
+// source or target and a marker left with the exit code 1.
+type collection struct {
+	sr      storageRun
+	markers markers
+	failed  bool
+}
+
+// prepare runs the steps of backup between the run lock and the session of the backup
+// and returns the exit code, 0 lets the backup go on.
+func (cl *collection) prepare(ctx context.Context) int {
+	// The post hooks of the previous runs go before anything that may fail here, so that
+	// no target stays frozen.
+	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
+		return code
+	}
+	sr := cl.sr
+	c := sr.loaded.Config
+	dir, err := filepath.Abs(c.Global.CopyDir)
+	if err == nil {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err != nil {
+		return sr.failed(ctx, stepFailure{operation: operationBackup,
+			err: fmt.Errorf("prepare copy directory: %w", err)})
+	}
+	// The probe freezes no target when the storage fails to open. Its session is closed
+	// before the collection, as an idle session may be dropped by the backend.
+	opts, err := sr.sessionOptions(ctx)
+	if err != nil {
+		return sr.failed(ctx, stepFailure{operation: sr.operation, err: err})
+	}
+	probe, err := openSession(ctx, opts...)
+	if err != nil {
+		return sr.openFailed(ctx, err)
+	}
+	probe.Close()
+	// The masks of the session stay after Close.
+	mask := func(s string) string { return probe.ErrorText(errors.New(s)) }
+	// The runner and its scan see the copy directory as the preparation and duplicacy
+	// do: absolute and cleaned.
+	cfg := *c
+	cfg.Global.CopyDir = dir
+	wrap := guards.Wrapper(&cfg,
+		guards.WithOptions(hook.WithLogger(sr.logger), hook.WithRetry(sr.loaded.Retry)),
+		guards.WithBlocked(cl.markers.left...))
+	summary, err := run.Collect(ctx, run.WithConfig(&cfg),
+		run.WithTransportFactory(sr.transportFactory()), run.WithLogger(sr.logger),
+		run.WithSecrets(sr.resolver), run.WithRetry(sr.loaded.Retry),
+		run.WithBuilder(sr.newSource), run.WithMask(mask), run.WithWrapper(wrap))
+	if err != nil {
+		sr.logger.Error(msgCollectionFailed, "error", mask(err.Error()))
+		return model.ExitConfig
+	}
+	// After a stop the .part files stay and nothing is backed up.
+	if summary.Interrupted() || ctx.Err() != nil {
+		return model.ExitInterrupted
+	}
+	cl.failed = summary.Failed()
+	// The removal of the .part files takes those of the sources of this run too.
+	return sr.prepareCopy(ctx)
+}
+
+// backup turns the exit code 0 into 1 after a failed source or target or with a marker
+// left: the revision holds the copy directory as it is, and the records of the
+// collection and of the recovery tell the causes.
+func (cl *collection) backup(ctx context.Context, session *dup.Session) int {
+	code := cl.sr.backup(ctx, session)
+	if code == model.ExitOK && cl.failed {
+		return model.ExitSource
+	}
+	return cl.markers.exitCode(code)
+}

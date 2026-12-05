@@ -3,4 +3,8 @@
 *.pyc
 __pycache__/
 /go-lib/
-/golang/mega-doub
+/engine/go.mod
+/engine/go.sum
+/engine/go.mod.*
+/engine/go.sum.*
+/engine/mega-doub

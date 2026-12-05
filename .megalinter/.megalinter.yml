@@ -1,5 +1,5 @@
 ---
-# cspell:ignore testdata
+# cspell:ignore golangci testdata
 EXTENDS: .megalinter-action.yml
 # Files in golang/testdata/invalid/ are broken on purpose to test the loader.
 YAML_YAMLLINT_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
@@ -12,3 +12,44 @@ ANSIBLE_ANSIBLE_LINT_ARGUMENTS: >-
   --exclude golang/testdata/invalid/duplicate-key.yaml
   --exclude golang/testdata/invalid/duplicate-merge.yaml
   --exclude golang/testdata/invalid/not-yaml.yaml
+# golangci-lint checks the files of the integration tests only with their build tag.
+GO_GOLANGCI_LINT_ARGUMENTS: "--build-tags=integration"
+# cspell:ignore goflags gotoolchain mktemp modfile
+# golangci-lint checks golang/ as it is and engine/ through a module file generated in
+# /tmp of the container, so the scanners of the same run find no module in engine/.
+GO_GOLANGCI_LINT_PRE_COMMANDS:
+  - command: |
+      cat <<'EOF' > /gl-ci-custom.sh
+      #!/usr/bin/env bash
+      [[ $1 = "version" ]] && {
+        golangci-lint "$@"
+        exit $?
+      }
+      rc=0
+      workspace="${PWD}"
+      go env -w GOTOOLCHAIN=auto
+      cd "${workspace}/golang"
+      go mod download || rc=1
+      golangci-lint "$@" || rc=1
+      # The generator leaves its stub engine/go.mod, which goes only if this run made it.
+      stub="${workspace}/engine/go.mod"
+      made_stub=''
+      if [[ ! -e "${stub}" ]]; then
+        made_stub=1
+      fi
+      mod_dir="$(mktemp -d)" || exit 1
+      if "${workspace}/scripts/engine-mod.sh" "${mod_dir}/engine.mod" &&
+        cd "${workspace}/engine"; then
+        GOFLAGS="-mod=readonly -modfile=${mod_dir}/engine.mod" golangci-lint "$@" || rc=1
+      else
+        rc=1
+      fi
+      if [[ -n "${made_stub}" ]]; then
+        rm -f "${stub}"
+      fi
+      rm -rf "${mod_dir}"
+      exit $rc
+      EOF
+      chmod -v 755 /gl-ci-custom.sh
+    cwd: workspace
+    continue_if_failed: true
