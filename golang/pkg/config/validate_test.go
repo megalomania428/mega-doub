@@ -921,10 +921,6 @@ func TestValidate(t *testing.T) {
 		},
 		{
 			name: "example targets", path: "../../testdata/example.yaml", all: true,
-			warnings: []want{
-				{"targets[0]", 26, 5, `target "db01" has no sources`},
-				{"targets[1]", 32, 5, `target "local" has no sources`},
-			},
 		},
 		{
 			name: "full targets", path: "../../testdata/full.yaml", all: true,

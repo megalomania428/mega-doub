@@ -27,11 +27,30 @@ targets:
     name: db01
     host: db01.example.invalid
     port: 2222
-    sources: []
+    # A files source copies the paths of its target with rsync into
+    # <copy_dir>/<target>/<id>; /./ cuts a path: /etc/./ssh lands in config/ssh.
+    sources:
+      - id: config
+        type: files
+        paths: ['/etc/./ssh', '/var/./backups']
+        # args replace the default -aHAX --delete, so they repeat it.
+        args: ['-aHAX', '--delete', '--exclude', '*.pid']
+        # rsync exits with 24 when a file vanishes during the copy: a warning
+        # by default, a success here.
+        exit_codes:
+          24: ok
   # A local target reads the files of this host and has no connection settings.
   - name: local
     transport: local
-    sources: []
+    # Without /./ the whole path is kept: /srv/www lands in www/srv/www.
+    sources:
+      - id: www
+        type: files
+        paths: ['/srv/www']
+        args: ['-aHAX', '--delete', '--exclude', 'cache/']
+        # Here a file that vanishes during the copy fails the source.
+        exit_codes:
+          24: error
     # Hooks run around the collection: pre freezes the data, renew extends
     # the freeze while the sources read and post releases it. A command runs
     # without a shell, so a shell command goes through sh -c.
