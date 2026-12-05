@@ -16,10 +16,12 @@ import (
 	"github.com/megalomania428/mega-doub/internal/testsource"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/source/files"
 )
 
 func init() {
 	testsource.Register()
+	files.Register()
 }
 
 func defaultTarget(name string) config.Target {
@@ -79,7 +81,12 @@ func exampleConfig() *config.Config {
 				KnownHosts:     "/etc/ssh/ssh_known_hosts",
 				ConnectTimeout: config.Duration(10 * time.Second),
 			},
-			Sources: []config.SourceConfig{},
+			Sources: []config.SourceConfig{files.Config{
+				SourceBase: config.SourceBase{Type: files.Type, ID: "config"},
+				Paths:      []string{"/etc/./ssh", "/var/./backups"},
+				Args:       []string{"-aHAX", "--delete", "--exclude", "*.pid"},
+				ExitCodes:  map[int]string{24: "ok"},
+			}},
 		},
 		defaultTarget("local"),
 	)
@@ -87,6 +94,12 @@ func exampleConfig() *config.Config {
 	cfg.Global.CopyDir = "/var/lib/mega-doub/copy/example"
 	cfg.Global.StateDir = "/var/lib/mega-doub/state/example"
 	cfg.Targets[1].Transport = "local"
+	cfg.Targets[1].Sources = []config.SourceConfig{files.Config{
+		SourceBase: config.SourceBase{Type: files.Type, ID: "www"},
+		Paths:      []string{"/srv/www"},
+		Args:       []string{"-aHAX", "--delete", "--exclude", "cache/"},
+		ExitCodes:  map[int]string{24: "error"},
+	}}
 	cfg.Targets[1].Hooks = exampleHooks()
 	cfg.Storage.URL = "b2://example-bucket/mega-doub"
 	cfg.Storage.SnapshotID = "example-main"

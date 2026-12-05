@@ -16,6 +16,7 @@ import (
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/source/files"
 )
 
 // resolvedOne is the pattern of the record of a run with one secret reference.
@@ -341,6 +342,8 @@ func Test_handle_resolveCanceled(t *testing.T) {
 
 func Test_handle_resolveExample(t *testing.T) {
 	const example = "../../../golang/testdata/example.yaml"
+	// config.Load reads the files sources of the file before New registers the type.
+	files.Register()
 	loaded, err := config.Load(example)
 	if err != nil {
 		t.Fatal(err)

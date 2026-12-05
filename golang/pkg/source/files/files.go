@@ -38,6 +38,26 @@ type Config struct {
 	ExitCodes map[int]string `yaml:"exit_codes,omitempty"`
 }
 
+// shown is the form of Config in config show. args has no omitempty: an empty list
+// means no options, while a missing key would load as the default.
+type shown struct {
+	config.SourceBase `yaml:",inline"`
+	Paths             []string       `yaml:"paths"`
+	Args              []string       `yaml:"args"`
+	Rsync             string         `yaml:"rsync"`
+	RsyncPath         string         `yaml:"rsync_path"`
+	Sudo              *bool          `yaml:"sudo,omitempty"`
+	ExitCodes         map[int]string `yaml:"exit_codes"`
+}
+
+// MarshalYAML gives config show the effective values of newSource, so its output loads
+// to the same source; sudo stays unset when it is not set, as it comes from the target.
+func (c Config) MarshalYAML() (any, error) {
+	s := newSource(c)
+	return shown{SourceBase: c.SourceBase, Paths: s.paths, Args: s.args, Rsync: s.rsync,
+		RsyncPath: s.rsyncPath, Sudo: c.Sudo, ExitCodes: s.exitCodes}, nil
+}
+
 var once sync.Once
 
 // Register registers the source type in the configuration and in the source registry;

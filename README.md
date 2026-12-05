@@ -191,7 +191,7 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - An empty or missing `targets` gives the warning `no targets configured`. Every target has a `name` that matches `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, so `.`, `..` and a name starting with `.` or `-` fail, unique among the targets, and a `transport` of `local` or `ssh`. A target without sources gives the warning `target "<name>" has no sources`.
 - An `ssh` target requires `host`, `user` and `known_hosts`, an absolute path; `port` is from `1` to `65535`, `connect_timeout` is above zero and `auth` is a non-empty list of `agent`, `key` and `password` without repeats. `key` is required when `auth` has `key` and `password` when it has `password`; a `key` or a `password` without its method is allowed, a non-empty `key_passphrase` requires `key` in `auth`.
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
-- Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too. A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
+- Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too; the only source type is [`files`](#files-source). A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
 - The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
 
@@ -254,6 +254,98 @@ A source may also open its own connections to the host of the target, as `files`
 - The transport connection has `parallel_sources + 1` service and `max(1, 10 - service)` data sessions. From 9 parallel sources the sum exceeds 10, the default `MaxSessions` of `sshd`, which must be raised.
 - The transport logs `level=INFO msg="ssh connected"` with `host`, `port` and `user`, and `msg="ssh keepalive failed"` at `DEBUG` with `host`, `port` and `error`; a lost connection shows in the errors of the commands.
 - A method of `auth` that is not ready is skipped with `msg="ssh auth method skipped"` and the fields `method` and `reason`: at `DEBUG` for an agent without a socket, at `WARN` for a broken key or password.
+
+## Files source
+
+The source type `files` is the only one: it copies the paths of its target into `<copy_dir>/<target>/<source>` with the `rsync` of the system. It needs `rsync` on the host of mega-doub and on the target, and the OpenSSH client `ssh` on the host of mega-doub for an `ssh` target.
+
+```yaml
+sources:
+  - id: etc
+    type: files
+    paths: ["/etc/./ssh", "/srv/www"]
+    args: ["-aHAX", "--delete", "--exclude", "*.tmp"]
+    rsync: rsync
+    rsync_path: rsync
+    sudo: false
+    exit_codes:
+      24: ok
+```
+
+- `paths` is required: a non-empty list of absolute paths on the target in the format of `rsync`, without NUL; `/./` and a trailing `/` keep their meaning in `rsync`.
+- `args` are the options of `rsync` as they are, `[-aHAX, --delete]` by default. A list replaces the default as a whole, so it repeats the options of the default it needs, and an empty list `[]` gives none.
+- `rsync` is the program on the host of mega-doub and `rsync_path` the program on an `ssh` target, `rsync` by default for both; an empty string is a problem.
+- `sudo` runs `rsync` on the side of the data under `sudo -n`; without the key it is the `sudo` of the target.
+- `exit_codes` gives `ok`, `warn` or `error` to a non-zero exit code of `rsync` from `1` to `255` and adds to the default `24: warn`; any other code is `error`.
+- An `ssh` target needs `agent` or `key` in `auth` for `files`: otherwise the source gets the problem `files over ssh needs auth agent or key`.
+- `config show` prints the effective `args`, `rsync`, `rsync_path` and `exit_codes`, an empty `args` as `[]`, and `sudo` only when it is set.
+- The hooks of a `files` source follow [Hooks](#hooks): the `sudo` of a hook without the key comes from the target by the rules there, never from the `sudo` of the source.
+
+mega-doub manages the transport, the layout of the copy, the temporary files and the statistics of `rsync`, so an element of `args` that touches them is a problem at the element, such as `targets[0].sources[1].args[2]`:
+
+- the transport: `-e`, `--rsh`, `--rsync-path`, `-M`, `--remote-option`, `--server`, `--sender`, `--daemon`, `--config` and `--dparam`;
+- the layout: `-R`, `--relative`, `--no-relative`, `--no-R` and `--files-from`;
+- the temporary files: `-T`, `--temp-dir`, `--partial-dir`, `--inplace`, `--append`, `--append-verify` and `--delay-updates`;
+- the statistics that mega-doub reads: `--stats`, `--info`, `-h`, `--human-readable`, `--no-human-readable`, `--no-h`, `-q`, `--quiet`, `--stderr` and `--msgs2stderr`;
+- a run that copies nothing or changes the data of the target: `-n`, `--dry-run`, `--list-only`, `--remove-source-files`, `--remove-sent-files`, `--write-batch`, `--only-write-batch`, `--read-batch` and `--write-devices`;
+- a run that only prints or detaches: `--help`, `-V`, `--version`, `--detach` and `--no-detach`, and the word `help` in the value of `--debug`;
+- `--`, an empty element, an element that is neither an option nor the value of one, and a rule that clears the filters: `!` or `clear` in `--filter` or `-f`, `!` in `--exclude` or `--include`.
+
+A short option is checked inside a group too, such as `-an`. The value of an option, after `=` or as the next element, is not taken for an option, and an unknown long option takes no value.
+
+`rsync` runs once for all the paths, in short `<rsync> <args> -R --partial-dir=<dir> --stats --no-human-readable <paths> <copy_dir>/<target>/<source>/`; the options below come on top of it.
+
+- `-R` keeps a path as a whole: `/srv/www` lands in `<copy_dir>/<target>/<source>/srv/www`.
+- `/./` is the point where `-R` cuts the path: `/etc/./ssh` lands in `<copy_dir>/<target>/<source>/ssh`.
+- On a `local` target the command excludes `global.state_dir` and the copy directory of the source, so the copy does not take itself; a path inside them is an error of the source.
+
+A `local` target runs `rsync` on this host, under `sudo -n` with `sudo`. An `ssh` target runs the local `rsync` with its own `ssh` in `-e`, apart from the connection of the transport, see [ssh targets](#ssh-targets):
+
+- `ssh` gets `-F /dev/null`, `StrictHostKeyChecking=yes`, the `known_hosts` of the target as `UserKnownHostsFile` without global known hosts, `ServerAliveInterval=30`, `port` and `user`.
+- `connect_timeout` becomes `ConnectTimeout` in whole seconds, rounded up.
+- `key` is written to a file with the mode `0600` in a directory `files-*` with the mode `0700` in `global.state_dir`, passed as `IdentityFile` and removed after `rsync`; after a crash of mega-doub the directory stays there.
+- With `agent` in `auth` the keys of the agent of `SSH_AUTH_SOCK` are offered too; without it the agent is off and only `key` is offered.
+- A `key_passphrase` reaches `ssh` through `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force`: a script in the same directory prints it from the environment of `rsync`, so the passphrase is in no command line.
+- `rsync_path` is the program on the target: with `sudo` it runs as `sudo -n <rsync_path>`, so the sudoers rule of `user` must allow it without a password.
+- Before the copy the source logs the version of `rsync` on this host and, for an `ssh` target, of `rsync_path` through the transport, without `sudo`.
+- A failed query of the version is a warning of the source; mega-doub does not require a minimal version of `rsync`.
+
+On a `local` target with `sudo` while mega-doub does not run as root, the copy belongs to the user of mega-doub, as with an `ssh` target, so mega-doub can read it:
+
+- the source adds `--chmod=Du+rwx,Fu+r` and `--chown=<euid>:<egid>` of mega-doub after `args`: the owner may read the files and use the directories;
+- `--chown` is not added when `args` has `--chown`, `--usermap` or `--groupmap`, which `rsync` does not take together with it: the owner is then up to these options;
+- `--chown` also rewrites the named entries of the ACLs to the user of mega-doub, so the ACLs of the copy differ from the original;
+- as root and on an `ssh` target the command stays as it is.
+
+The interrupted and the removed files:
+
+- `--partial-dir` is `<state_dir>/rsync-partial/<target>/<source>` with the mode `0700`.
+  - An interrupted file goes there only when `rsync` ends itself, on an error or a signal it handles, not on `SIGKILL`.
+  - The next run resumes it when `rsync` does not copy files whole.
+- The directory is removed after a run that succeeds or ends with an exit code of `ok` or `warn`, and kept after a failure.
+- `rsync` copies whole on a `local` target by default and with `--whole-file` in `args` on any target, so there is no resume; `--no-whole-file` in `args` turns it on for `local`.
+- During a transfer `rsync` writes the temporary file `.<name>.<suffix>` in the directory of the file and removes it on an error or a signal; after `SIGKILL`, which a stop sends 10 seconds after `SIGTERM`, the file stays.
+- With `global.state_dir` on another file system than the copy directory, an interrupted transfer may leave such a file in the copy.
+  - A later run with a deletion option removes it only inside a directory of `paths`, and not when that run skips the deletion as below.
+  - A run whose source fails may carry this file into the revision.
+- A deletion option of `rsync`, such as the `--delete` of the default `args` or `--delete-delay`, removes from the copy what is gone on the target.
+  - It works only inside the directories of `paths`: the neighbors of a single-file path stay.
+- `rsync` skips the deletion after an I/O error on the sending side unless `args` has `--ignore-errors`.
+- `args` without any deletion option keep in the copy the files that are gone on the target.
+- Step 4 of `backup` removes the files whose names end with `.part` from the copy after every collection that is not interrupted, see [Storage](#storage): links are not followed, a directory with such a name stays.
+  - Such files of the target do not go into the revision and `rsync` copies them again on every run, except behind a link right in `global.copy_dir`, see [Storage](#storage).
+
+The exit code of `rsync`:
+
+- `0` with the statistics of `--stats` is a success, `0` without them fails the source: `rsync` has copied nothing or its output has changed.
+- A non-zero code goes by `exit_codes`: `ok` is a success, `warn` a success with a warning of the source and `error` fails the source; `24`, a file that vanished during the copy, is `warn` by default.
+- `ok` and `warn` without the statistics give the warning `rsync printed no statistics`. After a signal or `global.timeout` the code of `rsync` is not taken through `exit_codes`.
+
+The source logs these records besides the records of [Collection](#collection):
+
+- `level=INFO msg="rsync version"` with `target`, `source`, `side`, `local` or `remote`, and `version`, the first line of `rsync --version`;
+- `level=INFO msg="rsync stats"` with `target`, `source`, `files`, `transferred_files`, `bytes` and `transferred_bytes`;
+- `msg="rsync output"` with `target`, `source`, `stream` and `line`: at `DEBUG` for a line of stdout that is not a statistic, at `INFO` for a line of stderr.
 
 ## Hooks
 
@@ -353,7 +445,6 @@ A hook talks to mega-doub with the lines of its stdout that start with `::mega-d
 A command that is unknown, broken or not allowed in the phase fails the hook. The error names the number of the line of stdout and the name of a known command, but not the line itself.
 
 ```sh
-#!/bin/sh
 set -eu
 token="$(/usr/local/sbin/freeze-db --lease)"
 printf '%s\n' "::mega-doub::mask ${token}"
@@ -476,4 +567,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic keepalive ldflags mapfile minio minios mktemp odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip wasabi webdav -->
+<!-- cspell:ignore acd askpass chown dependabot doub dparam duplicacy egid euid evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap hubic inplace keepalive ldflags mapfile minio minios mktemp msgs2stderr odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip usermap wasabi webdav -->

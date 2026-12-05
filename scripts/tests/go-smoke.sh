@@ -46,6 +46,17 @@ expect 0 config validate -c testdata/example-vault.yaml
 ) || exit 1
 expect 2 config validate -c testdata/invalid/unknown-key-root.yaml
 expect 2 config validate -c testdata/invalid/storage-keys.yaml
+(
+  files_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' '---' 'global:' "  copy_dir: '${files_dir}/copy'" \
+    "  state_dir: '${files_dir}/state'" 'storage:' \
+    "  url: '${files_dir}/storage'" '  snapshot_id: smoke' \
+    "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:' '  - name: local' \
+    '    transport: local' '    sources:' '      - id: data' \
+    '        type: files' "        paths: ['/srv/./data']" \
+    "        args: ['--delay-updates']" >"${files_dir}/files.yaml" || exit 1
+  expect 2 config validate -c "${files_dir}/files.yaml"
+) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
 mapfile -t names < <(grep -oE 'env:MEGA_DOUB_EXAMPLE_[A-Za-z0-9_]+' \

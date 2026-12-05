@@ -18,6 +18,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source"
+	"github.com/megalomania428/mega-doub/pkg/source/files"
 )
 
 // Deps holds the dependencies of the commands. They are given explicitly, so the tests
@@ -34,8 +35,10 @@ type Deps struct {
 	NewSource source.Builder
 }
 
-// New returns the handler of all commands with the given dependencies.
+// New returns the handler of all commands with the given dependencies. It registers the
+// source types of the binary, which the configuration needs to load.
 func New(deps Deps) cli.Handler {
+	files.Register()
 	if deps.NewResolver == nil {
 		deps.NewResolver = secret.New
 	}
