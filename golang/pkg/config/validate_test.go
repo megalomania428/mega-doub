@@ -1196,6 +1196,120 @@ func TestValidate(t *testing.T) {
 			content: storage("/var/lib/mega-doub"), sections: ownSections,
 			want: []want{{"storage.url", 3, 8, "must not hold global.copy_dir"},
 				{"storage.url", 3, 8, "must not hold global.state_dir"}}},
+		row{name: "hook fields", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    sources: [{type: test, id: data, path: /srv/data}]\n    hooks:\n" +
+				"      pre:\n        command: []\n        timeout: 0s\n" +
+				"        retries: -1\n        run_on: remote\n" +
+				"        env: [A-B, MEGA_DOUB_X, HOME, HOME]\n" +
+				"      post:\n        command: ['']\n",
+			want: []want{
+				{"targets[0].hooks.pre.command", 12, 18, "must not be empty"},
+				{"targets[0].hooks.pre.timeout", 13, 18, "must be greater than zero"},
+				{"targets[0].hooks.pre.retries", 14, 18, "must not be negative"},
+				{"targets[0].hooks.pre.run_on", 15, 17,
+					`"remote" must be one of target, local`},
+				{"targets[0].hooks.pre.env[0]", 16, 15, `"A-B" must match`},
+				{"targets[0].hooks.pre.env[1]", 16, 20,
+					`"MEGA_DOUB_X" must not start with MEGA_DOUB_`},
+				{"targets[0].hooks.pre.env[3]", 16, 39, `"HOME" is not unique`},
+				{"targets[0].hooks.post.command[0]", 18, 19, "must not be empty"},
+			}},
+		row{name: "hook command with null", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    hooks:\n      pre: {command: [null, sync]}\n" +
+				"    sources:\n      - type: test\n        id: data\n" +
+				"        path: /srv/data\n        hooks:\n          post:\n" +
+				"            command:\n              -\n              - sync\n",
+			want: []want{
+				{"targets[0].hooks.pre.command[0]", 10, 23, "must not be empty"},
+				{"targets[0].sources[0].hooks.post.command[0]", 18, 16,
+					"must not be empty"},
+			}},
+		row{name: "hook env with null", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    hooks:\n      pre: {command: [x], env: [null, A-B]}\n" +
+				"    sources:\n      - type: test\n        id: data\n" +
+				"        path: /srv/data\n        hooks:\n          post:\n" +
+				"            command: [x]\n            env:\n              -\n" +
+				"              - A-B\n",
+			want: []want{
+				{"targets[0].hooks.pre.env[0]", 10, 33, "must match"},
+				{"targets[0].hooks.pre.env[1]", 10, 39, `"A-B" must match`},
+				{"targets[0].sources[0].hooks.post.env[0]", 19, 16, "must match"},
+				{"targets[0].sources[0].hooks.post.env[1]", 20, 17, `"A-B" must match`},
+			}},
+		row{name: "renew without pre and post", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    sources: [{type: test, id: data, path: /srv/data}]\n    hooks:\n" +
+				"      max_freeze: 1h\n      renew:\n        command: [renew]\n" +
+				"        every: 30s\n",
+			want: []want{
+				{"targets[0].hooks.renew", 12, 7, "requires hooks.pre"},
+				{"targets[0].hooks.renew.every", 14, 16,
+					`must be greater than the timeout of renew: "30s" <= "1m0s"`},
+			},
+			warnings: []want{
+				{"targets[0].hooks.max_freeze", 11, 19, "max_freeze without hooks.pre"},
+				{"targets[0].hooks.renew", 13, 9, "renew without hooks.post"},
+			}},
+		row{name: "renew interval of a target and of a source", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    hooks:\n      pre: {command: [freeze]}\n" +
+				"      renew: {command: [renew], timeout: 10s, every: 10s}\n" +
+				"      post: {command: [thaw]}\n    sources:\n      - type: test\n" +
+				"        id: data\n        path: /srv/data\n        hooks:\n" +
+				"          pre: {command: [freeze]}\n" +
+				"          renew: {command: [renew], every: 0s}\n" +
+				"          post: {command: [thaw]}\n",
+			want: []want{
+				{"targets[0].hooks.renew.every", 11, 54,
+					"must be greater than the timeout of renew"},
+				{"targets[0].sources[0].hooks.renew.every", 19, 44,
+					"must be greater than zero"},
+			}},
+		row{name: "hooks without command, with null and with every", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    hooks:\n      max_freeze: 0\n      pre: null\n" +
+				"      post: {command: [thaw]}\n    sources:\n      - type: test\n" +
+				"        id: data\n        path: /srv/data\n        hooks:\n" +
+				"          pre: {timeout: 10s}\n" +
+				"          renew: {command: [renew], every: -1s}\n      - type: test\n" +
+				"        id: logs\n        path: /srv/logs\n        hooks:\n" +
+				"          pre: {command: [freeze]}\n          renew: {command: [renew]}\n" +
+				"          post: {command: [thaw]}\n",
+			want: []want{
+				{"targets[0].sources[0].hooks.pre.command", 18, 11, "required"},
+				{"targets[0].sources[0].hooks.renew.every", 19, 44,
+					"must be greater than zero"},
+			},
+			warnings: []want{
+				{"targets[0].hooks.max_freeze", 10, 19, "max_freeze without hooks.pre"},
+				{"targets[0].sources[0].hooks.renew", 19, 18, "renew without hooks.post"},
+			}},
+		row{name: "hooks without command in every phase", all: true,
+			content: base + "targets:\n  - name: local\n    transport: local\n" +
+				"    hooks:\n      pre: {timeout: 10s}\n      renew: {every: 90s}\n" +
+				"      post: {retries: 1}\n    sources:\n      - type: test\n" +
+				"        id: data\n        path: /srv/data\n        hooks:\n" +
+				"          pre: {command: [freeze]}\n          renew: {every: 90s}\n" +
+				"          post: {retries: 1}\n",
+			want: []want{
+				{"targets[0].hooks.pre.command", 10, 7, "required"},
+				{"targets[0].hooks.renew.command", 11, 7, "required"},
+				{"targets[0].hooks.post.command", 12, 7, "required"},
+				{"targets[0].sources[0].hooks.renew.command", 19, 11, "required"},
+				{"targets[0].sources[0].hooks.post.command", 20, 11, "required"},
+			}},
+		row{name: "hooks from a template", all: true,
+			content: base + "templates:\n  freeze: &freeze\n" +
+				"    pre: {command: [freeze], timeout: 0s}\n    post: {command: [thaw]}\n" +
+				"targets:\n  - name: local\n    transport: local\n" +
+				"    sources: [{type: test, id: data, path: /srv/data}]\n    hooks:\n" +
+				"      <<: *freeze\n      max_freeze: 10m\n",
+			want: []want{
+				{"targets[0].hooks.pre.timeout", 8, 39, "must be greater than zero"},
+			}},
 	)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

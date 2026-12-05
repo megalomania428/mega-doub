@@ -192,6 +192,7 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - An `ssh` target requires `host`, `user` and `known_hosts`, an absolute path; `port` is from `1` to `65535`, `connect_timeout` is above zero and `auth` is a non-empty list of `agent`, `key` and `password` without repeats. `key` is required when `auth` has `key` and `password` when it has `password`; a `key` or a `password` without its method is allowed, a non-empty `key_passphrase` requires `key` in `auth`.
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
 - Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too. A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
+- The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
 
 ### Secrets
@@ -219,7 +220,7 @@ Every reference that fails is logged at once as a separate record `level=ERROR m
 
 - Without targets nothing is collected and the run writes no records of the collection: it goes on with the steps of `backup`, see [Storage](#storage).
 - A failed source or target does not stop the run: its data stays in the copy directory, but step 4 of `backup` removes the `.part` files, see [Storage](#storage). A skipped source is not a failure.
-- After a failed source or target the run exits with `1` when the backup and, with `prune.enabled`, the prune succeed, see [Exit codes](#exit-codes).
+- After a failed source or target, or with a marker of a hook left, the run exits with `1` when the backup and, with `prune.enabled`, the prune succeed, see [Exit codes](#exit-codes).
 - An entry of `global.copy_dir` or of the directory of a target without a target or a source in the configuration stays in the copy directory, except `.part` files that step 4 of `backup` removes, see [Storage](#storage).
 
 A signal or `global.timeout` during the collection stops it, and the run removes no `.part` files, does not back up and exits with `4`.
@@ -254,6 +255,155 @@ A source may also open its own connections to the host of the target, as `files`
 - The transport logs `level=INFO msg="ssh connected"` with `host`, `port` and `user`, and `msg="ssh keepalive failed"` at `DEBUG` with `host`, `port` and `error`; a lost connection shows in the errors of the commands.
 - A method of `auth` that is not ready is skipped with `msg="ssh auth method skipped"` and the fields `method` and `reason`: at `DEBUG` for an agent without a socket, at `WARN` for a broken key or password.
 
+## Hooks
+
+A target and a source of any type take the key `hooks`: the optional programs `pre`, `renew` and `post`, which freeze the data around the collection, and `max_freeze`. The sources of a target run inside the hooks of the target.
+
+```yaml
+targets:
+  - name: db01
+    transport: ssh
+    # host, user and the other fields of the ssh target
+    hooks:
+      max_freeze: 0
+      pre:
+        command: [/usr/local/sbin/freeze-db, --lease]
+        timeout: 60s
+        retries: 0
+        run_on: target
+        sudo: false
+        env: [PGHOST]
+      renew:
+        command: [/usr/local/sbin/freeze-db, --renew]
+        timeout: 10s
+        every: 30s
+      post:
+        command: [/usr/local/sbin/thaw-db]
+    sources:
+      - id: data
+        # type and the fields of the source type
+        hooks:
+          pre:
+            command: [sync]
+```
+
+Every hook has these fields:
+
+- `command` is required: the program and its arguments, run without a shell, so a shell command goes through `[sh, -c, '…']`.
+- `timeout`, `60s` by default, limits one attempt; `retries`, `0` by default, adds attempts after a failed one.
+- `run_on` is `target`, the default, for the host of the target or `local` for the host of mega-doub; for a `local` target both are this host.
+- `sudo` runs the hook through `sudo -n --`. Without the key it is the `sudo` of the target, but `false` for `run_on: local` of an `ssh` target.
+  - `sudo` gets `sh -c '. /dev/stdin; exec "$@"' -- <program> <arguments>` on this host and on an `ssh` target, so the sudoers rule of the backup user must allow that `sh` command.
+- `env`, `[]` by default, names the variables of the environment of mega-doub that the hook gets.
+- `every` of `renew` only is the interval of the renewal. Without it `pre` must give the interval, see the commands below, otherwise the target or the source fails after `pre`.
+
+`max_freeze` limits the freeze window: a positive value is the limit, a negative one means none, `0`, the default, means one hour with `renew` and none without it.
+
+The validation reports these problems: an empty `command` or an empty program, a `timeout` that is not above zero, a negative `retries`, a `run_on` other than `target` and `local`, and `renew` without `pre`, `requires hooks.pre`.
+
+- A name of `env` matches `^[A-Za-z_][A-Za-z0-9_]*$`, does not start with `MEGA_DOUB_` and is not repeated.
+- `every` is above zero and above the effective `timeout` of `renew`.
+- `renew` without `post` and `max_freeze` without `pre` give warnings.
+- A problem names its path, such as `targets[0].sources[1].hooks.renew.every`.
+
+`config show` prints `hooks` only where they are given, with the defaults of the fields of every hook filled in, except `every`. It prints `command` and `env` as they are written, so a secret must not be an argument of `command`.
+
+### Phases
+
+`backup` runs `pre` of a target before its sources and `pre` of a source before its work. The sources of a target run in parallel up to `global.parallel_sources`, so the work of one source may start before `pre` of another. With `pre`, `post` runs at the end of the freeze window, see below, which may come before the end of the work; without `pre`, `post` runs after the work. The backup of the copy directory follows the collection.
+
+- A target or a source without `pre`, `renew` and `post` runs without hooks and markers.
+- A failed `pre` runs `post` if it is set, fails its target or source; the exit code is `1` when the revision is created, see [Exit codes](#exit-codes).
+- A failed `pre` of a target fails its sources that have not run, and a stop by the hooks of a target fails its running sources.
+
+The freeze window lasts from the end of `pre` to the start of `post`; without `pre` there is no window and `post` runs after the work.
+
+- A source with `pre` that reports its read data starts the end of its window: a running `renew` ends first, then the window ends and `post` begins, if it is set.
+- That source releases its target after `post`, or at the end of the window without `post`.
+- A source without `pre` that reports its read data releases its target at once; its `post`, if set, runs after the work.
+- A source that ends its work without a report runs `post`, if set, and then releases its target; without hooks it releases it at once.
+- When each source has released a target with `pre`, the end of its window starts the same way: a running `renew` ends first, then the window ends and `post` begins, if it is set.
+- A long read does not keep the target frozen only for a source that reports; any other source holds it to the end of its work.
+
+`renew` runs on the grid of its interval from the end of `pre`, a tick during a running `renew` is skipped, and an attempt starts only when its `timeout` fits into the rest of the interval. `post` waits for a running `renew` to end.
+
+A failed `renew` and a window longer than `max_freeze` end the window fail-closed: the work is canceled, `post` runs at once and the target or the source fails.
+
+### Environment
+
+- Every hook gets `MEGA_DOUB_INSTANCE`, `MEGA_DOUB_RUN_ID`, `MEGA_DOUB_TARGET`, `MEGA_DOUB_SOURCE`, empty for a target, `MEGA_DOUB_PHASE` and `MEGA_DOUB_ATTEMPT`, from `1`.
+- `MEGA_DOUB_PHASE` is `pre`, `renew`, `post` or `recovery`, see [Markers](#markers).
+- A hook on this host without `sudo` inherits the whole environment of mega-doub, including the values of the `env:` references of the storage and the sources.
+  - The masks of hooks do not hide them: a hook that prints the environment puts it into `hook output` as it is, so a hook must not print the environment or secrets.
+- On an `ssh` target and under `sudo` a hook gets `MEGA_DOUB_*`, the names of `env` and the variables set by `::mega-doub::set` in the hooks of its target and source, not the rest of the environment of mega-doub.
+- Under `sudo` the usual `env_reset` applies and the transport passes these variables inside `sudo`.
+  - `!env_reset` gives a hook that runs as root the whole environment of mega-doub with the values of the `env:` references, `env_keep` the variables it lists, secrets too if it names them, so neither must be set.
+- The variables that the hooks of a target set reach the hooks of its sources as they are when the source starts.
+
+### Commands
+
+A hook talks to mega-doub with the lines of its stdout that start with `::mega-doub::`, the other lines go to the log:
+
+- `::mega-doub::set NAME=value` in `pre` and `renew` sets a variable for the later hooks of the target or the source and of the sources of a target;
+- `::mega-doub::mask value` in any phase hides the value in the records from then on; a source gets the masks of its target as they are when the source starts;
+- `::mega-doub::warn text` in any phase logs the warning `hook warning`, which does not change the exit code;
+- `::mega-doub::skip reason` in `pre` skips the target or the source: `post` runs only if it is set, and the run logs `target skipped` or `source skipped`; a failed `post` gives `target failed` or `source failed` instead;
+- `::mega-doub::renew-every 30s` in `pre` sets the interval of `renew` instead of `every`.
+
+A command that is unknown, broken or not allowed in the phase fails the hook. The error names the number of the line of stdout and the name of a known command, but not the line itself.
+
+```sh
+#!/bin/sh
+set -eu
+token="$(/usr/local/sbin/freeze-db --lease)"
+printf '%s\n' "::mega-doub::mask ${token}"
+printf '%s\n' "::mega-doub::set LEASE_TOKEN=${token}"
+echo '::mega-doub::renew-every 30s'
+```
+
+- A value of `set` is stored in the marker as plain text with the mode `0600`: a secret from `set` must get its `mask` before its first output.
+- A `mask` in stdout hides the value in the next lines of stdout and in the whole stderr of the attempt: stderr reaches the log after the program ends.
+- An attempt holds at most 1 MiB of stderr, the oldest lines beyond it are logged at once with the masks known then.
+- A background process that keeps the output of a hook open delays its end: on this host for 10 seconds, after which the output is cut, on an `ssh` target up to `timeout`.
+  - A hook must redirect the output of its background processes.
+- A stopped hook under `sudo` gets the signal through `sudo`, so its descendants that run as root may outlive the stop.
+- `retries` is bounded by the budget of `global.retry`: a negative `max_retries_time` disables the retries of the hooks.
+- The hooks of one `ssh` target share its service sessions, see [ssh targets](#ssh-targets), so `pre` and `post` must be short.
+
+### Markers
+
+A target or a source with `pre` and `post` keeps a marker in `<state_dir>/hooks` from before `pre` until a successful `post`: `<target>.json` or `<target>/<source>.json`. A failed `post` leaves it.
+
+- The marker holds `post`, the run, the variables of `set` and the masks as of its last write.
+- It is written before `pre`, rewritten after `pre`, after a `renew` that changed the variables or the masks, and before `post`, also when `pre` or `renew` failed.
+- A run killed during `pre` leaves a marker without the variables of that `pre`, so `post` must work without them.
+
+Before the collection, also without targets, `backup` runs the `post` of every marker that an earlier run has left, killed or with a failed `post`, so `post` must be idempotent.
+
+- The `post` of a marker gets `MEGA_DOUB_PHASE=recovery`, `MEGA_DOUB_RUN_ID` and the variables of the old run, the values of the names of `env` come from the current environment.
+- A marker whose `post` succeeds is removed; a marker whose `post` fails stays, and its target fails with `post of a previous run is not recovered` without its hooks and sources.
+- A marker of a target that the configuration no longer has stays with the error `unknown target`.
+- To remove it, put the target back for one run, so that the recovery runs `post`, or run `post` by hand and remove the file of the marker.
+- A marker left after the recovery gives the exit code `1`, the backup of the copy directory goes on.
+- A `post` that fails after a stop of `backup` logs no `hook failed`: the run exits with `4`, and the marker, if the hooks have one, stays for the recovery of the next run.
+- A directory of the markers that can not be read stops `backup` before the collection with the exit code `3`.
+- `init`, `prune` and `--dry-run` do not touch the markers.
+
+A lock bound to a database session can not be a shell hook, it ends with the client that the hook starts. `FLUSH TABLES WITH READ LOCK` ends when the client exits, and `pg_backup_start()` and `pg_backup_stop()` of PostgreSQL 15 run in one connection: the freeze providers of the next stages serve such locks.
+
+### Records of the hooks
+
+The field `source` is left out for a target.
+
+- `level=INFO msg="hook output"` with `target`, `source`, `phase`, `stream` and `line` for every line of the output that is not a command;
+- `level=WARN msg="hook warning"` with `target`, `source`, `phase` and `text`;
+- `level=WARN msg="hook failed"` with `target`, `source`, `phase`, `attempt` and `error` before a retry, `level=ERROR` after the last attempt, none for a `post` after a stop of `backup`;
+- `level=INFO msg="freeze window"` with `target`, `source` and `freeze_ms`;
+- `level=ERROR msg="freeze window exceeded"` with `target`, `source`, `freeze_ms` and `max_freeze`;
+- `level=ERROR msg="lease renewal failed"` with `target`, `source` and `error`;
+- `level=WARN msg="marker recovered"` with `target`, `source` and `marker`, the path of the marker;
+- `level=ERROR msg="marker recovery failed"` with `target`, `source`, `marker` and `error`, or with `error` only for a directory of the markers that can not be read.
+
 ## Storage
 
 `mega-doub init` initializes the storage of `storage.url` as `duplicacy init` does without flags: a storage without a config gets a config encrypted with `storage.password` with the default chunk sizes of duplicacy and the subdirectories `chunks` and `snapshots`, and the run logs `level=INFO msg="storage initialized"`; a storage that has a config is only opened with the password and stays as it is, and the run logs `level=INFO msg="storage already initialized"`, so a repeated `init` changes nothing. Both records have the fields `instance` and `storage`, the URL of the storage without the password of its user information, and the exit code is `0`. duplicacy requires a storage password of at least 8 bytes when it creates the config. Without `--dry-run`, `init` logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command` as the stubs do, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage with `storage.threads` threads; it does not create or change `global.copy_dir`, while `global.state_dir` gets the file `lock` and the subdirectory `duplicacy` with the settings of duplicacy. With `--dry-run` it behaves as the stubs with `--dry-run` and touches neither the lock, nor `global.state_dir`, nor the storage.
@@ -262,11 +412,20 @@ Every attempt of `init`, `backup` and `prune` to open the storage that fails wit
 
 The limits of `duplicacy init` stay: the first initialization of a shared storage must be made once and from one host, and a backend that answers an error with a missing config gets its config overwritten, which makes the old content unreadable: S3 and S3C on the statuses 403 and 404, Azure on an error with 404 in its text, and Storj on any error. A run whose attempt writes the config and then fails with a transient error before the write is confirmed, such as a lost response of the upload or a dropped connection while a subdirectory is created, finds the config at its next attempt, creates the missing subdirectories and logs `storage already initialized`. A run that stops after the config is written and before the subdirectories are created – by a signal, `global.timeout`, the retries running out or a permanent error – leaves the config without them, and a later `init` finds the config and does not create them, as `duplicacy init` does not: they have to be created by hand.
 
-`mega-doub backup` and `mega-doub prune` need an initialized storage: run `init` once, then `backup`. Without `--dry-run` each logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command`, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage without initializing it, with the larger of `storage.threads` and, when the run prunes, `prune.threads` threads; `global.state_dir` gets the file `lock` and the subdirectory `duplicacy`, as with `init`, and neither it nor `global.copy_dir` may overlap a local storage, see [Configuration](#configuration). A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage. With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the lock, nor `global.state_dir`, nor `global.copy_dir`, nor the storage.
+`mega-doub backup` and `mega-doub prune` need an initialized storage: run `init` once, then `backup`. Without `--dry-run` each of them:
+
+- logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command` and prints nothing to stdout;
+- takes the run lock, see [Output](#output), and opens the storage without initializing it, with the larger of `storage.threads` and, when the run prunes, `prune.threads` threads;
+- puts the file `lock` and the subdirectory `duplicacy` into `global.state_dir`, as `init` does, and `backup` also the markers of the hooks, see [Markers](#markers);
+- needs `global.state_dir` and `global.copy_dir` that do not overlap a local storage, see [Configuration](#configuration).
+
+A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage.
+
+With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the lock, nor `global.state_dir`, nor `global.copy_dir`, nor the storage.
 
 `backup` works under the run lock in this order:
 
-1. A missing `global.copy_dir` and its missing parents are created with the mode `0700`, an existing directory keeps its mode.
+1. The post hooks of the markers that earlier runs have left are run, see [Markers](#markers), then a missing `global.copy_dir` and its missing parents are created with the mode `0700`; an existing directory keeps its mode.
 2. With targets the storage is opened and the session of mega-doub is closed at once, but a backend connection, such as SFTP, may stay open to the end of the run; a failed opening stops the run before the collection.
 3. With targets their data is collected, see [Collection](#collection).
 4. The `.part` files are removed from the copy directory, also those that the sources of this run have left.
@@ -300,13 +459,21 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 ## Exit codes
 
-- `0` – success, help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run, `init` that has initialized the storage or found it initialized, a completed `backup` with its prune if enabled and without failed sources and targets, and a completed `prune`;
-- `1` – a source or a target has failed, while `backup` has created the revision and completed the prune if enabled; `source failed` and `target failed` tell the causes, see [Collection](#collection);
+- `0` – success:
+  - help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run;
+  - `init` that has initialized the storage or found it initialized, and a completed `prune`;
+  - a completed `backup` with its prune if enabled, without failed sources and targets and without a marker of a hook left;
+- `1` – a source or a target has failed or a marker of a hook is left, while `backup` has created the revision and completed the prune if enabled; see [Collection](#collection) and [Markers](#markers);
+  - `source failed`, `target failed` and `marker recovery failed` tell the causes;
 - `2` – invalid invocation or configuration: no command, unknown command or flag, extra argument, invalid flag value, unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep`, a secret that fails to resolve, a collection that the runner refuses to start, a failed write of the output or an output larger than 1048576 bytes;
-- `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`: a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, a storage that is not initialized, another run of the instance holding the run lock or a failure to take it; also `check`, `verify` and `list`, which are not implemented yet;
+- `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`, also of the markers of the hooks of `backup`:
+  - a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, or a storage that is not initialized;
+  - another run of the instance holding the run lock or a failure to take it;
+  - a directory of the markers of the hooks that can not be read, see [Markers](#markers);
+  - also `check`, `verify` and `list`, which are not implemented yet;
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`, the collection included;
 - `5` and `6` are reserved for the failures of the protection and of the verification and are not returned yet.
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic keepalive ldflags mapfile minio minios mktemp odb pgrep publickey rustfs sftpc smb sshd storj testdata testdox unzip wasabi webdav -->
+<!-- cspell:ignore acd dependabot doub duplicacy evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum hubic keepalive ldflags mapfile minio minios mktemp odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip wasabi webdav -->

@@ -32,10 +32,11 @@ func Show(c *Config) ([]byte, error) {
 
 // Redact returns a deep copy of the configuration that is safe to print, c is not
 // changed. The copy has no templates, a local target has none of the ssh fields that
-// got their defaults on loading, a non-empty plain: reference and a value without a
-// prefix become plain:***, vault.address passes SanitizeURL and storage.url loses only
-// its password, a string that the storage rules accept is kept as written. The env:,
-// file: and vault: references are kept: they are not values.
+// got their defaults on loading, the hooks have the defaults of Hooks.Effective, a
+// non-empty plain: reference and a value without a prefix become plain:***,
+// vault.address passes SanitizeURL and storage.url loses only its password, a string
+// that the storage rules accept is kept as written. The env:, file: and vault:
+// references are kept: they are not values.
 func Redact(c *Config) *Config {
 	if c == nil {
 		return nil
@@ -48,6 +49,7 @@ func Redact(c *Config) *Config {
 			t.Port, t.Auth, t.ConnectTimeout = 0, nil, 0
 			t.Key, t.KeyPassphrase, t.Password = "", "", ""
 		}
+		showHooks(&safe.Targets[i])
 	}
 	WalkRefs(safe, func(_ string, ref *secret.Ref) {
 		*ref = secret.Ref(ref.String())

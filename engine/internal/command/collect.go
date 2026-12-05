@@ -13,6 +13,8 @@ import (
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/guards"
+	"github.com/megalomania428/mega-doub/pkg/hook"
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/run"
 	"github.com/megalomania428/mega-doub/pkg/secret"
@@ -83,16 +85,23 @@ func (sr storageRun) transportFactory() run.TransportFactory {
 	}
 }
 
-// collection is a backup with targets: prepare collects their data into the copy
-// directory, backup reports a failed source or target with the exit code 1.
+// collection is a backup with targets: prepare recovers the markers of the hooks and
+// collects the data of the targets into the copy directory, backup reports a failed
+// source or target and a marker left with the exit code 1.
 type collection struct {
-	sr     storageRun
-	failed bool
+	sr      storageRun
+	markers markers
+	failed  bool
 }
 
 // prepare runs the steps of backup between the run lock and the session of the backup
 // and returns the exit code, 0 lets the backup go on.
 func (cl *collection) prepare(ctx context.Context) int {
+	// The post hooks of the previous runs go before anything that may fail here, so that
+	// no target stays frozen.
+	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
+		return code
+	}
 	sr := cl.sr
 	c := sr.loaded.Config
 	dir, err := filepath.Abs(c.Global.CopyDir)
@@ -120,10 +129,13 @@ func (cl *collection) prepare(ctx context.Context) int {
 	// do: absolute and cleaned.
 	cfg := *c
 	cfg.Global.CopyDir = dir
+	wrap := guards.Wrapper(&cfg,
+		guards.WithOptions(hook.WithLogger(sr.logger), hook.WithRetry(sr.loaded.Retry)),
+		guards.WithBlocked(cl.markers.left...))
 	summary, err := run.Collect(ctx, run.WithConfig(&cfg),
 		run.WithTransportFactory(sr.transportFactory()), run.WithLogger(sr.logger),
 		run.WithSecrets(sr.resolver), run.WithRetry(sr.loaded.Retry),
-		run.WithBuilder(sr.newSource), run.WithMask(mask))
+		run.WithBuilder(sr.newSource), run.WithMask(mask), run.WithWrapper(wrap))
 	if err != nil {
 		sr.logger.Error(msgCollectionFailed, "error", mask(err.Error()))
 		return model.ExitConfig
@@ -137,12 +149,13 @@ func (cl *collection) prepare(ctx context.Context) int {
 	return sr.prepareCopy(ctx)
 }
 
-// backup turns the exit code 0 into 1 after a failed source or target: the revision
-// holds the copy directory as it is, and the records of the collection tell the causes.
+// backup turns the exit code 0 into 1 after a failed source or target or with a marker
+// left: the revision holds the copy directory as it is, and the records of the
+// collection and of the recovery tell the causes.
 func (cl *collection) backup(ctx context.Context, session *dup.Session) int {
 	code := cl.sr.backup(ctx, session)
 	if code == model.ExitOK && cl.failed {
 		return model.ExitSource
 	}
-	return code
+	return cl.markers.exitCode(code)
 }

@@ -87,6 +87,7 @@ func exampleConfig() *config.Config {
 	cfg.Global.CopyDir = "/var/lib/mega-doub/copy/example"
 	cfg.Global.StateDir = "/var/lib/mega-doub/state/example"
 	cfg.Targets[1].Transport = "local"
+	cfg.Targets[1].Hooks = exampleHooks()
 	cfg.Storage.URL = "b2://example-bucket/mega-doub"
 	cfg.Storage.SnapshotID = "example-main"
 	cfg.Storage.Password = "env:MEGA_DOUB_EXAMPLE_STORAGE_PASSWORD"
@@ -95,6 +96,20 @@ func exampleConfig() *config.Config {
 		"b2_key": "env:MEGA_DOUB_EXAMPLE_B2_KEY",
 	}
 	return cfg
+}
+
+// exampleHooks returns the hooks of the target local of example.yaml.
+func exampleHooks() *config.Hooks {
+	shell := func(text string) []string { return []string{"sh", "-c", text} }
+	return &config.Hooks{
+		Pre: &config.Hook{Command: shell(`echo "freeze $MEGA_DOUB_TARGET"`),
+			Timeout: duration(30 * time.Second)},
+		Renew: &config.RenewHook{
+			Hook: config.Hook{Command: shell(`echo "renew $MEGA_DOUB_TARGET"`),
+				Timeout: duration(10 * time.Second)},
+			Every: duration(30 * time.Second)},
+		Post: &config.Hook{Command: shell(`echo "thaw $MEGA_DOUB_TARGET"`)},
+	}
 }
 
 func fullConfig() *config.Config {
