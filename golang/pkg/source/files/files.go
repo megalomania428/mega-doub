@@ -13,6 +13,7 @@ import (
 	"go.yaml.in/yaml/v4"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/rsync"
 	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
@@ -108,7 +109,7 @@ func newSource(c Config) *Source {
 		rsync:     "rsync",
 		rsyncPath: "rsync",
 		sudo:      c.Sudo,
-		exitCodes: map[int]string{24: reactionWarn},
+		exitCodes: map[int]string{24: string(rsync.ReactionWarn)},
 	}
 	if c.Args != nil {
 		s.args = slices.Clone(c.Args)

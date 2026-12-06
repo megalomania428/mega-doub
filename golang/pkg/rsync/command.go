@@ -1,7 +1,7 @@
 // cspell:ignore rsync askpass Kbd
 
-// Package files is documented in files.go.
-package files
+// Package rsync is documented in rsync.go.
+package rsync
 
 import (
 	"errors"
@@ -19,12 +19,6 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
 
-// passphraseVar is the variable of the rsync process that the askpass program prints.
-const passphraseVar = "MEGA_DOUB_FILES_KEY_PASSPHRASE"
-
-// askpassScript is the askpass program of OpenSSH for a key with a passphrase.
-const askpassScript = "#!/bin/sh\nprintf '%s\\n' \"$" + passphraseVar + "\"\n"
-
 // serverAliveInterval is the value of -o ServerAliveInterval, in seconds.
 const serverAliveInterval = "30"
 
@@ -33,12 +27,12 @@ const serverAliveInterval = "30"
 // them, so that a --filter=! in the args does not clear them.
 func (j *job) command() transport.Cmd {
 	args := slices.Clone(j.exclude)
-	args = append(args, j.src.args...)
+	args = append(args, j.o.args...)
 	args = append(args, j.exclude...)
 	// A local copy under sudo would belong to root, whom mega-doub may not be.
-	if !j.ssh && j.sudo() {
+	if !j.ssh && j.o.sudo {
 		uid, gid := processOwner()
-		args = append(args, ownership(j.src.args, uid, gid)...)
+		args = append(args, ownership(j.o.args, uid, gid)...)
 	}
 	args = append(args, "-R", "--partial-dir="+j.partial, "--stats", "--no-human-readable")
 	if j.ssh {
@@ -46,8 +40,8 @@ func (j *job) command() transport.Cmd {
 	}
 	args = append(args, j.sources()...)
 	args = append(args, strings.TrimSuffix(j.dst, "/")+"/")
-	return transport.Cmd{Path: j.src.rsync, Args: args, Env: j.env(),
-		Sudo: !j.ssh && j.sudo()}
+	return transport.Cmd{Path: j.o.program, Args: args, Env: j.env(),
+		Sudo: !j.ssh && j.o.sudo}
 }
 
 // directory is a directory of mega-doub that stays out of the copy.
@@ -88,7 +82,7 @@ func newOperand(raw string) operand {
 		o.prefix = filepath.Clean("/" + base)
 		o.name = filepath.Clean("/" + rest)
 	}
-	if resolved, err := filepath.EvalSymlinks(o.full); err == nil {
+	if resolved, err := realPath(o.full); err == nil {
 		o.real = resolved
 	}
 	return o
@@ -97,10 +91,29 @@ func newOperand(raw string) operand {
 // newDirectory returns the directory of a path.
 func newDirectory(title, path string) directory {
 	d := directory{title: title, path: filepath.Clean(path)}
-	if resolved, err := filepath.EvalSymlinks(d.path); err == nil {
+	if resolved, err := realPath(d.path); err == nil {
 		d.real = resolved
 	}
 	return d
+}
+
+// realPath resolves the symbolic links of an absolute clean path that may not exist:
+// the links of the nearest existing ancestor are resolved and the missing components
+// are joined to it. Any error but a missing path is returned.
+func realPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err == nil {
+		return resolved, nil
+	}
+	parent := filepath.Dir(path)
+	if !missing(err) || parent == path {
+		return "", err
+	}
+	resolved, err = realPath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, filepath.Base(path)), nil
 }
 
 // excludes returns the --exclude options that keep the state directory and the copy of
@@ -113,10 +126,10 @@ func (j *job) excludes() ([]string, error) {
 	if j.ssh {
 		return nil, nil
 	}
-	dirs := []directory{newDirectory("state directory", j.rt.StateDir),
+	dirs := []directory{newDirectory("state directory", j.o.stateDir),
 		newDirectory("copy of the source", j.dst)}
-	operands := make([]operand, len(j.src.paths))
-	for i, p := range j.src.paths {
+	operands := make([]operand, len(j.o.paths))
+	for i, p := range j.o.paths {
 		operands[i] = newOperand(p)
 	}
 	var found []exclusion
@@ -234,26 +247,18 @@ func escapePattern(name string) string {
 	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(name)
 }
 
-// sudo returns whether rsync runs on the data side under sudo.
-func (j *job) sudo() bool {
-	if j.src.sudo != nil {
-		return *j.src.sudo
-	}
-	return j.rt.Target.Sudo
-}
-
 // sources returns the operands of rsync: the paths as is on a local target,
 // <host>:<path> on an ssh target with an IPv6 address in brackets.
 func (j *job) sources() []string {
 	if !j.ssh {
-		return slices.Clone(j.src.paths)
+		return slices.Clone(j.o.paths)
 	}
-	host := j.rt.Target.Host
+	host := j.o.target.Host
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	out := make([]string, len(j.src.paths))
-	for i, p := range j.src.paths {
+	out := make([]string, len(j.o.paths))
+	for i, p := range j.o.paths {
 		out[i] = host + ":" + p
 	}
 	return out
@@ -261,8 +266,8 @@ func (j *job) sources() []string {
 
 // remoteRsync returns the value of --rsync-path, which the remote shell runs.
 func (j *job) remoteRsync() string {
-	program := transport.Quote(j.src.rsyncPath)
-	if j.sudo() {
+	program := transport.Quote(j.o.remoteProgram)
+	if j.o.sudo {
 		return "sudo -n " + program
 	}
 	return program
@@ -270,7 +275,7 @@ func (j *job) remoteRsync() string {
 
 // shell returns the value of -e: the OpenSSH command with every word quoted for rsync.
 func (j *job) shell() string {
-	t := j.rt.Target
+	t := j.o.target
 	agent := slices.Contains(t.Auth, "agent")
 	words := []string{"ssh", "-F", "/dev/null"}
 	if j.askpass != "" {
@@ -313,7 +318,7 @@ func (j *job) env() []string {
 		return nil
 	}
 	return []string{"SSH_ASKPASS=" + j.askpass, "SSH_ASKPASS_REQUIRE=force",
-		passphraseVar + "=" + j.passphrase}
+		j.o.passphraseVar + "=" + j.passphrase}
 }
 
 // shellWord quotes one word of the -e command: rsync splits the command at spaces and

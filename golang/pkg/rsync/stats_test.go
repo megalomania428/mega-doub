@@ -1,6 +1,6 @@
 // cspell:ignore rsync
 
-package files
+package rsync
 
 import (
 	"reflect"

@@ -1,6 +1,6 @@
 // cspell:ignore rsync aHAX askpass Kbd
 
-package files
+package rsync
 
 import (
 	"os"
@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
-	"github.com/megalomania428/mega-doub/pkg/source"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
 
@@ -27,8 +26,7 @@ func Test_job_command(t *testing.T) {
 	// The cases keep the command of root, Test_job_commandOwner covers other users.
 	stubOwner(t, 0, 0)
 	type fields struct {
-		src        *Source
-		target     config.TargetSettings
+		opts       options
 		ssh        bool
 		exclude    []string
 		keyFile    string
@@ -46,13 +44,17 @@ func Test_job_command(t *testing.T) {
 		}
 		return ts
 	}
-	src := func(change func(*Config)) *Source {
-		c := Config{SourceBase: config.SourceBase{Type: Type, ID: "s"},
-			Paths: []string{"/etc", "/srv/my dir", "/var/www/"}}
+	// opts returns the options of a run on the target with the effective sudo of the
+	// target and the values that the files source passes by default.
+	opts := func(target config.TargetSettings, change func(*options)) options {
+		o := options{paths: []string{"/etc", "/srv/my dir", "/var/www/"},
+			args: []string{"-aHAX", "--delete"}, program: "rsync", remoteProgram: "rsync",
+			sudo: target.Sudo, target: target,
+			passphraseVar: "MEGA_DOUB_FILES_KEY_PASSPHRASE"}
 		if change != nil {
-			change(&c)
+			change(&o)
 		}
-		return newSource(c)
+		return o
 	}
 	head := []string{"-aHAX", "--delete", "-R", "--partial-dir=/state/rsync-partial/t/s",
 		"--stats", "--no-human-readable"}
@@ -77,15 +79,15 @@ func Test_job_command(t *testing.T) {
 	}{
 		{
 			name:   "local",
-			fields: fields{src: src(nil), target: local},
+			fields: fields{opts: opts(local, nil)},
 			want: transport.Cmd{Path: "rsync", Args: with(head,
 				[]string{"/etc", "/srv/my dir", "/var/www/", "/copy/t/s/"})},
 		},
 		{
 			name: "local with excludes before and after the args of the source",
-			fields: fields{src: src(func(c *Config) {
-				c.Paths = []string{"/etc"}
-			}), target: local, exclude: []string{"--exclude=/etc/state/", "--exclude=/etc/c/"}},
+			fields: fields{opts: opts(local, func(o *options) {
+				o.paths = []string{"/etc"}
+			}), exclude: []string{"--exclude=/etc/state/", "--exclude=/etc/c/"}},
 			want: transport.Cmd{Path: "rsync", Args: with(
 				[]string{"--exclude=/etc/state/", "--exclude=/etc/c/"}, head[:2],
 				[]string{"--exclude=/etc/state/", "--exclude=/etc/c/"}, head[2:],
@@ -93,10 +95,10 @@ func Test_job_command(t *testing.T) {
 		},
 		{
 			name: "local with excludes around args that clear the filters",
-			fields: fields{src: src(func(c *Config) {
-				c.Paths = []string{"/etc"}
-				c.Args = []string{"-aHAX", "--include=state/", "--filter=!", "-f!"}
-			}), target: local, exclude: []string{"--exclude=/etc/state/"}},
+			fields: fields{opts: opts(local, func(o *options) {
+				o.paths = []string{"/etc"}
+				o.args = []string{"-aHAX", "--include=state/", "--filter=!", "-f!"}
+			}), exclude: []string{"--exclude=/etc/state/"}},
 			want: transport.Cmd{Path: "rsync", Args: with(
 				[]string{"--exclude=/etc/state/", "-aHAX", "--include=state/",
 					"--filter=!", "-f!", "--exclude=/etc/state/"}, head[2:],
@@ -104,55 +106,57 @@ func Test_job_command(t *testing.T) {
 		},
 		{
 			name: "local with sudo of the target",
-			fields: fields{src: src(nil),
-				target: config.TargetSettings{Name: "t", Transport: "local", Sudo: true}},
+			fields: fields{opts: opts(
+				config.TargetSettings{Name: "t", Transport: "local", Sudo: true}, nil)},
 			want: transport.Cmd{Path: "rsync", Sudo: true, Args: with(head,
 				[]string{"/etc", "/srv/my dir", "/var/www/", "/copy/t/s/"})},
 		},
 		{
 			name: "local sudo of the source over the target, no args",
-			fields: fields{src: src(func(c *Config) {
-				c.Args, c.Sudo, c.Rsync = []string{}, ptr(false), ptr("/opt/rsync")
-				c.Paths = []string{"/etc"}
-			}), target: config.TargetSettings{Name: "t", Transport: "local", Sudo: true}},
+			fields: fields{opts: opts(
+				config.TargetSettings{Name: "t", Transport: "local", Sudo: true},
+				func(o *options) {
+					o.args, o.sudo, o.program = []string{}, false, "/opt/rsync"
+					o.paths = []string{"/etc"}
+				})},
 			want: transport.Cmd{Path: "/opt/rsync", Args: with(head[2:],
 				[]string{"/etc", "/copy/t/s/"})},
 		},
 		{
 			name:   "ssh agent",
-			fields: fields{src: src(nil), target: sshTarget(nil), ssh: true},
+			fields: fields{opts: opts(sshTarget(nil), nil), ssh: true},
 			want: transport.Cmd{Path: "rsync", Args: with(head,
 				[]string{"-e", agentShell, "--rsync-path='rsync'"}, remote,
 				[]string{"/copy/t/s/"})},
 		},
 		{
 			name: "ssh sudo and rsync_path with a space",
-			fields: fields{src: src(func(c *Config) {
-				c.RsyncPath, c.Paths = ptr("/opt/my rsync"), []string{"/etc"}
-			}), target: sshTarget(func(ts *config.TargetSettings) { ts.Sudo = true }),
-				ssh: true},
+			fields: fields{opts: opts(
+				sshTarget(func(ts *config.TargetSettings) { ts.Sudo = true }),
+				func(o *options) {
+					o.remoteProgram, o.paths = "/opt/my rsync", []string{"/etc"}
+				}), ssh: true},
 			want: transport.Cmd{Path: "rsync", Args: with(head,
 				[]string{"-e", agentShell, "--rsync-path=sudo -n '/opt/my rsync'",
 					"db.example.invalid:/etc", "/copy/t/s/"})},
 		},
 		{
 			name: "ssh IPv6",
-			fields: fields{src: src(func(c *Config) { c.Paths = []string{"/etc"} }),
-				target: sshTarget(func(ts *config.TargetSettings) {
-					ts.Host = "2001:db8::1"
-				}), ssh: true},
+			fields: fields{opts: opts(sshTarget(func(ts *config.TargetSettings) {
+				ts.Host = "2001:db8::1"
+			}), func(o *options) { o.paths = []string{"/etc"} }), ssh: true},
 			want: transport.Cmd{Path: "rsync", Args: with(head,
 				[]string{"-e", agentShell, "--rsync-path='rsync'", "[2001:db8::1]:/etc",
 					"/copy/t/s/"})},
 		},
 		{
 			name: "ssh key with quotes, spaces and percent signs",
-			fields: fields{src: src(func(c *Config) { c.Paths = []string{"/etc"} }),
-				target: sshTarget(func(ts *config.TargetSettings) {
-					ts.Auth = []string{"key"}
-					ts.KnownHosts = `/etc/k h/it's "q" 100%/known_hosts`
-					ts.ConnectTimeout = config.Duration(1500 * time.Millisecond)
-				}), ssh: true, keyFile: "/state/files-1 %/key"},
+			fields: fields{opts: opts(sshTarget(func(ts *config.TargetSettings) {
+				ts.Auth = []string{"key"}
+				ts.KnownHosts = `/etc/k h/it's "q" 100%/known_hosts`
+				ts.ConnectTimeout = config.Duration(1500 * time.Millisecond)
+			}), func(o *options) { o.paths = []string{"/etc"} }), ssh: true,
+				keyFile: "/state/files-1 %/key"},
 			want: transport.Cmd{Path: "rsync", Args: with(head, []string{"-e",
 				`'ssh' '-F' '/dev/null' '-o' 'BatchMode=yes' '-o' ` +
 					`'StrictHostKeyChecking=yes' '-o' ` +
@@ -165,11 +169,11 @@ func Test_job_command(t *testing.T) {
 		},
 		{
 			name: "ssh agent and key with a passphrase",
-			fields: fields{src: src(func(c *Config) { c.Paths = []string{"/etc"} }),
-				target: sshTarget(func(ts *config.TargetSettings) {
-					ts.Auth = []string{"agent", "key"}
-				}), ssh: true, keyFile: "/state/files-1/key",
-				askpass: "/state/files-1/askpass", passphrase: "secret value"},
+			fields: fields{opts: opts(sshTarget(func(ts *config.TargetSettings) {
+				ts.Auth = []string{"agent", "key"}
+			}), func(o *options) { o.paths = []string{"/etc"} }), ssh: true,
+				keyFile: "/state/files-1/key", askpass: "/state/files-1/askpass",
+				passphrase: "secret value"},
 			want: transport.Cmd{Path: "rsync", Args: with(head, []string{"-e",
 				quoteWords("ssh", "-F", "/dev/null", "-o",
 					"PreferredAuthentications=publickey", "-o",
@@ -188,8 +192,7 @@ func Test_job_command(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			j := &job{
-				src:        tt.fields.src,
-				rt:         &source.Runtime{Target: tt.fields.target},
+				o:          tt.fields.opts,
 				dst:        "/copy/t/s",
 				ssh:        tt.fields.ssh,
 				exclude:    tt.fields.exclude,
@@ -322,6 +325,18 @@ func Test_job_excludes(t *testing.T) {
 			want: []string{"--exclude=$R/data/t/s/"},
 		},
 		{
+			name: "missing state directory below a link to the path",
+			fields: fields{paths: []string{"$R/alias"}, stateDir: "$R/data/state",
+				dst: "$R/c", dirs: []string{"data"}, links: [][2]string{{"alias", "data"}}},
+			want: []string{"--exclude=$R/alias/state/"},
+		},
+		{
+			name: "missing state directory with missing parents below a link",
+			fields: fields{paths: []string{"$R/alias"}, stateDir: "$R/data/a/b/state",
+				dst: "$R/c", dirs: []string{"data"}, links: [][2]string{{"alias", "data"}}},
+			want: []string{"--exclude=$R/alias/a/b/state/"},
+		},
+		{
 			name: "link outside of the path adds nothing",
 			fields: fields{paths: []string{"$R/data"}, stateDir: "$R/var/state",
 				dst: "$R/c", dirs: []string{"elsewhere/state"},
@@ -333,6 +348,14 @@ func Test_job_excludes(t *testing.T) {
 				dst: "$R/c", dirs: []string{"state/x"}, links: [][2]string{{"alias", "state"}}},
 			wantErr: `source path "$R/alias/x" is the state directory "$R/state" or ` +
 				"inside it",
+		},
+		{
+			name: "missing path inside the state directory through a link",
+			fields: fields{paths: []string{"$R/alias/state/rsync-partial/t"},
+				stateDir: "$R/state", dst: "$R/c", dirs: []string{"state"},
+				links: [][2]string{{"alias", "."}}},
+			wantErr: `source path "$R/alias/state/rsync-partial/t" is the state ` +
+				`directory "$R/state" or inside it`,
 		},
 		{
 			name: "path through a link is the copy",
@@ -598,8 +621,7 @@ func Test_job_excludes(t *testing.T) {
 				want = append(want, subst.Replace(w))
 			}
 			j := &job{
-				src: newSource(Config{Paths: paths}),
-				rt:  &source.Runtime{StateDir: subst.Replace(tt.fields.stateDir)},
+				o:   options{paths: paths, stateDir: subst.Replace(tt.fields.stateDir)},
 				dst: filepath.Clean(subst.Replace(tt.fields.dst)),
 				ssh: tt.fields.ssh,
 			}

@@ -1,6 +1,6 @@
 // cspell:ignore rsync usermap groupmap chown chmod rwx aHAX
 
-package files
+package rsync
 
 import (
 	"reflect"
@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
-	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
 // stubOwner makes processOwner return uid and gid until the end of the test.
@@ -69,8 +68,8 @@ func Test_job_commandOwner(t *testing.T) {
 	type fields struct {
 		target config.TargetSettings
 		ssh    bool
-		// sudo is the sudo of the source, nil – the sudo of the target.
-		sudo *bool
+		// sudo is the effective sudo of the run.
+		sudo bool
 	}
 	type args struct {
 		uid int
@@ -88,23 +87,24 @@ func Test_job_commandOwner(t *testing.T) {
 		// want are the args of the command up to -R.
 		want []string
 	}{
-		{name: "local under sudo", fields: fields{target: local},
+		{name: "local under sudo", fields: fields{target: local, sudo: true},
 			args: args{uid: 1000, gid: 1001},
 			want: []string{"-aHAX", "--delete", "--chmod=Du+rwx,Fu+r", "--chown=1000:1001"}},
-		{name: "local under sudo as root", fields: fields{target: local},
+		{name: "local under sudo as root", fields: fields{target: local, sudo: true},
 			want: []string{"-aHAX", "--delete"}},
-		{name: "local without sudo of the source", fields: fields{target: local,
-			sudo: ptr(false)}, args: args{uid: 1000}, want: []string{"-aHAX", "--delete"}},
-		{name: "ssh under sudo", fields: fields{target: remote, ssh: true},
+		{name: "local without sudo of the source", fields: fields{target: local},
+			args: args{uid: 1000}, want: []string{"-aHAX", "--delete"}},
+		{name: "ssh under sudo", fields: fields{target: remote, ssh: true, sudo: true},
 			args: args{uid: 1000}, want: []string{"-aHAX", "--delete"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			stubOwner(t, tt.args.uid, tt.args.gid)
-			src := newSource(Config{SourceBase: config.SourceBase{Type: Type, ID: "s"},
-				Paths: []string{"/etc"}, Sudo: tt.fields.sudo})
-			j := &job{src: src, rt: &source.Runtime{Target: tt.fields.target},
-				dst: "/copy/t/s", ssh: tt.fields.ssh, partial: "/state/rsync-partial/t/s"}
+			o := options{paths: []string{"/etc"}, args: []string{"-aHAX", "--delete"},
+				program: "rsync", remoteProgram: "rsync", sudo: tt.fields.sudo,
+				target: tt.fields.target}
+			j := &job{o: o, dst: "/copy/t/s", ssh: tt.fields.ssh,
+				partial: "/state/rsync-partial/t/s"}
 			args := j.command().Args
 			got := args[:slices.Index(args, "-R")]
 			if !reflect.DeepEqual(got, tt.want) {

@@ -1,7 +1,7 @@
 // cspell:ignore rsync
 
-// Package files is documented in files.go.
-package files
+// Package rsync is documented in rsync.go.
+package rsync
 
 import (
 	"bytes"

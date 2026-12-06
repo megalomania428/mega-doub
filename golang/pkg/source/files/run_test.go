@@ -1016,60 +1016,25 @@ func TestSource_Run_sshIdentity(t *testing.T) {
 	}
 }
 
-func Test_job_prepareKey(t *testing.T) {
-	requirePrograms(t, "sh")
-	type args struct {
-		key        string
-		passphrase string
+func TestSource_Run_noResolver(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	s := newSource(Config{SourceBase: config.SourceBase{Type: Type, ID: "s"},
+		Paths: []string{"/etc"}})
+	rt := &source.Runtime{Transport: transport.NewLocal(), StateDir: state,
+		Target: config.TargetSettings{Name: "t", Transport: "ssh", Host: "127.0.0.1",
+			Port: 22, User: "bob", Auth: []string{"key"}, Key: secret.Ref("plain:k"),
+			KnownHosts:     filepath.Join(root, "known_hosts"),
+			ConnectTimeout: config.Duration(time.Second)}}
+	_, err := s.Run(context.Background(), rt, filepath.Join(root, "dst"))
+	const want = "resolve key: the runtime has no secret resolver"
+	if err == nil || err.Error() != want {
+		t.Fatalf("Source.Run() error = %v, want %q", err, want)
 	}
-	tests := []struct {
-		name string
-		args args
-		want string
-	}{
-		{name: "line feeds", args: args{key: "a\nb\n"}, want: "a\nb\n"},
-		{name: "no final line feed", args: args{key: "a\nb"}, want: "a\nb\n"},
-		{name: "crlf", args: args{key: "a\r\nb\r\n"}, want: "a\nb\n"},
-		{name: "crlf without the final one", args: args{key: "a\r\nb"}, want: "a\nb\n"},
-		{name: "mixed", args: args{key: "a\nb\r\nc\r\n\r\n"}, want: "a\nb\nc\n\n"},
-		{name: "lone carriage return is kept", args: args{key: "a\rb\n"},
-			want: "a\rb\n"},
-		{name: "crlf with a passphrase", args: args{key: "a\r\nb\r\n", passphrase: "p"},
-			want: "a\nb\n"},
-		{name: "crlf with the last line feed cut", args: args{key: "a\r\nb\r"},
-			want: "a\nb\n"},
-		{name: "lf with a carriage return at the end", args: args{key: "a\nb\r"},
-			want: "a\nb\n"},
-		{name: "crlf with the last line feed cut and a passphrase",
-			args: args{key: "a\r\nb\r", passphrase: "p"}, want: "a\nb\n"},
-		{name: "lf with a carriage return at the end and a passphrase",
-			args: args{key: "a\nb\r", passphrase: "p"}, want: "a\nb\n"},
-		{name: "only the last carriage return goes", args: args{key: "a\rb\r"},
-			want: "a\rb\n"},
-		{name: "carriage return after the last crlf", args: args{key: "a\r\n\r"},
-			want: "a\n"},
-		{name: "carriage return only", args: args{key: "\r"}, want: "\n"},
+	if _, err := os.Lstat(state); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the state directory exists after the error: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			state := t.TempDir()
-			j := &job{
-				src: newSource(Config{Paths: []string{"/etc"}}),
-				rt: &source.Runtime{StateDir: state, Secrets: secret.New(secret.VaultOptions{}),
-					Target: config.TargetSettings{Name: "t", Transport: "ssh", Auth: []string{"key"},
-						Key: secret.Ref("plain:" + tt.args.key)}},
-				ssh: true,
-			}
-			if tt.args.passphrase != "" {
-				j.rt.Target.KeyPassphrase = secret.Ref("plain:" + tt.args.passphrase)
-			}
-			if err := j.prepareKey(context.Background()); err != nil {
-				t.Fatalf("job.prepareKey() error = %v", err)
-			}
-			defer j.cleanup()
-			if got := readFile(t, j.keyFile); got != tt.want {
-				t.Errorf("key file = %q, want %q", got, tt.want)
-			}
-		})
+	if _, err := os.Lstat(filepath.Join(root, "dst")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the destination exists after the error: %v", err)
 	}
 }
