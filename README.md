@@ -31,7 +31,7 @@ A pushed tag `v*` builds the release of the tag with the archives of all platfor
 - to release a version, tag `master` and push the tag:
 
   ```bash
-  git checkout master && git pull; TAG4REL='v0.0.1'
+  git checkout master && git pull; TAG4REL='v0.0.2'
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
