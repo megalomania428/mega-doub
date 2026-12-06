@@ -1,5 +1,12 @@
 {
   "version": "0.2",
   "import": [".cspell-action.json"],
-  "words": ["doub", "lintignore", "rustfs", "testdata", "testsource"]
+  "words": [
+    "doub",
+    "lintignore",
+    "rustfs",
+    "testdata",
+    "testfreezer",
+    "testsource"
+  ]
 }
