@@ -67,7 +67,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs` and `gdrive`, and so does a run without an argument.
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs`, `gdrive` and `files`, and so does a run without an argument.
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -103,17 +103,25 @@ The script waits up to 60 s for `/health/ready` of rustfs, without a proxy. On a
 
 Both kinds of prune are checked: a prune of mega-doub that finds nothing to delete among fresh revisions, and an exclusive prune of one revision by the patched CLI, after which the other revisions restore, `duplicacy check -a` of both CLIs passes and mega-doub still backs up and prunes.
 
+The test `TestFiles`, run by `files` on Linux only, collects a tree of about 14 MB with the `files` sources of a `local` target and of an `ssh` target, backs it up into a storage in a local directory and restores the revisions with the patched CLI only. It checks the order of the hooks, the renewal, the fail-closed ends of the freeze window, the recovery of the markers after `SIGKILL` and an extra entry of the copy directory.
+
+The `ssh` target reaches an `sshd` of the current user that the test starts with new keys in its temporary directory on a free port of `127.0.0.1`. The test stops it at its end, and the exit of the test binary, also after `-timeout`, kills it. The program is `MEGA_DOUB_IT_SSHD`, `/usr/sbin/sshd` by default. Without it, `rsync`, `ssh` or `ssh-keygen` the test is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
+
 The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh`, the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
 
 The output goes through gotestsum in the format `testdox`, or `github-actions` when `GITHUB_ACTIONS=true`, followed by a summary of the files, the bytes, the new chunks and the times of the backups and the restores. `MEGA_DOUB_IT_DEMO=1` also prints the output of mega-doub with its progress bars as lines of text to the terminal `/dev/tty`; without a terminal the tests run as usual.
 
-`MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored. The script sets `-timeout=0`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
+`MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored.
+
+With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
 The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
 The tests run only on Linux x86-64, because the downloaded duplicacy CLIs and rustfs are linux/amd64 builds.
 
 The tests need Go of the version in `golang/go.mod`, `git` with the history of the repository, `curl`, `tar` with `xz` support, `unzip`, `sha256sum`, GNU `mktemp`, `stat`, `mv`, `realpath`, `dirname`, `flock`, `sleep`, `tail`, `pgrep` and `ss`, bash 4.1 or newer for the redirection `exec {lock}>`, and the network for the downloads of the CLIs, of rustfs, of gotestsum and of `go mod download` and for Google Drive.
+
+`files` also needs `rsync`, the OpenSSH client `ssh` with `ssh-keygen` and the server `sshd`, see `MEGA_DOUB_IT_SSHD` above, and GNU `date` with `%N` for its hooks.
 
 Like `scripts/module-proxy.sh`, the scripts refuse a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`. The caches and a directory of the run with the summary, the data and the log of rustfs and the key file of Google Drive go into `${RUNNER_TEMP:-/tmp}`, whose path must belong to root or the current user and must not be writable by the group or by others unless the sticky bit is set.
 
@@ -226,6 +234,8 @@ Every reference that fails is logged at once as a separate record `level=ERROR m
 A signal or `global.timeout` during the collection stops it, and the run removes no `.part` files, does not back up and exits with `4`.
 
 - A program on the host of mega-doub gets `SIGTERM` to its process group and `SIGKILL` 10 seconds later.
+- When mega-doub itself gets `SIGKILL`, its programs on this host get no signal, since each runs in its own process group, and run to their end.
+- Under systemd the default `KillMode=control-group` stops them together with the unit; after a run from cron the next run may meet the old `rsync` still writing into the copy directory.
 - Under `sudo` only the command that `sudo` starts gets the signals: its descendants that run as root, and the command itself when it ignores `SIGTERM`, may outlive the stop.
 - On an `ssh` target only the remote program of the session gets the signals, its children are not tracked.
 
@@ -567,4 +577,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd askpass chown dependabot doub dparam duplicacy egid euid evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap hubic inplace keepalive ldflags mapfile minio minios mktemp msgs2stderr odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip usermap wasabi webdav -->
+<!-- cspell:ignore acd askpass chown dependabot doub dparam duplicacy egid euid evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap hubic inplace keepalive keygen ldflags mapfile minio minios mktemp msgs2stderr odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip usermap wasabi webdav -->

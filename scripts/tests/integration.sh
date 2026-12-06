@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # cspell:ignore doub duplicacy gdrive gonosumdb goproxy gotest gotestsum mktemp rustfs
-# cspell:ignore Hltnp testdox
+# cspell:ignore Hltnp sshd testdox
 set -euo pipefail
 # Runs the integration tests of engine/integration, the Go tests with the build tag
-# integration, for the storage of the only argument: local, rustfs, gdrive or all, the
-# default, which is local, rustfs and gdrive.
+# integration, for the scenario of the only argument: local, rustfs or gdrive backs up
+# into that storage, files collects with the files source over the local sshd of the
+# test, and all, the default, runs these four.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then
-  echo 'integration.sh: at most one argument: local, rustfs, gdrive or all' >&2
+  echo 'integration.sh: at most one argument: local, rustfs, gdrive, files or all' >&2
   exit 2
 fi
 storage="all"
 if [[ $# -eq 1 ]]; then
   storage="$1"
 fi
-# The tests of the helpers need no storage and run with every storage.
+# The tests of the helpers need no storage and run with every scenario.
 case "${storage}" in
 local)
   tests='^(Test_.*|TestLocal)$'
@@ -22,15 +23,18 @@ local)
 rustfs)
   tests='^(Test_.*|TestRustfs)$'
   ;;
+files)
+  tests='^(Test_.*|TestFiles)$'
+  ;;
 all)
-  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive)$'
+  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles)$'
   ;;
 gdrive)
   tests='^(Test_.*|TestGoogleDrive)$'
   ;;
 *)
-  echo "integration.sh: unknown storage [${storage}]," \
-    'want local, rustfs, gdrive or all' >&2
+  echo "integration.sh: unknown scenario [${storage}]," \
+    'want local, rustfs, gdrive, files or all' >&2
   exit 2
   ;;
 esac
@@ -253,10 +257,10 @@ if [[ "${GITHUB_ACTIONS:-}" == 'true' ]]; then
   format='github-actions'
 fi
 # MEGA_DOUB_IT_DEMO=1 also shows the output of mega-doub on the terminal.
-# MEGA_DOUB_IT_PAUSE=1 also stops the tests at five points until next and Enter, so they
-# run without a timeout.
+# MEGA_DOUB_IT_PAUSE=1 also stops the tests of the storages at five points until next
+# and Enter, so they run without a timeout; files has no pauses and keeps the timeout.
 test_timeout='30m'
-if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' ]]; then
+if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' && "${storage}" != 'files' ]]; then
   test_timeout='0'
 fi
 # The tests take the binary of mega-doub from MEGA_DOUB_BIN or build one.
