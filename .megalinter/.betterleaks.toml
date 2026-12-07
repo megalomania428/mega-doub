@@ -1,8 +1,0 @@
-# The own prefilter of the action replaces the built-in one of betterleaks, which skips
-# go.sum; this file has none and keeps the exclusion of patch files with allowlists.
-[extend]
-useDefault = true
-
-[[allowlists]]
-description = 'Ignore patch files'
-paths = ['\.patch$']
