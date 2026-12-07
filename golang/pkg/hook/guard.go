@@ -47,6 +47,7 @@ type options struct {
 	scope       Scope
 	targetVars  map[string]string
 	targetMasks []string
+	freezer     Freezer
 }
 
 // WithPre sets the pre hook.
@@ -146,6 +147,15 @@ func WithTargetMasks(masks ...string) Option {
 	}
 }
 
+// WithFreezer sets the freezer of the scope of a source: Freeze runs after pre and Thaw
+// before post. A nil freezer means none; NewGuard fails a freezer in the scope of a
+// target.
+func WithFreezer(f Freezer) Option {
+	return func(o *options) {
+		o.freezer = f
+	}
+}
+
 // cloneHook returns a copy of h that shares no slice with it.
 func cloneHook(h Hook) *Hook {
 	h.Command = slices.Clone(h.Command)
@@ -153,9 +163,9 @@ func cloneHook(h Hook) *Hook {
 	return &h
 }
 
-// Guard runs the pre and post hooks of one scope around its work and limits the freeze
-// window between them. A guard serves one call of Do; its getters are safe for
-// concurrent use.
+// Guard runs the pre and post hooks and the freezer of one scope around its work and
+// limits the freeze window between them. A guard serves one call of Do; its getters are
+// safe for concurrent use.
 //
 // The renew hook runs in the window on the grid of the interval from its start. With the
 // directory of the markers the marker of the scope lets Recover run post after a kill.
@@ -204,6 +214,9 @@ func NewGuard(opts ...Option) (*Guard, error) {
 	}
 	if o.renew != nil && o.renew.Every < 0 {
 		return nil, fmt.Errorf("renew hook: every %s is negative", o.renew.Every)
+	}
+	if o.freezer != nil && o.scope.Source == "" {
+		return nil, errors.New("freezer: source of the scope is required")
 	}
 	hooks := []call{{hook: o.pre, phase: PhasePre}, {hook: o.renew, phase: PhaseRenew},
 		{hook: o.post, phase: PhasePost}}
@@ -283,39 +296,52 @@ func (g *Guard) RenewEvery() time.Duration {
 }
 
 // Work is the job inside the guard. It gets the job context and release, which ends the
-// freeze window at once: release runs post and returns its error, a repeated call
-// returns the same. Without pre release does nothing.
+// freeze window at once: release runs Thaw and post and returns their joined errors.
 //
-// With pre, work may still run after post, when release is called or max_freeze is
-// exceeded. Without pre post always runs after work.
+// A repeated call of release returns the same. Without a window release does nothing.
+//
+// With a window work may still run after post, when release is called or max_freeze is
+// exceeded. Without a window post always runs after work.
 type Work func(ctx context.Context, release func(context.Context) error) error
 
-// Do runs pre, work and post. A failed pre or a skip from pre runs post and returns
-// without work.
+// Do runs pre, Freeze, work, Thaw and post. A failed pre, a skip from pre or a failed
+// Freeze runs post and returns without work; Thaw follows only a successful Freeze.
 //
 // With a marker Do first writes it; an existing marker or a failed write ends Do without
 // pre and post. A successful post removes the marker, a failed one leaves it.
 //
 // After pre the interval of renew is renew-every of pre, otherwise Every of the renew
-// hook. A renew hook without an interval, renew-every without a renew hook and a timeout
-// of renew not less than the interval fail pre; a skip from pre comes first.
+// hook. Freeze runs after the update of the marker and the checks of pre.
 //
-// Post runs once, under a context that is not canceled with ctx. Without pre there is
-// no freeze window: post always runs after work, also after its error, panic or the
-// cancellation of ctx.
+// A skip from pre comes first; otherwise pre fails on a renew hook without an interval,
+// on renew-every without a renew hook and on a timeout of renew not less than the
+// interval.
 //
-// With pre, post runs at the first of four moments: work calls release; work ends,
-// also by its error, panic or the cancellation of ctx; the window outlasts max_freeze;
-// renewal fails. A renew call that runs then is canceled, and post waits for its end.
-// The window and max_freeze count from the end of pre to the start of post, after the
-// wait for a renew call; the update of the marker after pre is not limited, and when it
-// ends after max_freeze, work does not run.
+// Post runs once, under a context that is not canceled with ctx; Freeze and Thaw run
+// under ctx. Without pre and a freezer there is no freeze window: post runs after work,
+// whatever ends it.
 //
-// When the window outlasts max_freeze or renewal fails, work is canceled, post runs
-// while work may still run and the result holds the overrun or the renewal error.
+// With a window Thaw and post run at the first of four moments: work calls release; work
+// ends, also by its error, panic or the cancellation of ctx; the window outlasts
+// max_freeze; renewal fails.
 //
-// The errors of work, renewal and post are joined; when post fails, the window outlasts
-// max_freeze or renewal fails, the result never matches *source.SkipError.
+// A renew call that runs then is canceled, and Thaw waits for its end.
+//
+// The window opens at the end of pre or, with a freezer, of Freeze. Its length and the
+// max_freeze overrun are set after a renew call ends, before the freeze window record;
+// freeze_ms of freezer thawed runs to Thaw.
+//
+// Without a freezer the update of the marker after pre is not limited, and when it ends
+// after max_freeze, work does not run.
+//
+// When the window outlasts max_freeze or renewal fails, work is canceled, Thaw and post
+// run while work may still run and the result holds the overrun or the renewal error.
+//
+// The errors of work, renewal, Thaw and post are joined. When Thaw fails, when post
+// fails, when the window outlasts max_freeze or when renewal fails, the result never
+// matches *source.SkipError.
+//
+// An error of the freezer is masked and reads "freezer <name> <phase>: <cause>".
 func (g *Guard) Do(ctx context.Context, work Work) error {
 	if work == nil {
 		return errors.New("work is required")
@@ -353,8 +379,16 @@ func (g *Guard) Do(ctx context.Context, work Work) error {
 			return g.result(err, g.post(ctx))
 		}
 	}
-	w := &window{guard: g, ctx: ctx, frozen: g.opts.pre != nil, start: start,
-		every: every}
+	if f := g.opts.freezer; f != nil {
+		if err := f.Freeze(ctx); err != nil {
+			return g.result(g.freezerFailed(freezePhase, err), g.post(ctx))
+		}
+		// The window opens at the end of Freeze, before its record.
+		start = time.Now()
+		g.logger.Info("freezer frozen", "provider", f.Name())
+	}
+	w := &window{guard: g, ctx: ctx, frozen: g.opts.pre != nil || g.opts.freezer != nil,
+		start: start, every: every}
 	return w.run(work)
 }
 
@@ -402,20 +436,73 @@ func (g *Guard) post(ctx context.Context) error {
 	return g.removeMarker()
 }
 
-// result joins the error of the work and the error of post. A failed post hides a skip
-// in err from errors.As, so the failure of post is not taken for a skip.
+// Phases of the freezer in its records and errors.
+const (
+	freezePhase = "freeze"
+	thawPhase   = "thaw"
+)
+
+// thaw runs Thaw of the freezer, if there is one, under ctx and writes its record; the
+// window opened at start.
+func (g *Guard) thaw(ctx context.Context, start time.Time) error {
+	f := g.opts.freezer
+	if f == nil {
+		return nil
+	}
+	frozenFor := time.Since(start)
+	if err := f.Thaw(ctx); err != nil {
+		return g.freezerFailed(thawPhase, err)
+	}
+	g.logger.Info("freezer thawed", "provider", f.Name(), "freeze_ms",
+		frozenFor.Milliseconds())
+	return nil
+}
+
+// freezerFailed writes freezer failed for the error of the freezer in phase and returns
+// the error with the masks in force applied.
+func (g *Guard) freezerFailed(phase string, err error) error {
+	masked := maskError(err, g.Masks())
+	name := g.opts.freezer.Name()
+	g.logger.Error("freezer failed", "provider", name, "phase", phase, "error",
+		masked.Error())
+	return &freezerError{name: name, phase: phase, err: masked}
+}
+
+// freezerError is the failure of the freezer; its text and its cause carry the masks.
+type freezerError struct {
+	name  string
+	phase string
+	err   error
+}
+
+// Error implements error.
+func (e *freezerError) Error() string {
+	return "freezer " + e.name + " " + e.phase + ": " + e.err.Error()
+}
+
+// Unwrap returns the masked cause.
+func (e *freezerError) Unwrap() error {
+	return e.err
+}
+
+// result joins the error of the work and closeErr, the error of Thaw and post. A failed
+// Thaw or post hides a skip in err from errors.As, so the failure is not taken for a
+// skip.
 //
-// An error of post that err already holds, as work returned the result of release, is
-// not repeated.
-func (g *Guard) result(err, postErr error) error {
-	if postErr == nil {
+// Without err the result is closeErr itself, the value that release returned. A closeErr
+// that err already holds, as work returned the result of release, is not repeated.
+func (g *Guard) result(err, closeErr error) error {
+	if closeErr == nil {
 		return err
+	}
+	if err == nil {
+		return closeErr
 	}
 	err = hideSkip(err)
-	if errors.Is(err, postErr) {
+	if errors.Is(err, closeErr) {
 		return err
 	}
-	return errors.Join(err, postErr)
+	return errors.Join(err, closeErr)
 }
 
 // hideSkip returns err so that errors.As does not find a *source.SkipError in it.
@@ -498,7 +585,8 @@ func (g *Guard) readLimit() int {
 	return lineLimit + longest
 }
 
-// window is the freeze window of one Do: from the end of pre to the start of post.
+// window is the freeze window of one Do: from the end of pre or, with a freezer, of
+// Freeze to the start of Thaw or post.
 type window struct {
 	guard  *Guard
 	ctx    context.Context
@@ -517,7 +605,7 @@ type window struct {
 
 	once      sync.Once
 	frozenFor time.Duration
-	postErr   error
+	closeErr  error
 
 	// renewStop cancels the renewal and renewDone closes after its end; renewErr is its
 	// failure, set before renewDone closes.
@@ -530,8 +618,8 @@ type window struct {
 	panicValue any
 }
 
-// run runs work in the window and closes the window. Without pre there is no window and
-// no limit, and post runs after work.
+// run runs work in the window and closes the window. Without pre and a freezer there is
+// no window and no limit, and post runs after work.
 func (w *window) run(work Work) error {
 	ctx, cancel := context.WithCancel(w.ctx)
 	defer cancel()
@@ -651,7 +739,7 @@ func (w *window) call(ctx context.Context, work Work) {
 	w.workErr = work(ctx, w.release)
 }
 
-// release ends the window early; without pre it does nothing.
+// release ends the window early; without a window it does nothing.
 func (w *window) release(context.Context) error {
 	if !w.frozen {
 		return nil
@@ -673,17 +761,22 @@ func (w *window) expire() {
 	_ = w.close()
 }
 
-// close runs post once and returns its error to every call. Post waits for the end of a
-// renew call, not for the work. Under mu, after that wait, it makes the only decision
-// on the overrun: the mark of expire or a limit that has passed. The record and post
-// follow the decision, so a slow handler of the log cannot change it.
+// close runs Thaw and post once and returns closeErr to every call: the error of Thaw
+// joined with the error of post, or the error of post alone.
+//
+// They wait for the end of a renew call, not for the work. Under mu, after that wait,
+// close makes the only decision on the overrun: the mark of expire or a limit that has
+// passed.
+//
+// The record, Thaw and post follow the decision, so a slow handler of the log cannot
+// change it.
 func (w *window) close() error {
 	w.once.Do(func() {
 		w.stopRenew()
 		w.mu.Lock()
 		w.postBegun = true
 		if w.frozen {
-			// The length counts up to the start of post.
+			// The length counts up to the start of Thaw or post.
 			w.frozenFor = time.Since(w.start)
 			if w.limit > 0 && w.frozenFor >= w.limit {
 				w.exceeded = true
@@ -697,9 +790,13 @@ func (w *window) close() error {
 		if w.frozen {
 			w.record(exceeded)
 		}
-		w.postErr = w.guard.post(w.ctx)
+		thawErr := w.guard.thaw(w.ctx, w.start)
+		w.closeErr = w.guard.post(w.ctx)
+		if thawErr != nil {
+			w.closeErr = errors.Join(thawErr, w.closeErr)
+		}
 	})
-	return w.postErr
+	return w.closeErr
 }
 
 // record writes the record of the end of the window.

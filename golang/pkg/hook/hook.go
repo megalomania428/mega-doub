@@ -1,5 +1,5 @@
-// Package hook runs the hooks of a target or a source and guards the freeze window that
-// lies between the pre and the post hook.
+// Package hook runs the hooks of a target or a source and the freezer of a source and
+// guards the freeze window that lies between pre or Freeze and Thaw or post.
 package hook
 
 import (
