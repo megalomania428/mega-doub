@@ -1,4 +1,4 @@
-// cspell:ignore testsource
+// cspell:ignore testfreezer testsource
 
 package config_test
 
@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/megalomania428/mega-doub/internal/testfreezer"
 	"github.com/megalomania428/mega-doub/internal/testsource"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/secret"
@@ -20,6 +21,7 @@ import (
 )
 
 func init() {
+	testfreezer.Register()
 	testsource.Register()
 	files.Register()
 }

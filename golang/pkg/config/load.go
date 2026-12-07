@@ -351,6 +351,7 @@ func (l *loader) source(path string, node *yaml.Node) SourceConfig {
 	if err != nil {
 		return nil
 	}
+	l.freeze(path, src.SourceHooks())
 	return src
 }
 
@@ -363,22 +364,17 @@ func (l *loader) decoder(path string, node *yaml.Node) Decoder {
 	if l.addError(path, node.Load(&head, yaml.WithUniqueKeys(false))) {
 		return nil
 	}
-	if !isGiven(&head.Type) {
-		at := resolve(node)
-		l.add(path, Problem{Line: at.Line, Column: at.Column, Path: path,
-			Message: "source type is required"})
-		return nil
-	}
-	var sourceType string
-	if l.addError(path, head.Type.Load(&sourceType, l.opts...)) {
+	s := selection{scope: path, mapping: path, path: path + ".type",
+		missing: "source type is required", unknown: "unknown source type", node: node,
+		key: &head.Type}
+	sourceType, ok := l.selected(s)
+	if !ok {
 		return nil
 	}
 	// An explicit '' is a type no decoder has.
 	dec, ok := decoders[sourceType]
 	if !ok {
-		at := resolve(&head.Type)
-		l.add(path, Problem{Line: at.Line, Column: at.Column, Path: path + ".type",
-			Message: "unknown source type"})
+		l.unselected(s)
 		return nil
 	}
 	return dec

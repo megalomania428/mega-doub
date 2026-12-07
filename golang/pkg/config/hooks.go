@@ -40,6 +40,7 @@ type Hooks struct {
 	Pre       *Hook      `yaml:"pre,omitempty"`
 	Renew     *RenewHook `yaml:"renew,omitempty"`
 	Post      *Hook      `yaml:"post,omitempty"`
+	Freeze    *Freeze    `yaml:"freeze,omitempty"`
 }
 
 // Hook is one program that runs around the collection of its target or source.
@@ -85,21 +86,23 @@ type RenewHook struct {
 	Every *Duration `yaml:"every,omitempty"`
 }
 
-// Active reports whether h has pre, renew or post: a scope without them runs without a
-// guard and without a marker.
+// Active reports whether h has pre, renew, post or freeze: a scope without them runs
+// without a guard and without a marker.
 func (h *Hooks) Active() bool {
-	return h != nil && (h.Pre != nil || h.Renew != nil || h.Post != nil)
+	return h != nil &&
+		(h.Pre != nil || h.Renew != nil || h.Post != nil || h.Freeze != nil)
 }
 
 // Effective returns a copy of h with the defaults of its hooks filled in for a scope of
 // the target t: timeout 60s, retries 0, run_on target, env [] and sudo of the target,
 // but false for run_on local on a target that is not local, where the sudo of the target
-// is a right on another host. max_freeze and every stay as written. A nil h gives nil.
+// is a right on another host. max_freeze and every stay as written, freeze is the same
+// value. A nil h gives nil.
 func (h *Hooks) Effective(t *TargetSettings) *Hooks {
 	if h == nil {
 		return nil
 	}
-	out := &Hooks{MaxFreeze: cloneDuration(h.MaxFreeze)}
+	out := &Hooks{MaxFreeze: cloneDuration(h.MaxFreeze), Freeze: h.Freeze}
 	if h.Pre != nil {
 		out.Pre = h.Pre.effective(t)
 	}
@@ -165,7 +168,8 @@ func (v *validator) hooks(path string, h *Hooks) {
 	if h == nil {
 		return
 	}
-	if h.MaxFreeze != nil && h.Pre == nil {
+	// A freezer opens the freeze window without pre too.
+	if h.MaxFreeze != nil && h.Pre == nil && h.Freeze == nil {
 		v.warning(path+".max_freeze", "max_freeze without hooks.pre")
 	}
 	if h.Pre != nil {

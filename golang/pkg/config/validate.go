@@ -488,6 +488,10 @@ func (v *validator) targets() {
 			v.warning(path, "target "+quoted(t.Name)+"has no sources")
 		}
 		v.hooks(path+".hooks", t.Hooks)
+		// A freeze is set in the hooks of a source only.
+		if key := path + ".hooks.freeze"; v.l.HasValue(key) {
+			v.keyProblem(key, "freeze is only allowed in source hooks")
+		}
 		v.sources(i, t.Sources)
 	}
 }
@@ -558,21 +562,32 @@ func (v *validator) local(path string) {
 }
 
 // sources checks the identifiers and the hooks of the sources of the target i and adds
-// the problems that the types of the sources report, at the joined paths.
+// the problems that the freezer providers and the types of the sources report, at the
+// joined paths.
 func (v *validator) sources(i int, sources []SourceConfig) {
 	ids := map[string]bool{}
 	for j, s := range sources {
 		v.name(fmt.Sprintf("targets[%d].sources[%d].id", i, j), s.SourceID(), ids)
-		v.hooks(fmt.Sprintf("targets[%d].sources[%d].hooks", i, j), s.SourceHooks())
+		hooks := fmt.Sprintf("targets[%d].sources[%d].hooks", i, j)
+		v.hooks(hooks, s.SourceHooks())
+		if h := s.SourceHooks(); h != nil && h.Freeze != nil && h.Freeze.Config != nil {
+			v.placed(v.l.placeProblems(hooks+".freeze", h.Freeze.Config.Validate()))
+		}
 		problems := s.Validate()
 		if tv, ok := s.(TargetValidator); ok {
 			target := &v.l.Config.Targets[i].TargetSettings
 			problems = append(problems, tv.ValidateTarget(target)...)
 		}
-		for _, p := range v.l.sourceProblems(i, j, problems) {
-			p.File = v.l.Path
-			v.problems = append(v.problems, p)
-		}
+		v.placed(v.l.sourceProblems(i, j, problems))
+	}
+}
+
+// placed adds the problems of a type of a source or of a freezer provider that
+// placeProblems has placed, with the file of the configuration.
+func (v *validator) placed(problems []Problem) {
+	for _, p := range problems {
+		p.File = v.l.Path
+		v.problems = append(v.problems, p)
 	}
 }
 

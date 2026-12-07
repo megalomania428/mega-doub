@@ -886,12 +886,17 @@ func (l *Loaded) position(path string, key bool) (line, column int, ok bool) {
 	return p.value.Line, p.value.Column, true
 }
 
-// sourceProblems places the problems the source j of the target i reports about itself:
-// their paths are relative to the source and get its path as the prefix. The position
-// is the value at the joined path, or the key of the nearest present ancestor when the
-// path is not found.
+// sourceProblems places the problems the source j of the target i reports about itself
+// by placeProblems with the path of the source as the prefix.
 func (l *Loaded) sourceProblems(i, j int, problems []Problem) []Problem {
-	prefix := "targets[" + strconv.Itoa(i) + "].sources[" + strconv.Itoa(j) + "]"
+	return l.placeProblems("targets["+strconv.Itoa(i)+"].sources["+strconv.Itoa(j)+"]",
+		problems)
+}
+
+// placeProblems places the problems an element at prefix reports about itself: their
+// paths are relative to the element and get prefix. The position is the value at the
+// joined path, or the key of the nearest present ancestor when the path is not found.
+func (l *Loaded) placeProblems(prefix string, problems []Problem) []Problem {
 	placed := make([]Problem, 0, len(problems))
 	for _, p := range problems {
 		p.Path = joinPath(prefix, p.Path)
