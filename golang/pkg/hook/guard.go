@@ -341,7 +341,9 @@ type Work func(ctx context.Context, release func(context.Context) error) error
 // fails, when the window outlasts max_freeze or when renewal fails, the result never
 // matches *source.SkipError.
 //
-// An error of the freezer is masked and reads "freezer <name> <phase>: <cause>".
+// An error of the freezer is masked and reads "freezer <name> <phase>: <cause>". It
+// writes freezer failed, unless ctx is canceled and the error is context.Canceled: the
+// caller reports the interruption.
 func (g *Guard) Do(ctx context.Context, work Work) error {
 	if work == nil {
 		return errors.New("work is required")
@@ -381,7 +383,7 @@ func (g *Guard) Do(ctx context.Context, work Work) error {
 	}
 	if f := g.opts.freezer; f != nil {
 		if err := f.Freeze(ctx); err != nil {
-			return g.result(g.freezerFailed(freezePhase, err), g.post(ctx))
+			return g.result(g.freezerFailed(ctx, freezePhase, err), g.post(ctx))
 		}
 		// The window opens at the end of Freeze, before its record.
 		start = time.Now()
@@ -451,20 +453,23 @@ func (g *Guard) thaw(ctx context.Context, start time.Time) error {
 	}
 	frozenFor := time.Since(start)
 	if err := f.Thaw(ctx); err != nil {
-		return g.freezerFailed(thawPhase, err)
+		return g.freezerFailed(ctx, thawPhase, err)
 	}
 	g.logger.Info("freezer thawed", "provider", f.Name(), "freeze_ms",
 		frozenFor.Milliseconds())
 	return nil
 }
 
-// freezerFailed writes freezer failed for the error of the freezer in phase and returns
-// the error with the masks in force applied.
-func (g *Guard) freezerFailed(phase string, err error) error {
+// freezerFailed returns the error of the freezer in phase with the masks in force
+// applied and writes freezer failed for it. The cancellation of ctx that ended the call
+// writes no record, as the caller reports the interruption.
+func (g *Guard) freezerFailed(ctx context.Context, phase string, err error) error {
 	masked := maskError(err, g.Masks())
 	name := g.opts.freezer.Name()
-	g.logger.Error("freezer failed", "provider", name, "phase", phase, "error",
-		masked.Error())
+	if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+		g.logger.Error("freezer failed", "provider", name, "phase", phase, "error",
+			masked.Error())
+	}
 	return &freezerError{name: name, phase: phase, err: masked}
 }
 

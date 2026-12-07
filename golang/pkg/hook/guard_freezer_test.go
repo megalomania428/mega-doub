@@ -46,8 +46,8 @@ var freezerScope = Scope{Instance: testScope.Instance, RunID: testScope.RunID,
 type doKey struct{}
 
 // phaseFreezer is a Freezer that marks its calls in the phase file of the hooks of a
-// test, so one file shows the order of all calls. It pauses before the mark and keeps
-// the context of each call.
+// test, so one file shows the order of all calls. It keeps the context of each call;
+// before the mark a call waits at its gate and pauses, the end of ctx cuts the pause.
 type phaseFreezer struct {
 	t           *testing.T
 	out         string
@@ -59,6 +59,12 @@ type phaseFreezer struct {
 	thawCtx     context.Context
 	freezeLive  bool
 	thawLive    bool
+
+	// entered gets the phase of a call at its start; freezeGate and thawGate hold Freeze
+	// and Thaw after it until they close. Nil channels are not used.
+	entered    chan<- string
+	freezeGate <-chan struct{}
+	thawGate   <-chan struct{}
 }
 
 // fromDo reports whether ctx, live at its call, carries the value of doKey and is
@@ -76,17 +82,44 @@ func (*phaseFreezer) Name() string {
 // Freeze implements Freezer.
 func (f *phaseFreezer) Freeze(ctx context.Context) error {
 	f.freezeCtx, f.freezeLive = ctx, ctx.Err() == nil
-	time.Sleep(f.freezePause)
-	markLine(f.t, f.out, freezePhase)
-	return f.freezeErr
+	return f.step(ctx, freezePhase, f.freezeGate, f.freezePause, f.freezeErr)
 }
 
 // Thaw implements Freezer.
 func (f *phaseFreezer) Thaw(ctx context.Context) error {
 	f.thawCtx, f.thawLive = ctx, ctx.Err() == nil
-	time.Sleep(f.thawPause)
-	markLine(f.t, f.out, thawPhase)
-	return f.thawErr
+	return f.step(ctx, thawPhase, f.thawGate, f.thawPause, f.thawErr)
+}
+
+// step sends phase to entered, waits for gate and the pause, marks phase and returns err
+// or, without it, the end of ctx that cut the pause, wrapped as a provider would wrap
+// it. A pause of zero does not look at ctx.
+func (f *phaseFreezer) step(ctx context.Context, phase string, gate <-chan struct{},
+	pause time.Duration, err error) error {
+	if f.entered != nil {
+		f.entered <- phase
+	}
+	if gate != nil {
+		<-gate
+	}
+	var cut error
+	if pause > 0 {
+		timer := time.NewTimer(pause)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			cut = ctx.Err()
+		}
+	}
+	markLine(f.t, f.out, phase)
+	if err != nil {
+		return err
+	}
+	if cut != nil {
+		return fmt.Errorf("%s cut: %w", phase, cut)
+	}
+	return nil
 }
 
 // markLine appends line to the file at path.
