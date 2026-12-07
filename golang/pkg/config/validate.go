@@ -562,8 +562,8 @@ func (v *validator) local(path string) {
 }
 
 // sources checks the identifiers and the hooks of the sources of the target i and adds
-// the problems that the freezer providers and the types of the sources report, at the
-// joined paths.
+// the problems and the warnings that the freezer providers and the types of the sources
+// report, at the joined paths.
 func (v *validator) sources(i int, sources []SourceConfig) {
 	ids := map[string]bool{}
 	for j, s := range sources {
@@ -572,6 +572,9 @@ func (v *validator) sources(i int, sources []SourceConfig) {
 		v.hooks(hooks, s.SourceHooks())
 		if h := s.SourceHooks(); h != nil && h.Freeze != nil && h.Freeze.Config != nil {
 			v.placed(v.l.placeProblems(hooks+".freeze", h.Freeze.Config.Validate()))
+			if w, ok := h.Freeze.Config.(Warner); ok {
+				v.placedWarnings(v.l.placeProblems(hooks+".freeze", w.Warnings()))
+			}
 		}
 		problems := s.Validate()
 		if tv, ok := s.(TargetValidator); ok {
@@ -579,6 +582,9 @@ func (v *validator) sources(i int, sources []SourceConfig) {
 			problems = append(problems, tv.ValidateTarget(target)...)
 		}
 		v.placed(v.l.sourceProblems(i, j, problems))
+		if w, ok := s.(Warner); ok {
+			v.placedWarnings(v.l.sourceProblems(i, j, w.Warnings()))
+		}
 	}
 }
 
@@ -588,6 +594,15 @@ func (v *validator) placed(problems []Problem) {
 	for _, p := range problems {
 		p.File = v.l.Path
 		v.problems = append(v.problems, p)
+	}
+}
+
+// placedWarnings adds the warnings of a type of a source or of a freezer provider that
+// placeProblems has placed, with the file of the configuration.
+func (v *validator) placedWarnings(warnings []Problem) {
+	for _, p := range warnings {
+		p.File = v.l.Path
+		v.warnings = append(v.warnings, p)
 	}
 }
 

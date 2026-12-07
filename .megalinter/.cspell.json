@@ -4,6 +4,7 @@
   "words": [
     "doub",
     "lintignore",
+    "pgconn",
     "rustfs",
     "testdata",
     "testfreezer",
