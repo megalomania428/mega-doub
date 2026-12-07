@@ -3,7 +3,7 @@
 package integration
 
 // cspell:ignore dbname devel doub isready pgdg wal walfile ünïcødé юникод копия архив
-// cspell:ignore libpq passwd newline conmon
+// cspell:ignore libpq passwd newline conmon subtests
 // cspell:ignore esac pgappname pgchannelbinding pgclientencoding pgconnect pgdatabase
 // cspell:ignore pgdatestyle pggeqo pggssdelegation pggssencmode pggsslib pghost
 // cspell:ignore pghostaddr pgkrbsrvname pglike pgloadbalancehosts pglocaledir
@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,9 +65,17 @@ var pgLibpqVars = []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUS
 // by peer over the socket and by password over TCP, a database with rows, the archive
 // of WAL, a second container from a copy of the data directory of the stopped cluster
 // and the removal of both containers. Clusters of the newest version run with
-// superusers of other names of the OS.
+// superusers of other names of the OS. The times of the slowest podman run of a new
+// cluster of every version, with the pull of its image, go into the summary of
+// integration.sh; copies of clusters are left out.
 func TestPostgresStand(t *testing.T) {
 	s := newPgStand(t)
+	s.timings = &pgTimings{slowest: map[int]pgTiming{}}
+	summary := os.Getenv("MEGA_DOUB_IT_SUMMARY")
+	// A cleanup of the test runs after its parallel subtests have ended.
+	t.Cleanup(func() {
+		writePgSummary(t, summary, pgSummaryLine(s.client, s.versions, s.timings.times()))
+	})
 	for _, version := range s.versions {
 		t.Run(fmt.Sprintf("pg%d", version), func(t *testing.T) {
 			t.Parallel()
@@ -870,6 +879,110 @@ func Test_lastLines(t *testing.T) {
 				t.Errorf("lastLines() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func Test_pgSummaryLine(t *testing.T) {
+	type args struct {
+		client   int
+		versions []int
+		times    map[int]pgTiming
+	}
+	tests := []struct {
+		name string
+		args args
+		want string
+	}{
+		{
+			name: "every version",
+			args: args{client: 18, versions: []int{15, 18}, times: map[int]pgTiming{
+				15: {run: 1234567890 * time.Nanosecond, ready: 2 * time.Second},
+				18: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+			}},
+			want: "postgres client 18: pg15 1.235s + 2s, pg18 500ms + 1.5s",
+		},
+		{
+			name: "version without a cluster",
+			args: args{client: 17, versions: []int{15, 16}, times: map[int]pgTiming{
+				15: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+			}},
+			want: "postgres client 17: pg15 500ms + 1.5s, pg16 -",
+		},
+		{
+			name: "order of the versions",
+			args: args{client: 18, versions: []int{18, 15}, times: map[int]pgTiming{
+				15: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+				18: {run: 2 * time.Second, ready: 3 * time.Second},
+			}},
+			want: "postgres client 18: pg18 2s + 3s, pg15 500ms + 1.5s",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := pgSummaryLine(tt.args.client, tt.args.versions, tt.args.times)
+			if got != tt.want {
+				t.Errorf("pgSummaryLine() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_pgTimings_note(t *testing.T) {
+	type noted struct {
+		version int
+		timing  pgTiming
+	}
+	short := pgTiming{run: time.Second, ready: 2 * time.Second}
+	long := pgTiming{run: 5 * time.Second, ready: 3 * time.Second}
+	tests := []struct {
+		name  string
+		notes []noted
+		want  map[int]pgTiming
+	}{
+		{
+			name:  "short run after a long one",
+			notes: []noted{{18, long}, {18, short}},
+			want:  map[int]pgTiming{18: long},
+		},
+		{
+			name:  "long run after a short one",
+			notes: []noted{{18, short}, {18, long}},
+			want:  map[int]pgTiming{18: long},
+		},
+		{
+			name:  "versions do not affect each other",
+			notes: []noted{{15, long}, {18, short}},
+			want:  map[int]pgTiming{15: long, 18: short},
+		},
+		{
+			name:  "no notes",
+			notes: nil,
+			want:  map[int]pgTiming{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &pgTimings{slowest: map[int]pgTiming{}}
+			for _, n := range tt.notes {
+				p.note(n.version, n.timing)
+			}
+			if got := p.times(); !maps.Equal(got, tt.want) {
+				t.Errorf("times() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_pgTimings_times(t *testing.T) {
+	p := &pgTimings{slowest: map[int]pgTiming{}}
+	kept := pgTiming{run: time.Second, ready: 2 * time.Second}
+	p.note(18, kept)
+	got := p.times()
+	got[18] = pgTiming{run: time.Hour}
+	got[15] = pgTiming{run: time.Hour}
+	want := map[int]pgTiming{18: kept}
+	if again := p.times(); !maps.Equal(again, want) {
+		t.Errorf("times() after a change of the copy = %v, want %v", again, want)
 	}
 }
 

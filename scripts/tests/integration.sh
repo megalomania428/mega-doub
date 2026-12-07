@@ -2,20 +2,23 @@
 # cspell:ignore doub duplicacy gdrive gonosumdb goproxy gotest gotestsum mktemp rustfs
 # cspell:ignore Hltnp sshd testdox
 set -euo pipefail
-# Runs the integration tests of engine/integration, the Go tests with the build tag
-# integration, for the scenario of the only argument: local, rustfs or gdrive backs up
-# into that storage, files collects with the files source over the local sshd of the
-# test, and all, the default, runs these four.
+# Runs the Go tests of engine/integration with the build tag integration for the
+# scenario of the only argument; the tests of the helpers run with every scenario.
+#   local, rustfs, gdrive: a backup into that storage;
+#   files: a collection with the files source over the local sshd of the test;
+#   postgres: the stand of PostgreSQL servers in rootless podman, used with the client
+#     programs of PostgreSQL on the host;
+#   all, the default: the five scenarios above.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then
-  echo 'integration.sh: at most one argument: local, rustfs, gdrive, files or all' >&2
+  echo 'integration.sh: at most one argument:' \
+    'local, rustfs, gdrive, files, postgres or all' >&2
   exit 2
 fi
 storage="all"
 if [[ $# -eq 1 ]]; then
   storage="$1"
 fi
-# The tests of the helpers need no storage and run with every scenario.
 case "${storage}" in
 local)
   tests='^(Test_.*|TestLocal)$'
@@ -26,15 +29,18 @@ rustfs)
 files)
   tests='^(Test_.*|TestFiles)$'
   ;;
+postgres)
+  tests='^(Test_.*|TestPostgres.*)$'
+  ;;
 all)
-  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles)$'
+  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles|TestPostgres.*)$'
   ;;
 gdrive)
   tests='^(Test_.*|TestGoogleDrive)$'
   ;;
 *)
   echo "integration.sh: unknown scenario [${storage}]," \
-    'want local, rustfs, gdrive, files or all' >&2
+    'want local, rustfs, gdrive, files, postgres or all' >&2
   exit 2
   ;;
 esac
@@ -258,11 +264,17 @@ if [[ "${GITHUB_ACTIONS:-}" == 'true' ]]; then
 fi
 # MEGA_DOUB_IT_DEMO=1 also shows the output of mega-doub on the terminal.
 # MEGA_DOUB_IT_PAUSE=1 also stops the tests of the storages at five points until next
-# and Enter, so they run without a timeout; files has no pauses and keeps the timeout.
+# and Enter, so they run without a timeout; files and postgres have no pauses and keep
+# the timeout.
 test_timeout='30m'
-if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' && "${storage}" != 'files' ]]; then
-  test_timeout='0'
-fi
+case "${storage}" in
+files | postgres) ;;
+*)
+  if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' ]]; then
+    test_timeout='0'
+  fi
+  ;;
+esac
 # The tests take the binary of mega-doub from MEGA_DOUB_BIN or build one.
 "${scripts}/engine-mod.sh"
 cd "${scripts}/../engine"

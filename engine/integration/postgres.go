@@ -7,6 +7,7 @@ package integration
 // cspell:ignore pgdg pgpassword pgport pgsql psql runroot scram schemaname sslmode
 // cspell:ignore gcr tablename userns verifybackup wal walfile hostaddr libpq passwd
 // cspell:ignore PGHOSTADDR PGDATABASE PSQLRC
+// cspell:ignore subtests
 
 import (
 	"bytes"
@@ -14,6 +15,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -126,6 +129,7 @@ type pgStand struct {
 	startTime uint64        // start time of the test binary in clock ticks after the boot
 	run       string        // MEGA_DOUB_IT_PG_RUN, "" without it
 	ready     time.Duration // how long a server has to become ready
+	timings   *pgTimings    // times of the new clusters for the summary, or nil
 }
 
 // pgCluster is a server of PostgreSQL in a container: its data directory, socket
@@ -457,8 +461,12 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	if err := c.waitReady(); err != nil {
 		return false, err
 	}
+	ready := time.Since(begin) - started
 	t.Logf("%s: podman run %s, ready %s later", c.name, started.Round(time.Millisecond),
-		(time.Since(begin) - started).Round(time.Millisecond))
+		ready.Round(time.Millisecond))
+	if fresh && s.timings != nil {
+		s.timings.note(c.version, pgTiming{run: started, ready: ready})
+	}
 	version := c.sql(t, "postgres", "SHOW server_version_num;\n")
 	number, err := strconv.Atoi(version)
 	if err != nil || number/10000 != c.version {
@@ -930,4 +938,78 @@ func validPgRun(run string) bool {
 func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+// pgTiming is how long podman run of a new cluster took, with the pull of its image,
+// and how long its server took to become ready after that.
+type pgTiming struct {
+	run   time.Duration
+	ready time.Duration
+}
+
+// pgTimings keeps, for every version, the times of the new cluster whose podman run
+// took longest: the run that pulled the image, whichever cluster became ready first.
+// Copies of clusters are not noted. New clusters of a version run in parallel
+// subtests, so note and times hold the lock.
+type pgTimings struct {
+	mu      sync.Mutex
+	slowest map[int]pgTiming
+}
+
+// note keeps the times of a new cluster of the version when its podman run took
+// longer than that of every new cluster of the version noted before.
+func (p *pgTimings) note(version int, timing pgTiming) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if kept, ok := p.slowest[version]; !ok || timing.run > kept.run {
+		p.slowest[version] = timing
+	}
+}
+
+// times returns a copy of the kept times.
+func (p *pgTimings) times() map[int]pgTiming {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return maps.Clone(p.slowest)
+}
+
+// pgSummaryLine returns the line of the summary of scripts/tests/integration.sh: the
+// major version of the client and, for every version in its order, the times of podman
+// run and of the readiness of its kept new cluster, or "-" when no cluster became ready.
+func pgSummaryLine(client int, versions []int, times map[int]pgTiming) string {
+	parts := make([]string, 0, len(versions))
+	for _, version := range versions {
+		timing, ok := times[version]
+		if !ok {
+			parts = append(parts, fmt.Sprintf("pg%d -", version))
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("pg%d %s + %s", version,
+			timing.run.Round(time.Millisecond), timing.ready.Round(time.Millisecond)))
+	}
+	return fmt.Sprintf("postgres client %d: %s", client, strings.Join(parts, ", "))
+}
+
+// writePgSummary writes the line into the log of the test and appends it to the file
+// path that scripts/tests/integration.sh prints; with path "" only into the log.
+func writePgSummary(t *testing.T, path, line string) {
+	t.Helper()
+	t.Log(line)
+	if path == "" {
+		return
+	}
+	if err := appendLine(path, line); err != nil {
+		t.Errorf("summary: %v", err)
+	}
+}
+
+// appendLine appends the line to the file path, creating the file when it is absent.
+func appendLine(path, line string) (err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	_, err = fmt.Fprintln(f, line)
+	return err
 }
