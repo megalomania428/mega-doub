@@ -404,7 +404,7 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 		"--label", fmt.Sprintf("%s=%d", pgLabelPID, s.pid),
 		"--label", fmt.Sprintf("%s=%d", pgLabelStart, s.startTime),
 		// containers.conf can make host the default network, where -p does nothing.
-		"--network=bridge", "-p", published,
+		"--network=pasta", "-p", published,
 		"--userns=keep-id", "--user", fmt.Sprintf("%d:%d", s.uid, s.gid),
 		// The directories belong to the test: with SELinux enforcing the container
 		// would not write to their labels, and relabeling them is not wanted.

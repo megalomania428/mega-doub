@@ -1,5 +1,5 @@
-// cspell:ignore pgconn PGAPPNAME PGDATABASE PGHOST PGPASSWORD PGPORT PGSSLMODE
-// cspell:ignore PGUSER pgx psql
+// cspell:ignore pgconn PGAPPNAME PGDATABASE PGHOST PGHOSTADDR PGPASSWORD PGPORT
+// cspell:ignore PGSSLMODE PGUSER pgx psql
 
 package pgconn_test
 
@@ -50,7 +50,7 @@ func TestConfig_Command(t *testing.T) {
 				pgconn.WithDatabase("postgres")},
 			want: transport.Cmd{Path: "psql", Args: []string{"-X", "-c", "select 1"},
 				Env: []string{"PGHOST=/var/run/postgresql", "PGPORT=5432",
-					"PGDATABASE=postgres", "PGAPPNAME=mega-doub"}},
+					"PGHOSTADDR=", "PGDATABASE=postgres", "PGAPPNAME=mega-doub"}},
 		},
 		{
 			name: "every field with password",
@@ -63,8 +63,8 @@ func TestConfig_Command(t *testing.T) {
 				pgconn.WithArgs("--format=custom")},
 			want: transport.Cmd{Path: "/usr/lib/postgresql/18/bin/pg_dump",
 				Args: []string{"--format=custom"}, User: "postgres",
-				Env: []string{"PGHOST=db.example.com", "PGPORT=5433", "PGUSER=backup",
-					"PGSSLMODE=require", "PGPASSWORD=" + testPassword, "PGDATABASE=app",
+				Env: []string{"PGHOST=db.example.com", "PGPORT=5433", "PGHOSTADDR=",
+					"PGUSER=backup", "PGSSLMODE=require", "PGPASSWORD=" + testPassword, "PGDATABASE=app",
 					"PGAPPNAME=mega-doub"}},
 		},
 		{
@@ -74,7 +74,7 @@ func TestConfig_Command(t *testing.T) {
 				pgconn.WithAddress("/var/tmp/run/mega-doub-tunnel-1", 6432)},
 			program: "psql",
 			want: transport.Cmd{Path: "psql", Env: []string{
-				"PGHOST=/var/tmp/run/mega-doub-tunnel-1", "PGPORT=6432",
+				"PGHOST=/var/tmp/run/mega-doub-tunnel-1", "PGPORT=6432", "PGHOSTADDR=",
 				"PGAPPNAME=mega-doub"}},
 		},
 		{
@@ -84,7 +84,7 @@ func TestConfig_Command(t *testing.T) {
 				pgconn.WithArgs("--schema-only")},
 			want: transport.Cmd{Path: "pg_dump", Args: []string{"--schema-only"},
 				Env: []string{"PGHOST=/var/run/postgresql", "PGPORT=5432",
-					`PGDATABASE=db=x host='evil' a b`, "PGAPPNAME=mega-doub"}},
+					"PGHOSTADDR=", `PGDATABASE=db=x host='evil' a b`, "PGAPPNAME=mega-doub"}},
 		},
 		{
 			name:    "empty user and empty database",
@@ -92,7 +92,7 @@ func TestConfig_Command(t *testing.T) {
 			program: "psql",
 			opts:    []pgconn.Option{pgconn.WithDatabase(""), nil},
 			want: transport.Cmd{Path: "psql", Env: []string{
-				"PGHOST=/var/run/postgresql", "PGPORT=5432", "PGUSER=",
+				"PGHOST=/var/run/postgresql", "PGPORT=5432", "PGHOSTADDR=", "PGUSER=",
 				"PGAPPNAME=mega-doub"}},
 		},
 		{name: "no program", wantErr: "program is required"},

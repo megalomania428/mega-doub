@@ -1,5 +1,5 @@
-// cspell:ignore dbname pgconn PGAPPNAME PGDATABASE PGHOST PGPASSWORD PGPORT PGSSLMODE
-// cspell:ignore passfile PGUSER
+// cspell:ignore dbname pgconn PGAPPNAME PGDATABASE PGHOST PGHOSTADDR PGPASSWORD PGPORT
+// cspell:ignore PGSSLMODE passfile PGUSER
 
 // Package pgconn is documented in pgconn.go.
 package pgconn
@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"slices"
 	"strconv"
@@ -23,11 +24,11 @@ var (
 	errNoPassfile = errors.New("passfile is required")
 )
 
-// Option sets a parameter of Command or ConnString; a call ignores the options that it
-// does not use.
+// Option sets a parameter of Command, ConnString, Open or PgxConfig; a call ignores the
+// options that it does not use.
 type Option func(*options)
 
-// options are the parameters of Command and ConnString.
+// options are the parameters of Command, ConnString, Open and PgxConfig.
 type options struct {
 	args     []string
 	database string
@@ -36,6 +37,9 @@ type options struct {
 	port     int
 	secrets  secret.Resolver
 	passfile string
+	target   transport.Transport
+	local    transport.Transport
+	logger   *slog.Logger
 }
 
 // WithArgs sets the arguments of the program.
@@ -88,10 +92,12 @@ func (c Config) address(o options) (string, int) {
 
 // Command returns the command of the PostgreSQL program: <bin_dir>/<program>, or the
 // program from PATH without bin_dir, with the arguments of WithArgs and User run_as. The
-// connection goes in the environment: PGHOST and PGPORT always, PGUSER and PGSSLMODE
-// when their keys are set, PGPASSWORD with the resolved password, PGDATABASE with the
-// name of WithDatabase and PGAPPNAME. The name of the database goes only there: --dbname
-// would take a name with = for a connection string. The errors never hold the password.
+// connection goes in the environment: PGHOST and PGPORT always, an empty PGHOSTADDR
+// always (libpq takes an empty hostaddr as unset, so a PGHOSTADDR that the process of
+// mega-doub inherits cannot replace the address), PGUSER and PGSSLMODE when their keys
+// are set, PGPASSWORD with the resolved password, PGDATABASE with the name of
+// WithDatabase and PGAPPNAME. The name of the database goes only there: --dbname would
+// take a name with = for a connection string. The errors never hold the password.
 func (c Config) Command(ctx context.Context, program string,
 	opts ...Option) (transport.Cmd, error) {
 	if program == "" {
@@ -99,7 +105,7 @@ func (c Config) Command(ctx context.Context, program string,
 	}
 	o := newOptions(opts)
 	host, port := c.address(o)
-	env := []string{"PGHOST=" + host, "PGPORT=" + strconv.Itoa(port)}
+	env := []string{"PGHOST=" + host, "PGPORT=" + strconv.Itoa(port), "PGHOSTADDR="}
 	if c.User != nil {
 		env = append(env, "PGUSER="+*c.User)
 	}

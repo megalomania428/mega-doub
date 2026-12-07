@@ -2,8 +2,10 @@
 
 // Package pgconn holds the connection fields of the PostgreSQL sources and of the
 // freezer provider: their defaults and checks, the command of a PostgreSQL program with
-// the PG environment and the connection string of libpq for a pipe. It sends no query
-// to a server.
+// the PG environment and the connection string of libpq for a pipe. Place runs the
+// programs of a source at its run_on, on the target or on the host of mega-doub through
+// a tunnel via the target, and its Client lists the databases and reads the version of
+// the server with psql or pgx.
 package pgconn
 
 import "github.com/megalomania428/mega-doub/pkg/secret"
