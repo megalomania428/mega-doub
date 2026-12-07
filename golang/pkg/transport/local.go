@@ -68,9 +68,9 @@ func (*Local) Kind() string {
 // and Cmd.Stderr end. A stream of the caller that blocks forever holds Run also after
 // the cancellation, because nothing can interrupt its Read or Write.
 //
-// Under Sudo, sudo passes signals on only to the command it starts. So the descendants
-// of the command that run as root, and the command itself when it ignores SIGTERM, may
-// outlive the cancellation and SIGKILL to the group.
+// Under Sudo or User, sudo passes signals on only to the command it starts. So the
+// descendants of the command that run as root or as User, and the command itself when
+// it ignores SIGTERM, may outlive the cancellation and SIGKILL to the group.
 func (*Local) Run(ctx context.Context, c Cmd) error {
 	p, err := newProcess(ctx, c)
 	if err != nil {
@@ -96,19 +96,19 @@ func (*Local) Run(ctx context.Context, c Cmd) error {
 // the cancellation also stops the processes left in the group after the exit, and the
 // wait function returns after their end.
 //
-// Under Sudo, sudo passes signals on only to the command it starts. So the descendants
-// of the command that run as root, and the command itself when it ignores SIGTERM, may
-// outlive the cancellation and SIGKILL to the group.
+// Under Sudo or User, sudo passes signals on only to the command it starts. So the
+// descendants of the command that run as root or as User, and the command itself when
+// it ignores SIGTERM, may outlive the cancellation and SIGKILL to the group.
 func (*Local) Pipe(ctx context.Context, c Cmd) (io.ReadWriteCloser, func() error, error) {
 	if c.Stdin != nil || c.Stdout != nil {
 		return nil, nil, callError(c, errPipeStream)
 	}
+	if len(c.Env) > 0 && (c.Sudo || c.User != "") {
+		return nil, nil, callError(c, errEnvStdin)
+	}
 	p, err := newProcess(ctx, c)
 	if err != nil {
 		return nil, nil, err
-	}
-	if p.wrapped {
-		return nil, nil, fmt.Errorf("%s: %w", p.text(), errEnvStdin)
 	}
 	// Own pipes for all three streams: exec.Cmd.Wait then returns right at the exit and
 	// closes nothing that the caller still reads.
@@ -341,8 +341,6 @@ type process struct {
 	tail  tailBuffer
 	// stderr receives the stderr of the process: the tail and Cmd.Stderr.
 	stderr io.Writer
-	// wrapped tells that the environment wrapper takes stdin.
-	wrapped bool
 	// killDelay, killTimer and sendSignal are the values of the package variables at
 	// the preparation: goroutines that outlive Run and Pipe do not read the variables.
 	killDelay  time.Duration
@@ -370,14 +368,13 @@ func newProcess(ctx context.Context, c Cmd) (*process, error) {
 	// The copy keeps the text of the errors of a started command when the caller changes
 	// its slice.
 	c.Args = slices.Clone(c.Args)
-	inv, err := prepare(c, c.Sudo)
+	inv, err := prepare(c, c.Sudo || c.User != "")
 	if err != nil {
 		return nil, callError(c, err)
 	}
 	p := &process{
 		ctx:        ctx,
 		cmd:        c,
-		wrapped:    inv.wrapped,
 		killDelay:  killDelay,
 		killTimer:  killTimer,
 		sendSignal: sendSignal,

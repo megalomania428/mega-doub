@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -59,7 +60,7 @@ func newTargetRun(c *collector, i int) *targetRun {
 }
 
 // run creates the transport, runs the sources inside the wrapper of the target and
-// closes the transport.
+// closes the transport, unless it is the transport of WithLocalTransport.
 func (t *targetRun) run() {
 	if t.c.ctx.Err() != nil {
 		t.finish(StateInterrupted, StateInterrupted)
@@ -70,7 +71,7 @@ func (t *targetRun) run() {
 		t.stop(fmt.Errorf("create the transport: %w", err))
 		return
 	}
-	if tr != nil {
+	if tr != nil && !sameTransport(tr, t.c.local) {
 		defer func() { _ = tr.Close() }()
 	}
 	t.tr = tr
@@ -89,6 +90,19 @@ func (t *targetRun) run() {
 		return
 	}
 	t.end(err)
+}
+
+// sameTransport reports whether a and b are the same transport. A transport of the
+// factory may be incomparable or unequal to itself, and then it is not the one of the
+// option; the comparison does not panic.
+func sameTransport(a, b transport.Transport) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
+		return false
+	}
+	return a == b
 }
 
 // work runs the sources with at most global.parallel_sources at once and returns the

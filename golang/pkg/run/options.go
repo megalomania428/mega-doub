@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
+	"reflect"
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -15,15 +17,22 @@ import (
 )
 
 var (
-	errNoConfig        = errors.New("configuration is required")
-	errNoFactory       = errors.New("transport factory is required")
-	errParallelTargets = errors.New("parallel targets must be at least 1")
-	errParallelSources = errors.New("parallel sources must be at least 1")
-	errNoCopyDir       = errors.New("copy directory is required")
+	errNoConfig          = errors.New("configuration is required")
+	errNoFactory         = errors.New("transport factory is required")
+	errParallelTargets   = errors.New("parallel targets must be at least 1")
+	errParallelSources   = errors.New("parallel sources must be at least 1")
+	errNoCopyDir         = errors.New("copy directory is required")
+	errCopyDirRelative   = errors.New("copy directory must be an absolute path")
+	errLocalIncomparable = errors.New(
+		"WithLocalTransport value must be comparable and equal to itself",
+	)
 )
 
 // TransportFactory creates the transport of a target; the runner closes it after all
-// sources of the target.
+// sources of the target, except the transport of WithLocalTransport, which the factory
+// may return for a target and the runner never closes. A transport of an incomparable
+// type or value, or one that does not equal itself, is never the one of the option and
+// is closed.
 type TransportFactory func(
 	ctx context.Context, t config.TargetSettings,
 ) (transport.Transport, error)
@@ -32,19 +41,21 @@ type TransportFactory func(
 type Option func(*options)
 
 type options struct {
-	cfg     *config.Config
-	factory TransportFactory
-	logger  *slog.Logger
-	secrets secret.Resolver
-	retry   retry.Options
-	runID   string
-	wrap    Wrapper
-	build   source.Builder
-	mask    func(string) string
+	cfg      *config.Config
+	factory  TransportFactory
+	logger   *slog.Logger
+	secrets  secret.Resolver
+	retry    retry.Options
+	runID    string
+	wrap     Wrapper
+	build    source.Builder
+	mask     func(string) string
+	local    transport.Transport
+	ownLocal bool // local is the default of the runner, which closes it after Collect
 }
 
 // WithConfig sets the configuration; it is required and is expected to pass
-// config.Validate.
+// config.Validate. Its copy_dir must be an absolute path.
 func WithConfig(cfg *config.Config) Option {
 	return func(o *options) { o.cfg = cfg }
 }
@@ -91,6 +102,25 @@ func WithMask(mask func(string) string) Option {
 	return func(o *options) { o.mask = mask }
 }
 
+// WithLocalTransport sets the transport of the host of mega-doub that the sources get in
+// source.Runtime.LocalTransport. It must be a comparable value that equals itself, such
+// as a pointer, or Collect fails before the start. The runner never closes it, even when
+// the target factory returns it for a target. nil means one transport.NewLocal for the
+// whole collection, which the runner closes at the end.
+func WithLocalTransport(tr transport.Transport) Option {
+	return func(o *options) { o.local = tr }
+}
+
+// equalToItself reports whether tr is comparable and equal to itself; a value with a NaN
+// field is comparable but not equal to itself, so it never is the one of the factory.
+func equalToItself(tr transport.Transport) bool {
+	if !reflect.ValueOf(tr).Comparable() {
+		return false
+	}
+	same := tr
+	return tr == same
+}
+
 // newOptions applies opts, checks the required values and fills in the defaults.
 func newOptions(opts []Option) (*options, error) {
 	o := &options{}
@@ -110,6 +140,10 @@ func newOptions(opts []Option) (*options, error) {
 		return nil, errParallelSources
 	case o.cfg.Global.CopyDir == "":
 		return nil, errNoCopyDir
+	case !filepath.IsAbs(o.cfg.Global.CopyDir):
+		return nil, errCopyDirRelative
+	case o.local != nil && !equalToItself(o.local):
+		return nil, errLocalIncomparable
 	}
 	if o.logger == nil {
 		o.logger = slog.New(slog.DiscardHandler)
@@ -125,6 +159,9 @@ func newOptions(opts []Option) (*options, error) {
 	}
 	if o.mask == nil {
 		o.mask = func(s string) string { return s }
+	}
+	if o.local == nil {
+		o.local, o.ownLocal = transport.NewLocal(), true
 	}
 	return o, nil
 }

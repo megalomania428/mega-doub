@@ -1,3 +1,5 @@
+// cspell:ignore bashopts noexec shellopts
+
 // Package transport runs programs and opens connections on the side of a target.
 package transport
 
@@ -17,21 +19,40 @@ const (
 type Cmd struct {
 	Path string   // program name or path
 	Args []string // arguments without the program
-	// Env holds NAME=value entries. On the local transport without Sudo they are added
-	// to the environment of mega-doub and win over its variables of the same name;
-	// with Sudo and on a remote target they are delivered by the environment wrapper,
-	// so they never get into argv.
+	// Env holds NAME=value entries. On the local transport without Sudo and User they
+	// are added to the environment of mega-doub and win over its variables of the same
+	// name; with Sudo or User and on a remote target they are delivered by the
+	// environment wrapper, inside sudo under Sudo or User, so they never get into argv.
+	// Under User the wrapper is env -u SHELLOPTS -u BASHOPTS sh -c userEnvWrapper --
+	// <path> <args>.
+	// The program starts only with every value of Env as it is: the wrapper checks the
+	// values in the sh after the export and ends with 125 without the program when a cut
+	// stream, a failed export or a value that the sh did not take is found, and it drops
+	// the output of the export lines, so no value reaches stdout or stderr. The call is
+	// refused before the start for the names that the check cannot see, those of
+	// managedNames. No value gets into argv.
+	// Under Sudo and without sudo it is the sh -c '. /dev/stdin; exec "$@"' of the
+	// earlier releases.
 	Env []string
 	// Dir is the working directory; empty means the default of the transport. The ssh
 	// transport refuses a non-empty Dir before the start.
 	Dir string
-	// Sudo makes sudo start the program, so a missing or forbidden program gives the
-	// exit code of sudo or of the wrapper (*ExitError), not a start error.
+	// Sudo or User makes sudo start the program, so a missing or forbidden program
+	// gives the exit code of sudo or of the wrapper (*ExitError), not a start error.
 	Sudo bool // run as sudo -n -- <path> <args>; a password prompt fails at once
+	// User makes sudo start the program as this user: sudo -n -u <User> -- <path>
+	// <args>, with the exit codes as under Sudo; Sudo adds nothing to it. With Env sudo
+	// starts the env -u SHELLOPTS -u BASHOPTS sh -c wrapper above, with the script
+	// userEnvWrapper, as the user, so the sudoers rule of the user must allow exactly
+	// this command; env drops the shell options that the session of the user may carry,
+	// since SHELLOPTS=noexec would make the sh exit 0 without the program. The name
+	// must pass CheckUser, or the call fails before the start. Empty means no user.
+	User string
 	// Control marks a short service command such as a hook: the ssh transport does not
 	// queue it behind the data commands. The local transport ignores it.
 	Control bool
-	// Stdin is the input; nil means empty, and it must be nil with Env under the wrapper.
+	// Stdin is the input; nil means empty, and it must be nil with Env under the wrapper
+	// (Sudo or User on the local transport, always on ssh).
 	// Run returns only after a started read of Stdin ends, even after the cancellation.
 	Stdin io.Reader
 	// Stdout receives the output; nil discards it. Run returns only after a started

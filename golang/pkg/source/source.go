@@ -39,7 +39,16 @@ type Report struct {
 	Files     int64
 	// Warnings are texts for the log; they never hold secrets.
 	Warnings []string
-	Duration time.Duration
+	// SkippedItems are the items that the source skipped on purpose, for example by a
+	// filter. A skipped item is not a skipped source: that is SkipError.
+	SkippedItems []SkippedItem
+	Duration     time.Duration
+}
+
+// SkippedItem is an item that a source skipped on purpose.
+type SkippedItem struct {
+	Name   string // the item, for example a database
+	Reason string // why the item was skipped: a text for the log without secrets
 }
 
 // SkipError tells that the source was skipped on purpose; the skip is not a failure.

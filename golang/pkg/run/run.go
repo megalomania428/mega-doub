@@ -24,7 +24,11 @@ func Collect(ctx context.Context, opts ...Option) (*Summary, error) {
 		return nil, err
 	}
 	c := &collector{options: *o, ctx: ctx}
-	return c.run(), nil
+	sum := c.run()
+	if o.ownLocal {
+		_ = o.local.Close()
+	}
+	return sum, nil
 }
 
 // collector holds one collection.

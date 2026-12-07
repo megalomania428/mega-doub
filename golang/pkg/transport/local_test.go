@@ -223,17 +223,25 @@ func TestLocal_Run_refused(t *testing.T) {
 	}
 }
 
-// fakeSudo puts first into PATH a sudo that checks the arguments -n -- and runs the rest
-// without a change of the user. It appends the rest, one line per call, to the log file
-// that it returns.
+// fakeSudo puts first into PATH a sudo that checks the arguments -n -- or -n -u <user> --
+// and runs the rest without a change of the user. It appends the rest, after "-u <user> "
+// when the user is given, one line per call, to the log file that it returns.
 func fakeSudo(t *testing.T) (log string) {
 	t.Helper()
 	dir := t.TempDir()
+	if strings.ContainsRune(dir, os.PathListSeparator) {
+		t.Fatalf("temporary directory %q holds the PATH separator %q: the fake sudo "+
+			"would be skipped; set TMPDIR to a path without it", dir, os.PathListSeparator)
+	}
 	log = filepath.Join(dir, "calls")
 	script := `#!/bin/sh
-[ "$1" = -n ] && [ "$2" = -- ] || { echo "sudo: unexpected $*" >&2; exit 99; }
-shift 2
-echo "$*" >> ` + Quote(log) + `
+[ "$1" = -n ] || { echo "sudo: unexpected $*" >&2; exit 99; }
+shift
+user=
+if [ "$1" = -u ] && [ $# -ge 2 ]; then user=$2; shift 2; fi
+[ "$1" = -- ] || { echo "sudo: unexpected $*" >&2; exit 99; }
+shift
+echo "${user:+-u $user }$*" >> ` + Quote(log) + `
 exec "$@"
 `
 	path := filepath.Join(dir, "sudo")

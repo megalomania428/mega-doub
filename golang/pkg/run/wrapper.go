@@ -13,6 +13,9 @@ type Scope struct {
 	Target string
 	// Source is the id of the source, empty in the scope of a target.
 	Source string
+	// Dir is the absolute directory of the source, <copy_dir>/<target>/<source>, which
+	// the runner creates before it calls the wrapper; empty in the scope of a target.
+	Dir string
 	// Transport is the transport of the target.
 	Transport transport.Transport
 }

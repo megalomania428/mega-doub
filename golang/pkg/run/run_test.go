@@ -55,6 +55,11 @@ func TestCollect(t *testing.T) {
 			edit:    func(cfg *config.Config) { cfg.Global.CopyDir = "" },
 			wantErr: errNoCopyDir,
 		},
+		{
+			name:    "relative copy directory",
+			edit:    func(cfg *config.Config) { cfg.Global.CopyDir = "copy" },
+			wantErr: errCopyDirRelative,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

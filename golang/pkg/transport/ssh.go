@@ -305,12 +305,12 @@ func (s *SSH) Pipe(ctx context.Context, c Cmd) (io.ReadWriteCloser, func() error
 	if c.Stdin != nil || c.Stdout != nil {
 		return nil, nil, callError(c, errPipeStream)
 	}
+	if len(c.Env) > 0 {
+		return nil, nil, callError(c, errEnvStdin)
+	}
 	r, err := s.newRemote(ctx, c)
 	if err != nil {
 		return nil, nil, err
-	}
-	if r.wrapped {
-		return nil, nil, fmt.Errorf("%s: %w", r.text(), errEnvStdin)
 	}
 	b, err := s.begin(r, c.Control, true)
 	if err != nil {
@@ -1034,7 +1034,6 @@ func (s *SSH) newRemote(ctx context.Context, c Cmd) (*remote, error) {
 		cmd:       c,
 		line:      CommandLine(inv.argv[0], inv.argv[1:]...),
 		stdin:     inv.stdin,
-		wrapped:   inv.wrapped,
 		killDelay: killDelay,
 		lostError: s.lostError,
 		exited:    make(chan struct{}),
@@ -1062,13 +1061,12 @@ func (s *SSH) newRemote(ctx context.Context, c Cmd) (*remote, error) {
 
 // remote is one command of the ssh transport from the preparation to the result.
 type remote struct {
-	ctx     context.Context
-	cmd     Cmd
-	line    string    // command line for the exec request
-	stdin   io.Reader // input of the session, nil for none
-	source  *sourceReader
-	wrapped bool // the environment wrapper takes stdin
-	tail    tailBuffer
+	ctx    context.Context
+	cmd    Cmd
+	line   string    // command line for the exec request
+	stdin  io.Reader // input of the session, nil for none
+	source *sourceReader
+	tail   tailBuffer
 	// stdout and errOut wrap the writers of the caller, stderr also keeps the tail.
 	stdout, errOut *keepWriter
 	stderr         io.Writer

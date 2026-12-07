@@ -31,6 +31,9 @@ type sourceRun struct {
 	report    *source.Report
 	artifacts []source.Artifact
 	duration  time.Duration
+	// skipped are the items that Run reported as skipped. Unlike report they are kept
+	// also when Run or the check of its artifacts fails.
+	skipped []source.SkippedItem
 	// workErr is the error of the work, kept for a wrapper that drops it.
 	workErr error
 	// entered tells that Run started, whatever the wrappers return afterwards.
@@ -71,15 +74,20 @@ func (s *sourceRun) run(ctx context.Context) {
 		return
 	}
 	s.rt = &source.Runtime{
-		Log:       s.log,
-		Transport: s.t.tr,
-		Target:    s.t.target.TargetSettings,
-		Secrets:   c.secrets,
-		Retry:     c.retry,
-		StateDir:  c.cfg.Global.StateDir,
-		RunID:     c.runID,
+		Log:            s.log,
+		Transport:      s.t.tr,
+		Target:         s.t.target.TargetSettings,
+		Secrets:        c.secrets,
+		Retry:          c.retry,
+		StateDir:       c.cfg.Global.StateDir,
+		RunID:          c.runID,
+		LocalTransport: c.local,
 	}
-	scope := Scope{RunID: c.runID, Target: s.t.target.Name, Source: s.id, Transport: s.t.tr}
+	// The directory exists before the wrapper: a wrapper may write into it.
+	scope := Scope{
+		RunID: c.runID, Target: s.t.target.Name, Source: s.id, Dir: s.dst,
+		Transport: s.t.tr,
+	}
 	err = c.wrap(ctx, scope, s.work)
 	if err == nil && s.report == nil {
 		err = s.workErr
@@ -113,6 +121,9 @@ func (s *sourceRun) work(
 	start := time.Now()
 	report, err := s.src.Run(ctx, s.rt, s.dst)
 	duration := time.Since(start)
+	if report != nil {
+		s.skipped = report.SkippedItems
+	}
 	if err != nil {
 		s.workErr = err
 		return err
@@ -191,6 +202,7 @@ func (s *sourceRun) complete() {
 	for _, w := range warnings {
 		s.log.Warn("source warning", "text", w)
 	}
+	s.logSkipped()
 	s.result.State = StateOK
 	s.result.Bytes = s.report.Bytes
 	s.result.Files = s.report.Files
@@ -198,10 +210,19 @@ func (s *sourceRun) complete() {
 	s.result.Artifacts = s.artifacts
 }
 
-// fail writes the record of a failed source and sets its state.
+// fail writes the records of a failed source and sets its state.
 func (s *sourceRun) fail(err error) {
+	s.logSkipped()
 	s.log.Error("source failed", "error", s.t.c.mask(err.Error()))
 	s.result.State = StateFailed
+}
+
+// logSkipped writes a record for every item that Run reported as skipped.
+func (s *sourceRun) logSkipped() {
+	for _, item := range s.skipped {
+		s.log.Info("source item skipped", "item", s.t.c.mask(item.Name),
+			"reason", s.t.c.mask(item.Reason))
+	}
 }
 
 // notStarted ends a source that did not start because the target work or the collection
