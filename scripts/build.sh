@@ -1,26 +1,20 @@
 #!/usr/bin/env bash
 # cspell:ignore doub freebsd goarch goarm gonosumdb goos goproxy ldflags loong mipsle
 # cspell:ignore flock riscv trimpath
-# Builds mega-doub with CGO_ENABLED=0 for every platform of the list below and packs each
-# binary into its own tar.xz archive in RUNNER_TEMP, or /tmp without it, then prints the
-# path of every archive. A tag build takes GITHUB_REF_NAME as the version, other builds
-# take git describe with .dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT> and 0 for a number
-# that is not set. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
+# Builds mega-doub with CGO_ENABLED=0 for the given <os>/<arch> platforms, or for all of
+# the list below, in RUNNER_TEMP (/tmp without it). Prints the path of each tar.xz
+# archive, or of each binary with --no-archive.
 set -euo pipefail
 tmp="${RUNNER_TEMP:-/tmp}"
 if [[ "${tmp}" != /* ]]; then
   echo "build.sh: [${tmp}] is not an absolute path" >&2
   exit 1
 fi
-mkdir -p "${tmp}"
-# Concurrent runs take turns, so none of them replaces the files that another one uses.
-exec {lock}>"${tmp}/mega-doub-build.lock"
-flock "${lock}"
 source_path="${BASH_SOURCE[0]}"
 if [[ "${source_path}" != */* ]]; then
   source_path="./${source_path}"
 fi
-root="$(cd "${source_path%/*}/.." && pwd)"
+root="$(CDPATH="" cd -- "${source_path%/*}/.." && pwd)"
 # Every platform that builds with CGO_ENABLED=0; the others are left out.
 platforms=(
   android/arm64
@@ -44,6 +38,47 @@ platforms=(
   linux/riscv64
   linux/s390x
 )
+# A platform not from the list, a platform given twice or an unknown option ends the
+# script with code 2 before the directories and the lock are made.
+archive=1
+selected=()
+for arg in "$@"; do
+  if [[ "${arg}" == '--no-archive' ]]; then
+    archive=0
+    continue
+  fi
+  if [[ "${arg}" == -* ]]; then
+    echo "build.sh: unknown option [${arg}]; the only option is --no-archive" >&2
+    exit 2
+  fi
+  known=0
+  for platform in "${platforms[@]}"; do
+    if [[ "${arg}" == "${platform}" ]]; then
+      known=1
+    fi
+  done
+  if [[ "${known}" -eq 0 ]]; then
+    echo "build.sh: [${arg}] is not a platform of the list in scripts/build.sh" >&2
+    exit 2
+  fi
+  # The expansion keeps an empty list working under set -u in bash before 4.4.
+  for platform in ${selected[@]+"${selected[@]}"}; do
+    if [[ "${arg}" == "${platform}" ]]; then
+      echo "build.sh: the platform [${arg}] is given twice" >&2
+      exit 2
+    fi
+  done
+  selected+=("${arg}")
+done
+if [[ "${#selected[@]}" -eq 0 ]]; then
+  selected=("${platforms[@]}")
+fi
+mkdir -p "${tmp}"
+# Concurrent runs take turns, so none of them replaces the files that another one uses.
+exec {lock}>"${tmp}/mega-doub-build.lock"
+flock "${lock}"
+# A tag build takes GITHUB_REF_NAME as the version, other builds take git describe with
+# .dev.<GITHUB_RUN_NUMBER>.<GITHUB_RUN_ATTEMPT>, 0 for a number that is not set.
 if [[ "${GITHUB_REF_TYPE:-}" == 'tag' ]]; then
   version="${GITHUB_REF_NAME:?GITHUB_REF_NAME is not set for a tag build}"
 else
@@ -56,9 +91,10 @@ build="${tmp}/mega-doub-build"
 out="${tmp}/mega-doub-out"
 rm -rf "${build}" "${out}"
 mkdir -p "${build}" "${out}"
+# GOPROXY and GONOSUMDB come from scripts/module-proxy.sh in the environment.
 "${root}/scripts/engine-mod.sh"
 cd "${root}/engine"
-for platform in "${platforms[@]}"; do
+for platform in "${selected[@]}"; do
   os="${platform%/*}"
   arch="${platform#*/}"
   bin="${build}/${os}-${arch}/mega-doub"
@@ -71,8 +107,12 @@ for platform in "${platforms[@]}"; do
       exit 1
     fi
   fi
-  archive="${out}/mega-doub-${file_version}-${os}-${arch}.tar.xz"
-  tar -C "${bin%/*}" --owner=0 --group=0 --numeric-owner --mode=0755 -cJf "${archive}" \
-    mega-doub
-  printf '%s\n' "${archive}"
+  if [[ "${archive}" -eq 0 ]]; then
+    printf '%s\n' "${bin}"
+    continue
+  fi
+  archive_path="${out}/mega-doub-${file_version}-${os}-${arch}.tar.xz"
+  tar -C "${bin%/*}" --owner=0 --group=0 --numeric-owner --mode=0755 -cJf \
+    "${archive_path}" mega-doub
+  printf '%s\n' "${archive_path}"
 done

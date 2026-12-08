@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # cspell:ignore duplicacy gofmt gonosumdb goproxy
-# Runs the Go checks of the modules in golang/ and engine/: the module verification, the
-# formatting, the build, vet without and with the build tag integration of the
-# integration tests and the tests with the race detector, then the tests of the
-# generator scripts/engine-mod.sh. GOPROXY and GONOSUMDB for the module
-# duplicacy.invalid/v3 come from scripts/module-proxy.sh in the environment.
+# Runs the Go checks of golang/ and engine/: module verification, formatting, build, vet
+# without and with the tag integration, tests with the race detector; then the tests of
+# engine-mod.sh, build.sh and binary-checks.sh.
 set -euo pipefail
 source_path="${BASH_SOURCE[0]}"
 if [[ "${source_path}" != */* ]]; then
@@ -16,6 +14,8 @@ if grep -q 'duplicacy\.invalid' "${root}/golang/go.mod" "${root}/golang/go.sum";
   echo 'go-checks.sh: golang/go.mod or golang/go.sum has duplicacy.invalid' >&2
   exit 1
 fi
+# GOPROXY and GONOSUMDB for the module duplicacy.invalid/v3 come from
+# scripts/module-proxy.sh in the environment.
 "${root}/scripts/engine-mod.sh"
 for module in golang engine; do
   cd "${root}/${module}"
@@ -31,3 +31,4 @@ for module in golang engine; do
   go test -race ./...
 done
 "${root}/scripts/tests/engine-mod-test.sh"
+"${root}/scripts/tests/build-test.sh"

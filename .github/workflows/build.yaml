@@ -1,5 +1,6 @@
 # kics-scan disable=555ab8f9-2001-455e-a077-f2d0f41e2fb9
-# cspell:ignore dependabot doub ncipollo
+# cspell:ignore dependabot doub freebsd gdrive gocache gomodcache jscpd loong mipsle
+# cspell:ignore ncipollo riscv
 ---
 name: build
 on:
@@ -16,16 +17,38 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 permissions: {}
+# The caches of Go in every job: the modules (GOMODCACHE) and the build (GOCACHE). The
+# keys share the hash of the files that set the modules; the key of GOCACHE adds the
+# prefix and the name of the job.
 jobs:
-  build:
-    name: build
-    if: github.event_name != 'pull_request' ||
+  checks:
+    name: checks (${{ matrix.check }})
+    if: github.ref_type != 'tag' &&
+      (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]')
-    timeout-minutes: 44
+      github.event.pull_request.user.login != 'dependabot[bot]'))
+    timeout-minutes: ${{ matrix.timeout }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: go
+            timeout: 16
+          - check: smoke
+            timeout: 10
+          - check: local
+            timeout: 12
+          - check: rustfs
+            timeout: 11
+          - check: files
+            timeout: 11
+          - check: postgres
+            timeout: 21
+          - check: gdrive
+            timeout: 29
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,28 +59,159 @@ jobs:
         with:
           go-version-file: golang/go.mod
           cache: false
+      # A tag run neither restores nor saves caches, so a release is built without them.
+      - name: restore go modules
+        id: go-mod
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: >-
+            go-mod-${{ runner.os }}-${{ hashFiles('golang/go.mod', 'golang/go.sum',
+            'scripts/engine-mod.sh', 'scripts/tests/engine-mod-test.sh',
+            'scripts/tests/integration.sh') }}
+          restore-keys: go-mod-${{ runner.os }}-
+      - name: restore go build cache
+        id: go-build
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: >-
+            go-build-${{ runner.os }}-checks-${{ matrix.check }}-${{ hashFiles(
+            'golang/go.mod', 'golang/go.sum', 'scripts/engine-mod.sh',
+            'scripts/tests/engine-mod-test.sh', 'scripts/tests/integration.sh') }}
+          restore-keys: go-build-${{ runner.os }}-checks-${{ matrix.check }}-
+      # go trims by file time, at most once a day, so it cannot be trusted to keep what
+      # the job needs and drop the rest. Two days back: older than go's one-hour renewal
+      # of a used entry, younger than its five-day trim.
+      - name: age go build cache
+        if: github.ref_type != 'tag' && steps.go-build.outputs.cache-matched-key != ''
+        run: |
+          touch -d '2 days ago' "${RUNNER_TEMP}/go-build-stamp"
+          find ~/.cache/go-build -exec touch -r "${RUNNER_TEMP}/go-build-stamp" {} +
       - name: module proxy
         run: scripts/module-proxy.sh >> "${GITHUB_ENV}"
       - name: go checks
-        if: github.ref_type != 'tag'
+        if: matrix.check == 'go'
         run: scripts/tests/go-checks.sh
-      - name: build
-        run: scripts/build.sh
-      - name: smoke
-        if: github.ref_type != 'tag'
-        env:
-          SMOKE_BIN: ${{ runner.temp }}/mega-doub-build/linux-amd64/mega-doub
-        run: scripts/tests/go-smoke.sh "${SMOKE_BIN}"
       - name: podman
-        if: github.ref_type != 'tag'
+        if: matrix.check == 'postgres'
         run: sudo scripts/tests/podman.sh
-      - name: integration
-        if: github.ref_type != 'tag'
+      - name: binary checks
+        if: matrix.check != 'go'
         env:
-          MEGA_DOUB_BIN: ${{ runner.temp }}/mega-doub-build/linux-amd64/mega-doub
-          MEGA_DOUB_IT_GCD_JSON: ${{ secrets.MEGA_DOUB_IT_GCD_JSON }}
-          MEGA_DOUB_IT_GCD_DRIVE: ${{ secrets.MEGA_DOUB_IT_GCD_DRIVE }}
-        run: scripts/tests/integration.sh all
+          CHECK: ${{ matrix.check }}
+          MEGA_DOUB_IT_GCD_JSON: ${{ matrix.check == 'gdrive' &&
+            secrets.MEGA_DOUB_IT_GCD_JSON || '' }}
+          MEGA_DOUB_IT_GCD_DRIVE: ${{ matrix.check == 'gdrive' &&
+            secrets.MEGA_DOUB_IT_GCD_DRIVE || '' }}
+        run: scripts/tests/binary-checks.sh "${CHECK}"
+      # Only the Go checks save the modules: they download the most of them.
+      - name: save go modules
+        if: github.ref_type != 'tag' && matrix.check == 'go' &&
+          steps.go-mod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/go/pkg/mod
+          key: ${{ steps.go-mod.outputs.cache-primary-key }}
+      # Only entries that the job used or created are newer than the stamp, so the new
+      # generation holds nothing else. README and trim.txt are not entries and stay.
+      - name: prune go build cache
+        if: github.ref_type != 'tag' &&
+          steps.go-build.outputs.cache-matched-key != '' &&
+          steps.go-build.outputs.cache-hit != 'true'
+        run: >-
+          find ~/.cache/go-build -mindepth 2 -maxdepth 2
+          ! -newer "${RUNNER_TEMP}/go-build-stamp" -exec rm -rf {} +
+      - name: save go build cache
+        if: github.ref_type != 'tag' && steps.go-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build.outputs.cache-primary-key }}
+  build:
+    name: build (${{ matrix.group }})
+    needs: checks
+    # failure() misses an element of checks stopped by timeout-minutes, so the result is
+    # tested: success, or skipped on a tag. Pull requests repeat the condition of checks,
+    # which is skipped for a fork and for dependabot.
+    if: ${{ !cancelled() &&
+      (needs.checks.result == 'success' || needs.checks.result == 'skipped') &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]')) }}
+    timeout-minutes: 17
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every platform of scripts/build.sh is in exactly one group; a new platform needs
+        # a group here. The groups take about the same time.
+        include:
+          - group: 1
+            platforms: freebsd/amd64 freebsd/arm64 linux/386 linux/mips linux/ppc64
+          - group: 2
+            platforms: darwin/arm64 freebsd/arm linux/loong64
+          - group: 3
+            platforms: freebsd/386 linux/amd64 linux/arm64 linux/s390x
+          - group: 4
+            platforms: darwin/amd64 linux/mips64le linux/mipsle linux/ppc64le
+          - group: 5
+            platforms: android/arm64 linux/arm linux/mips64 linux/riscv64
+    steps:
+      # The steps that prepare Go and its caches and save the build cache repeat those of
+      # checks: the jobs of two matrices cannot share steps without a composite action.
+      # jscpd:ignore-start
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: golang/go.mod
+          cache: false
+      - name: restore go modules
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/go/pkg/mod
+          key: >-
+            go-mod-${{ runner.os }}-${{ hashFiles('golang/go.mod', 'golang/go.sum',
+            'scripts/engine-mod.sh', 'scripts/tests/engine-mod-test.sh',
+            'scripts/tests/integration.sh') }}
+          restore-keys: go-mod-${{ runner.os }}-
+      - name: restore go build cache
+        id: go-build
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/go-build
+          key: >-
+            go-build-${{ runner.os }}-build-${{ matrix.group }}-${{ hashFiles(
+            'golang/go.mod', 'golang/go.sum', 'scripts/engine-mod.sh',
+            'scripts/tests/engine-mod-test.sh', 'scripts/tests/integration.sh') }}
+          restore-keys: go-build-${{ runner.os }}-build-${{ matrix.group }}-
+      # go trims by file time, at most once a day, so it cannot be trusted to keep what
+      # the job needs and drop the rest. Two days back: older than go's one-hour renewal
+      # of a used entry, younger than its five-day trim.
+      - name: age go build cache
+        if: github.ref_type != 'tag' && steps.go-build.outputs.cache-matched-key != ''
+        run: |
+          touch -d '2 days ago' "${RUNNER_TEMP}/go-build-stamp"
+          find ~/.cache/go-build -exec touch -r "${RUNNER_TEMP}/go-build-stamp" {} +
+      # jscpd:ignore-end
+      - name: module proxy
+        run: scripts/module-proxy.sh >> "${GITHUB_ENV}"
+      - name: build
+        env:
+          PLATFORMS: ${{ matrix.platforms }}
+        run: |
+          read -ra platforms <<<"${PLATFORMS}"
+          scripts/build.sh "${platforms[@]}"
       - name: publish
         # A scheduled run builds the default branch and must not replace the draft v999.
         if: github.event_name != 'schedule'
@@ -72,3 +226,20 @@ jobs:
           generateReleaseNotes: ${{ github.ref_type == 'tag' }}
           artifacts: ${{ runner.temp }}/mega-doub-out/*.tar.xz
           artifactErrorsFailBuild: true
+      # jscpd:ignore-start
+      # Only entries that the job used or created are newer than the stamp, so the new
+      # generation holds nothing else. README and trim.txt are not entries and stay.
+      - name: prune go build cache
+        if: github.ref_type != 'tag' &&
+          steps.go-build.outputs.cache-matched-key != '' &&
+          steps.go-build.outputs.cache-hit != 'true'
+        run: >-
+          find ~/.cache/go-build -mindepth 2 -maxdepth 2
+          ! -newer "${RUNNER_TEMP}/go-build-stamp" -exec rm -rf {} +
+      - name: save go build cache
+        if: github.ref_type != 'tag' && steps.go-build.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build.outputs.cache-primary-key }}
+          # jscpd:ignore-end
