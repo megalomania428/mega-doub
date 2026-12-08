@@ -5,6 +5,7 @@
     "doub",
     "lintignore",
     "pgconn",
+    "pgdump",
     "pgdumpall",
     "rustfs",
     "testdata",
