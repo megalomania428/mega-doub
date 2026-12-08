@@ -561,30 +561,27 @@ func (v *validator) local(path string) {
 	}
 }
 
-// sources checks the identifiers and the hooks of the sources of the target i and adds
-// the problems and the warnings that the freezer providers and the types of the sources
-// report, at the joined paths.
+// sources checks the source identifiers and hooks of target i and adds the problems
+// and warnings of their freezer providers and types at the joined paths;
+// TargetValidator and TargetWarner get its settings.
 func (v *validator) sources(i int, sources []SourceConfig) {
 	ids := map[string]bool{}
+	target := &v.l.Config.Targets[i].TargetSettings
 	for j, s := range sources {
 		v.name(fmt.Sprintf("targets[%d].sources[%d].id", i, j), s.SourceID(), ids)
 		hooks := fmt.Sprintf("targets[%d].sources[%d].hooks", i, j)
 		v.hooks(hooks, s.SourceHooks())
 		if h := s.SourceHooks(); h != nil && h.Freeze != nil && h.Freeze.Config != nil {
 			v.placed(v.l.placeProblems(hooks+".freeze", h.Freeze.Config.Validate()))
-			if w, ok := h.Freeze.Config.(Warner); ok {
-				v.placedWarnings(v.l.placeProblems(hooks+".freeze", w.Warnings()))
-			}
+			warnings := typeWarnings(h.Freeze.Config, target)
+			v.placedWarnings(v.l.placeProblems(hooks+".freeze", warnings))
 		}
 		problems := s.Validate()
 		if tv, ok := s.(TargetValidator); ok {
-			target := &v.l.Config.Targets[i].TargetSettings
 			problems = append(problems, tv.ValidateTarget(target)...)
 		}
 		v.placed(v.l.sourceProblems(i, j, problems))
-		if w, ok := s.(Warner); ok {
-			v.placedWarnings(v.l.sourceProblems(i, j, w.Warnings()))
-		}
+		v.placedWarnings(v.l.sourceProblems(i, j, typeWarnings(s, target)))
 	}
 }
 
