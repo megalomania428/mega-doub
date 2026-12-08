@@ -1,8 +1,11 @@
-// cspell:ignore pgconn pgdump
+// cspell:ignore dumpall pgconn pgdump tablespaces
 
 // Package pgdump is the source type pg_dump: it dumps every selected database of a
-// PostgreSQL cluster with the pg_dump program of the side of the data, in the format
-// plain, custom or tar, into one file per database in the directory of the source.
+// PostgreSQL cluster with the pg_dump program, on the side of the data or on the host of
+// mega-doub through a tunnel, in the format plain, custom or tar, into one file per
+// database in the directory of the source or, with unpack, into one directory per
+// database. With globals it also dumps the roles and the tablespaces of the cluster with
+// pg_dumpall into the file _globals.sql of the source.
 package pgdump
 
 import (
@@ -49,9 +52,17 @@ type Config struct {
 	Parallel *int `yaml:"parallel,omitempty"`
 	// Format is the format of pg_dump: custom by default, plain or tar.
 	Format *string `yaml:"format,omitempty"`
-	// Args are more options of pg_dump, none by default.
+	// Unpack unpacks the dump of the format tar into the directory <name>.dir, false by
+	// default; it is allowed only with the format tar.
+	Unpack *bool `yaml:"unpack,omitempty"`
+	// Globals dumps the roles and the tablespaces of the cluster into _globals.sql with
+	// pg_dumpall --globals-only, true by default.
+	Globals *bool `yaml:"globals,omitempty"`
+	// Args are more options of pg_dump, none by default; pg_dumpall does not get them.
 	Args []string `yaml:"args,omitempty"`
 }
+
+// jscpd:ignore-start
 
 // shown is the form of Config in config show. args has no omitempty, so the key is
 // always shown.
@@ -62,6 +73,8 @@ type shown struct {
 	DatabasesExclude  []string `yaml:"databases_exclude,omitempty"`
 	Parallel          int      `yaml:"parallel"`
 	Format            string   `yaml:"format"`
+	Unpack            bool     `yaml:"unpack"`
+	Globals           bool     `yaml:"globals"`
 	Args              []string `yaml:"args"`
 }
 
@@ -71,10 +84,8 @@ func (c Config) MarshalYAML() (any, error) {
 	s := newSource(c)
 	return shown{SourceBase: c.SourceBase, Config: c.Effective(),
 		DatabasesInclude: s.include, DatabasesExclude: s.exclude, Parallel: s.parallel,
-		Format: s.format, Args: s.args}, nil
+		Format: s.format, Unpack: s.unpack, Globals: s.globals, Args: s.args}, nil
 }
-
-// jscpd:ignore-start
 
 var once sync.Once
 
@@ -115,6 +126,8 @@ type Source struct {
 	exclude  []string
 	parallel int
 	format   string
+	unpack   bool
+	globals  bool
 	args     []string
 }
 
@@ -127,6 +140,7 @@ func newSource(c Config) *Source {
 		exclude:  slices.Clone(c.DatabasesExclude),
 		parallel: 1,
 		format:   formatCustom,
+		globals:  true,
 		args:     []string{},
 	}
 	if c.Parallel != nil {
@@ -134,6 +148,12 @@ func newSource(c Config) *Source {
 	}
 	if c.Format != nil {
 		s.format = *c.Format
+	}
+	if c.Unpack != nil {
+		s.unpack = *c.Unpack
+	}
+	if c.Globals != nil {
+		s.globals = *c.Globals
 	}
 	if c.Args != nil {
 		s.args = slices.Clone(c.Args)

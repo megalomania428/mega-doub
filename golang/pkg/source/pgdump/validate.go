@@ -8,7 +8,6 @@ import (
 
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/dump"
-	"github.com/megalomania428/mega-doub/pkg/pgconn"
 )
 
 // formats are the values of format.
@@ -35,10 +34,6 @@ var argOptions = dump.Options{
 // of the schema, one problem per path.
 func (c Config) Validate() []config.Problem {
 	problems := c.Config.Validate()
-	if c.RunOn != nil && *c.RunOn == pgconn.RunOnLocal {
-		problems = append(problems,
-			config.Problem{Path: "run_on", Message: "local is not supported yet"})
-	}
 	problems = append(problems,
 		dump.CheckPatterns(dump.Patterns{Key: keyInclude, Values: c.DatabasesInclude})...)
 	problems = append(problems,
@@ -50,6 +45,10 @@ func (c Config) Validate() []config.Problem {
 	if c.Format != nil && !slices.Contains(formats, *c.Format) {
 		problems = append(problems,
 			config.Problem{Path: "format", Message: "must be one of plain, custom, tar"})
+	}
+	if c.Unpack != nil && *c.Unpack && (c.Format == nil || *c.Format != formatTar) {
+		problems = append(problems,
+			config.Problem{Path: "unpack", Message: "is allowed only with format tar"})
 	}
 	return append(problems, dump.CheckArgs("args", c.Args, argOptions)...)
 }

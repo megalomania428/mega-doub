@@ -1,4 +1,5 @@
-// cspell:ignore cret esac pgconn PGDATABASE pgdump PGDM PGDMP PGPASSWORD psql unrestrict
+// cspell:ignore cret dumpall esac pgconn PGDATABASE pgdg pgdump PGDM PGDMP PGHOST
+// cspell:ignore PGPASSWORD PGPORT psql unrestrict
 
 package pgdump
 
@@ -43,41 +44,60 @@ func (m mapResolver) Resolve(_ context.Context, ref secret.Ref) (secret.Value, e
 }
 
 // outcome is what the fake pg_dump does for one database: it prints stderr to its
-// stderr and stdout to its stdout, and exits with code.
+// stderr and stdout to its stdout, runs the shell commands of tail and exits with code.
 type outcome struct {
 	stdout []byte
 	stderr string
+	tail   string
 	code   int
 }
 
-// fake is the pair of fake programs psql and pg_dump in bin, the bin_dir of the source.
-// psql prints the version 170004 and the databases; pg_dump appends PGDATABASE,
-// PGPASSWORD and its arguments, separated by the byte 0x1f, as one line to the file
-// calls and acts by the outcome of its database; another database exits with 99. With
-// barrier, pg_dump first marks its start by a file in work and waits up to ten seconds
-// for the start of a second one, so only runs at the same time pass; else it exits 98.
+// debian17 is what pg_dump 17 of Debian prints for --version.
+const debian17 = "pg_dump (PostgreSQL) 17.11 (Debian 17.11-1.pgdg13+1)"
+
+// fake is the set of fake programs psql, pg_dump and pg_dumpall in bin, the bin_dir of
+// the source. psql prints server for SHOW server_version_num and else the databases.
+// pg_dump prints client for --version and exits. Otherwise pg_dump and pg_dumpall first
+// append their name, PGHOST, PGPORT and whether the socket of PGHOST and PGPORT exists,
+// separated by the byte 0x1f, as one line to the file env and, with probe set, run the
+// probe into the file <probe>-<name> and exit with 9 when it fails. Then they append
+// PGDATABASE, PGPASSWORD and their arguments, separated by the byte 0x1f, as one line:
+// pg_dump to the file calls, pg_dumpall to the file globalsCalls. pg_dump acts by the
+// outcome of its database, another database exits with 99; pg_dumpall acts by globals,
+// or prints globalsDump and exits with 0 when it is nil. With barrier, pg_dump first
+// marks its start by a file in work and waits up to ten seconds for the start of a
+// second one, so only runs at the same time pass; else it exits 98.
 type fake struct {
-	bin       string
-	work      string
-	calls     string
-	databases []string
-	psqlCode  int
-	outcomes  map[string]outcome
-	barrier   bool
+	bin          string
+	work         string
+	calls        string
+	globalsCalls string
+	env          string
+	databases    []string
+	psqlCode     int
+	server       string
+	client       string
+	outcomes     map[string]outcome
+	globals      *outcome
+	probe        string
+	barrier      bool
 }
 
-// newFake returns a fake with new directories; the test sets its fields and calls write.
-// PGPASSWORD of the test process is emptied, so only the source can give a password.
+// newFake returns a fake with new directories, the server 17 and the client 17; the test
+// sets its fields and calls write. PGPASSWORD and PGDATABASE of the test process are
+// emptied, so only the source can give a password or a database.
 func newFake(t *testing.T) *fake {
 	t.Helper()
 	requirePrograms(t, "sh", "cat")
 	t.Setenv("PGPASSWORD", "")
+	t.Setenv("PGDATABASE", "")
 	work := t.TempDir()
 	return &fake{bin: t.TempDir(), work: work, calls: filepath.Join(work, "calls"),
-		outcomes: map[string]outcome{}}
+		globalsCalls: filepath.Join(work, "globals-calls"), env: filepath.Join(work, "env"),
+		server: "170004", client: debian17, outcomes: map[string]outcome{}}
 }
 
-// write writes both programs and the outputs of pg_dump.
+// write writes the programs and the outputs of pg_dump and pg_dumpall.
 func (f *fake) write(t *testing.T) {
 	t.Helper()
 	list := ":"
@@ -89,7 +109,8 @@ func (f *fake) write(t *testing.T) {
 		list = `printf '%s\000' ` + strings.Join(quoted, " ")
 	}
 	psql := "last=''\nfor arg in \"$@\"; do last=\"$arg\"; done\n" +
-		"if [ \"$last\" = 'SHOW server_version_num' ]; then printf '170004\\n'; exit 0; fi\n" +
+		"if [ \"$last\" = 'SHOW server_version_num' ]; then printf '%s\\n' " +
+		transport.Quote(f.server) + "; exit 0; fi\n" +
 		list + "\nexit " + strconv.Itoa(f.psqlCode) + "\n"
 	var cases strings.Builder
 	names := make([]string, 0, len(f.outcomes))
@@ -103,19 +124,56 @@ func (f *fake) write(t *testing.T) {
 		if err := os.WriteFile(out, o.stdout, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(&cases, "%s)\n\tprintf '%%s' %s >&2\n\tcat %s\n\texit %d\n\t;;\n",
-			transport.Quote(name), transport.Quote(o.stderr), transport.Quote(out), o.code)
+		fmt.Fprintf(&cases, "%s)\n\tprintf '%%s' %s >&2\n\tcat %s\n\t%s\n\texit %d\n\t;;\n",
+			transport.Quote(name), transport.Quote(o.stderr), transport.Quote(out), o.tail,
+			o.code)
 	}
-	pgDump := "line=$(printf '%s\\037' \"$PGDATABASE\" \"${PGPASSWORD-}\" \"$@\")\n" +
-		"printf '%s\\n' \"$line\" >> " + transport.Quote(f.calls) + "\n" +
+	globals := outcome{stdout: []byte(globalsDump)}
+	if f.globals != nil {
+		globals = *f.globals
+	}
+	globalsOut := filepath.Join(f.work, "out-globals")
+	if err := os.WriteFile(globalsOut, globals.stdout, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callLine := "line=$(printf '%s\\037' \"${PGDATABASE-}\" \"${PGPASSWORD-}\" \"$@\")\n"
+	pgDump := "if [ \"$1\" = --version ]; then\n\tprintf '%s\\n' " +
+		transport.Quote(f.client) + "\n\texit 0\nfi\n" + f.prologue(t, "pg_dump") +
+		callLine + "printf '%s\\n' \"$line\" >> " + transport.Quote(f.calls) + "\n" +
 		f.barrierScript() + "case \"$PGDATABASE\" in\n" + cases.String() +
 		"*)\n\texit 99\n\t;;\nesac\n"
-	for name, body := range map[string]string{"psql": psql, "pg_dump": pgDump} {
+	pgDumpall := f.prologue(t, "pg_dumpall") + callLine +
+		"printf '%s\\n' \"$line\" >> " + transport.Quote(f.globalsCalls) + "\n" +
+		"printf '%s' " + transport.Quote(globals.stderr) + " >&2\n" +
+		"cat " + transport.Quote(globalsOut) + "\n" + globals.tail + "\nexit " +
+		strconv.Itoa(globals.code) + "\n"
+	programs := map[string]string{"psql": psql, "pg_dump": pgDump, "pg_dumpall": pgDumpall}
+	for name, body := range programs {
 		file := filepath.Join(f.bin, name)
 		if err := os.WriteFile(file, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// prologue returns the first commands of pg_dump and pg_dumpall after --version: they
+// append the line of the program name to the file env and, with probe set, run the
+// probe into the file <probe>-<name> and exit with 9 when it fails.
+func (f *fake) prologue(t *testing.T, name string) string {
+	t.Helper()
+	s := "socket=none\n" +
+		"if [ -S \"$PGHOST/.s.PGSQL.$PGPORT\" ]; then socket=socket; fi\n" +
+		"where=$(printf '%s\\037' " + name + " \"$PGHOST\" \"$PGPORT\" \"$socket\")\n" +
+		"printf '%s\\n' \"$where\" >> " + transport.Quote(f.env) + "\n"
+	if f.probe == "" {
+		return s
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s + probeEnv + "=" + transport.Quote(f.probe+"-"+name) + " " +
+		transport.Quote(exe) + " || exit 9\n"
 }
 
 // barrierScript returns the commands of pg_dump that wait for another start, or nothing
@@ -144,7 +202,20 @@ type call struct {
 // readCalls returns the runs of pg_dump sorted by the database, nil when it did not run.
 func readCalls(t *testing.T, f *fake) []call {
 	t.Helper()
-	data, err := os.ReadFile(f.calls)
+	return parseCalls(t, f.calls)
+}
+
+// readGlobalsCalls returns the runs of pg_dumpall, nil when it did not run.
+func readGlobalsCalls(t *testing.T, f *fake) []call {
+	t.Helper()
+	return parseCalls(t, f.globalsCalls)
+}
+
+// parseCalls returns the runs that a fake program wrote to file sorted by the database,
+// nil when the file does not exist.
+func parseCalls(t *testing.T, file string) []call {
+	t.Helper()
+	data, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -184,6 +255,12 @@ func plainDump(name string) []byte {
 		"CREATE TABLE " + name + " (x int);\n\n--\n" +
 		"-- PostgreSQL database dump complete\n--\n\n\\unrestrict k1\n\n")
 }
+
+// globalsDump is what the fake pg_dumpall prints by default: the roles of a cluster as
+// pg_dumpall 17.6 and later print them, with the marker before \unrestrict.
+const globalsDump = "--\n-- PostgreSQL database cluster dump\n--\n\n\\restrict k2\n\n" +
+	"CREATE ROLE app;\n\n--\n-- PostgreSQL database cluster dump complete\n--\n\n" +
+	"\\unrestrict k2\n\n"
 
 // customDump returns a dump in the format custom.
 func customDump(name string) []byte {
@@ -351,25 +428,31 @@ func TestSource_Run(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Source.Run() error = %v", err)
 			}
-			if !reflect.DeepEqual(got.Artifacts, tt.want(dst)) {
-				t.Errorf("Report.Artifacts = %#v, want %#v", got.Artifacts, tt.want(dst))
+			want := append([]source.Artifact{artifact(dst, "_globals.sql", source.KindSQL,
+				[]byte(globalsDump))}, tt.want(dst)...)
+			if !reflect.DeepEqual(got.Artifacts, want) {
+				t.Errorf("Report.Artifacts = %#v, want %#v", got.Artifacts, want)
 			}
 			if !reflect.DeepEqual(got.SkippedItems, tt.wantSkip) {
 				t.Errorf("Report.SkippedItems = %#v, want %#v", got.SkippedItems, tt.wantSkip)
 			}
-			var size int64
+			wantFiles := map[string][]byte{"_globals.sql": []byte(globalsDump)}
 			for name, content := range tt.wantFiles {
+				wantFiles[name] = content
+			}
+			var size int64
+			for name, content := range wantFiles {
 				size += int64(len(content))
 				if got := readFile(t, filepath.Join(dst, name)); got != string(content) {
 					t.Errorf("file %s = %q, want %q", name, got, content)
 				}
 			}
-			if got.Bytes != size || got.Files != int64(len(tt.wantFiles)) {
+			if got.Bytes != size || got.Files != int64(len(wantFiles)) {
 				t.Errorf("Report.Bytes, Files = %d, %d, want %d, %d", got.Bytes, got.Files,
-					size, len(tt.wantFiles))
+					size, len(wantFiles))
 			}
-			if n := len(entries(t, dst)); n != len(tt.wantFiles) {
-				t.Errorf("dst holds %v, want only %d artifacts", entries(t, dst), len(tt.wantFiles))
+			if n := len(entries(t, dst)); n != len(wantFiles) {
+				t.Errorf("dst holds %v, want only %d artifacts", entries(t, dst), len(wantFiles))
 			}
 			calls := readCalls(t, f)
 			if !reflect.DeepEqual(calls, tt.wantCalls) {
@@ -397,7 +480,7 @@ func TestSource_Run_failedDatabase(t *testing.T) {
 	}
 	dst := t.TempDir()
 	writeFile(t, filepath.Join(dst, "beta.dump"), "old")
-	got, rec, err := runWith(t, Config{}, f, dst)
+	got, rec, err := runWith(t, Config{Globals: ptr(false)}, f, dst)
 	if err == nil || err.Error() != "1 items failed: beta" {
 		t.Fatalf("Source.Run() error = %v, want 1 items failed: beta", err)
 	}
@@ -478,7 +561,8 @@ func TestSource_Run_checks(t *testing.T) {
 			f.outcomes = map[string]outcome{"alpha": {stdout: tt.stdout}}
 			dst := t.TempDir()
 			writeFile(t, filepath.Join(dst, tt.file), "old")
-			_, rec, err := runWith(t, Config{Format: ptr(tt.format)}, f, dst)
+			_, rec, err := runWith(t, Config{Format: ptr(tt.format), Globals: ptr(false)}, f,
+				dst)
 			if err == nil || err.Error() != "1 items failed: alpha" {
 				t.Fatalf("Source.Run() error = %v, want 1 items failed: alpha", err)
 			}
@@ -533,13 +617,13 @@ func TestSource_Run_otherFormatRemoved(t *testing.T) {
 	f.outcomes = map[string]outcome{"alpha": {stdout: alpha}}
 	dst := t.TempDir()
 	writeFile(t, filepath.Join(dst, "alpha.sql"), "old plain")
-	writeFile(t, filepath.Join(dst, "_globals.sql"), "kept")
-	if _, _, err := runWith(t, Config{}, f, dst); err != nil {
+	writeFile(t, filepath.Join(dst, "_own.sql"), "kept")
+	if _, _, err := runWith(t, Config{Globals: ptr(false)}, f, dst); err != nil {
 		t.Fatalf("Source.Run() error = %v", err)
 	}
 	if names := entries(t, dst); !reflect.DeepEqual(names,
-		[]string{"_globals.sql", "alpha.dump"}) {
-		t.Errorf("dst holds %v, want _globals.sql and alpha.dump", names)
+		[]string{"_own.sql", "alpha.dump"}) {
+		t.Errorf("dst holds %v, want _own.sql and alpha.dump", names)
 	}
 }
 
@@ -552,16 +636,17 @@ func TestSource_Run_errors(t *testing.T) {
 		wantErr   error
 		wantText  string
 		wantSkip  []source.SkippedItem
+		wantRoles bool // pg_dumpall ran once and wrote _globals.sql
 	}{
-		{name: "run_on local", c: Config{Config: pgconn.Config{RunOn: ptr("local")}},
+		{name: "unpack without tar", c: Config{Unpack: ptr(true)},
 			databases: []string{"alpha"},
-			wantText:  "pg_dump: run_on: local is not supported yet"},
+			wantText:  "pg_dump: unpack is allowed only with format tar"},
 		{name: "no database selected", c: Config{DatabasesExclude: []string{"alpha"}},
 			databases: []string{"alpha", "template1"}, wantErr: dump.ErrNoItems,
 			wantSkip: []source.SkippedItem{
 				{Name: "alpha", Reason: "matched by databases_exclude"},
 				{Name: "template1", Reason: dump.ReasonSystem},
-			}},
+			}, wantRoles: true},
 		{name: "failed list of databases", databases: []string{"alpha"}, psqlCode: 2},
 	}
 	for _, tt := range tests {
@@ -588,6 +673,16 @@ func TestSource_Run_errors(t *testing.T) {
 			}
 			if got := readFile(t, filepath.Join(dst, "alpha.dump")); got != "old" {
 				t.Errorf("file alpha.dump = %q, want the previous artifact", got)
+			}
+			wantFile, wantCalls := "<absent>", []call(nil)
+			if tt.wantRoles {
+				wantFile, wantCalls = globalsDump, []call{{args: globalsArgs}}
+			}
+			if calls := readGlobalsCalls(t, f); !reflect.DeepEqual(calls, wantCalls) {
+				t.Errorf("pg_dumpall runs = %#v, want %#v", calls, wantCalls)
+			}
+			if got := readFile(t, filepath.Join(dst, "_globals.sql")); got != wantFile {
+				t.Errorf("file _globals.sql = %q, want %q", got, wantFile)
 			}
 		})
 	}

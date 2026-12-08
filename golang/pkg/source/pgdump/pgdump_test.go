@@ -174,22 +174,23 @@ func TestConfig_MarshalYAML(t *testing.T) {
 			name: "defaults",
 			c:    Config{SourceBase: base},
 			want: shown{SourceBase: base, Config: defaultConn(), Parallel: 1,
-				Format: "custom", Args: []string{}},
+				Format: "custom", Globals: true, Args: []string{}},
 		},
 		{
 			name: "set values",
 			c: Config{SourceBase: base, Config: pgconn.Config{Port: ptr(5433)},
 				DatabasesInclude: []string{"app.*"}, DatabasesExclude: []string{"app_tmp"},
-				Parallel: ptr(3), Format: ptr("tar"), Args: []string{"--no-owner"}},
+				Parallel: ptr(3), Format: ptr("tar"), Unpack: ptr(true),
+				Globals: ptr(false), Args: []string{"--no-owner"}},
 			want: shown{SourceBase: base, Config: conn, DatabasesInclude: []string{"app.*"},
 				DatabasesExclude: []string{"app_tmp"}, Parallel: 3, Format: "tar",
-				Args: []string{"--no-owner"}},
+				Unpack: true, Args: []string{"--no-owner"}},
 		},
 		{
 			name: "empty args",
 			c:    Config{SourceBase: base, Format: ptr("plain"), Args: []string{}},
 			want: shown{SourceBase: base, Config: defaultConn(), Parallel: 1,
-				Format: "plain", Args: []string{}},
+				Format: "plain", Globals: true, Args: []string{}},
 		},
 	}
 	for _, tt := range tests {
@@ -212,8 +213,8 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 		t.Fatalf("yaml.Dump() error = %v", err)
 	}
 	text := string(out)
-	for _, line := range []string{"parallel: 1", "format: custom", "args: []",
-		"run_on: target", "client: psql"} {
+	for _, line := range []string{"parallel: 1", "format: custom", "unpack: false",
+		"globals: true", "args: []", "run_on: target", "client: psql"} {
 		if !slices.Contains(strings.Split(text, "\n"), line) {
 			t.Errorf("YAML %q has no line %q", text, line)
 		}
@@ -236,8 +237,8 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 		t.Fatalf("decode() = %T, want Config", cfg)
 	}
 	s := newSource(c)
-	if s.parallel != 1 || s.format != "custom" || len(s.args) != 0 || s.include != nil ||
-		s.exclude != nil {
+	if s.parallel != 1 || s.format != "custom" || s.unpack || !s.globals ||
+		len(s.args) != 0 || s.include != nil || s.exclude != nil {
 		t.Errorf("newSource() = %+v, want the defaults", s)
 	}
 }
