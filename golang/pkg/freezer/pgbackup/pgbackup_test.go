@@ -1,4 +1,4 @@
-// cspell:ignore pgbackup pgconn pgpass postgresql spcmap
+// cspell:ignore pgbackup pgconn pgpass postgresql spcmap sslmode
 
 package pgbackup
 
@@ -92,6 +92,16 @@ func Test_decode(t *testing.T) {
 }
 
 func TestConfig_Validate(t *testing.T) {
+	sslProblem := []config.Problem{{Path: "sslmode",
+		Message: "TLS is not applied by psql with run_on: local and a TCP host, " +
+			"use client: pgx or run_on: target"}}
+	// tlsConfig is the configuration of a freezer with the fields of the arguments.
+	tlsConfig := func(client, runOn, host, sslMode *string) Config {
+		return Config{Config: pgconn.Config{Client: client, RunOn: runOn, Host: host,
+			SSLMode: sslMode}}
+	}
+	local, target := ptr(pgconn.RunOnLocal), ptr(pgconn.RunOnTarget)
+	psql, pgx := ptr(pgconn.ClientPsql), ptr(pgconn.ClientPgx)
 	tests := []struct {
 		name string
 		c    Config
@@ -99,13 +109,9 @@ func TestConfig_Validate(t *testing.T) {
 	}{
 		{name: "pgx", c: pgxConfig()},
 		{name: "client psql by default",
-			c: Config{FreezerBase: config.FreezerBase{Provider: Provider}},
-			want: []config.Problem{{Path: "client",
-				Message: "client psql is not supported yet"}}},
+			c: Config{FreezerBase: config.FreezerBase{Provider: Provider}}},
 		{name: "client psql",
-			c: Config{Config: pgconn.Config{Client: ptr(pgconn.ClientPsql)}},
-			want: []config.Problem{{Path: "client",
-				Message: "client psql is not supported yet"}}},
+			c: Config{Config: pgconn.Config{Client: ptr(pgconn.ClientPsql)}}},
 		{name: "checkpoint spread",
 			c: Config{Config: pgconn.Config{Client: ptr(pgconn.ClientPgx)},
 				Checkpoint: ptr(checkpointSpread)}},
@@ -114,6 +120,36 @@ func TestConfig_Validate(t *testing.T) {
 				Checkpoint: ptr("slow")},
 			want: []config.Problem{{Path: "port", Message: "must be from 1 to 65535"},
 				{Path: "checkpoint", Message: "must be one of fast, spread"}}},
+		{name: "require with psql by default", want: sslProblem,
+			c: tlsConfig(nil, local, ptr("db.example"), ptr("require"))},
+		{name: "require with psql", want: sslProblem,
+			c: tlsConfig(psql, local, ptr("db.example"), ptr("require"))},
+		{name: "verify-ca with psql by default", want: sslProblem,
+			c: tlsConfig(nil, local, ptr("db.example"), ptr("verify-ca"))},
+		{name: "verify-ca with psql", want: sslProblem,
+			c: tlsConfig(psql, local, ptr("db.example"), ptr("verify-ca"))},
+		{name: "verify-full with psql by default", want: sslProblem,
+			c: tlsConfig(nil, local, ptr("db.example"), ptr("verify-full"))},
+		{name: "verify-full with psql", want: sslProblem,
+			c: tlsConfig(psql, local, ptr("db.example"), ptr("verify-full"))},
+		{name: "disable with a TCP host", c: tlsConfig(psql, local, ptr("db.example"),
+			ptr("disable"))},
+		{name: "allow with a TCP host", c: tlsConfig(psql, local, ptr("db.example"),
+			ptr("allow"))},
+		{name: "prefer with a TCP host", c: tlsConfig(psql, local, ptr("db.example"),
+			ptr("prefer"))},
+		{name: "no sslmode with a TCP host",
+			c: tlsConfig(psql, local, ptr("db.example"), nil)},
+		{name: "verify-full with a socket directory",
+			c: tlsConfig(psql, local, ptr("/run/postgresql"), ptr("verify-full"))},
+		{name: "verify-full without host",
+			c: tlsConfig(psql, local, nil, ptr("verify-full"))},
+		{name: "verify-full with run_on target",
+			c: tlsConfig(psql, target, ptr("db.example"), ptr("verify-full"))},
+		{name: "verify-full with run_on by default",
+			c: tlsConfig(psql, nil, ptr("db.example"), ptr("verify-full"))},
+		{name: "verify-full with pgx", c: tlsConfig(pgx, local, ptr("db.example"),
+			ptr("verify-full"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -192,6 +228,10 @@ func (otherConfig) Validate() []config.Problem {
 func Test_build(t *testing.T) {
 	withPassword := pgxConfig()
 	withPassword.Password = "env:PGPASS"
+	psqlLocal := Config{FreezerBase: config.FreezerBase{Provider: Provider},
+		Config: pgconn.Config{RunOn: ptr(pgconn.RunOnLocal)}}
+	pgxLocal := pgxConfig()
+	pgxLocal.RunOn = ptr(pgconn.RunOnLocal)
 	type args struct {
 		opts []hook.FreezerOption
 	}
@@ -229,6 +269,22 @@ func Test_build(t *testing.T) {
 			hook.WithFreezerConfig(withPassword), hook.WithFreezerDir(dir),
 			hook.WithFreezerTransport(local), hook.WithFreezerLabel("l")}},
 			wantErr: "the resolver of secrets is required"},
+		{name: "psql on target", args: args{opts: []hook.FreezerOption{
+			hook.WithFreezerConfig(Config{}), hook.WithFreezerDir(dir),
+			hook.WithFreezerTransport(local), hook.WithFreezerLabel("l")}}},
+		{name: "psql run_on local", args: args{opts: []hook.FreezerOption{
+			hook.WithFreezerConfig(psqlLocal), hook.WithFreezerDir(dir),
+			hook.WithFreezerTransport(local), hook.WithFreezerLocalTransport(local),
+			hook.WithFreezerLabel("l")}}},
+		{name: "psql run_on local without the local transport",
+			args: args{opts: []hook.FreezerOption{
+				hook.WithFreezerConfig(psqlLocal), hook.WithFreezerDir(dir),
+				hook.WithFreezerTransport(local), hook.WithFreezerLabel("l")}},
+			wantErr: "the local transport is required for run_on: local"},
+		{name: "pgx run_on local without the local transport",
+			args: args{opts: []hook.FreezerOption{
+				hook.WithFreezerConfig(pgxLocal), hook.WithFreezerDir(dir),
+				hook.WithFreezerTransport(local), hook.WithFreezerLabel("l")}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,4 +1,4 @@
-// cspell:ignore labelfile pgbackup pgconn pgx spcmapfile
+// cspell:ignore labelfile pgbackup pgconn pgx spcmapfile sslmode
 
 // Package pgbackup registers the freezer provider pg-backup. Freeze opens a session of
 // PostgreSQL and starts a backup in it with pg_backup_start, Thaw stops the backup with
@@ -15,6 +15,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"go.yaml.in/yaml/v4"
@@ -42,6 +44,13 @@ const (
 	mapName   = "tablespace_map"
 )
 
+// tlsSSLModes are the values of sslmode that require TLS.
+var tlsSSLModes = []string{"require", "verify-ca", "verify-full"}
+
+// libpqSSLModes are the values of sslmode that libpq accepts.
+var libpqSSLModes = []string{"disable", "allow", "prefer", "require", "verify-ca",
+	"verify-full"}
+
 // transactionTimeoutVersion is the first server_version_num with transaction_timeout:
 // PostgreSQL 17.
 const transactionTimeoutVersion = 170000
@@ -57,18 +66,26 @@ type Config struct {
 	Checkpoint *string `yaml:"checkpoint,omitempty"`
 }
 
-// Validate checks the connection fields with pgconn, checkpoint and the client: this
-// provider has no client psql yet, and psql is the client without the key.
+// Validate checks the connection fields with pgconn and checkpoint. It also rejects an
+// sslmode that requires TLS with psql, run_on: local and a TCP host: psql then reaches
+// the tunnel through a unix socket, where libpq ignores sslmode, so the leg from the
+// target to the server would go without TLS or without the check of its certificate.
+// Only the key is checked here; openPsql checks the sslmode from the service and the
+// environment of mega-doub when the freezer opens its session.
 func (c Config) Validate() []config.Problem {
 	problems := c.Config.Validate()
+	e := c.Effective()
+	if *e.Client == pgconn.ClientPsql && *e.RunOn == pgconn.RunOnLocal &&
+		!strings.HasPrefix(*e.Host, "/") && c.SSLMode != nil &&
+		slices.Contains(tlsSSLModes, *c.SSLMode) {
+		problems = append(problems, config.Problem{Path: "sslmode",
+			Message: "TLS is not applied by psql with run_on: local and a TCP host, " +
+				"use client: pgx or run_on: target"})
+	}
 	if c.Checkpoint != nil && *c.Checkpoint != checkpointFast &&
 		*c.Checkpoint != checkpointSpread {
 		problems = append(problems, config.Problem{Path: "checkpoint",
 			Message: "must be one of " + checkpointFast + ", " + checkpointSpread})
-	}
-	if *c.Effective().Client == pgconn.ClientPsql {
-		problems = append(problems, config.Problem{Path: "client",
-			Message: "client psql is not supported yet"})
 	}
 	return problems
 }
@@ -124,14 +141,16 @@ func decode(node *yaml.Node, opts ...yaml.Option) (config.FreezerConfig, error) 
 
 // build makes the freezer of a configuration that decode returned. It requires the
 // configuration, the directory of the result, the transport of the target and the
-// label, and the resolver when the password is set. pgx dials through the transport of
-// the target for any run_on, so the local transport is not used.
+// label, the resolver when the password is set, and the local transport for psql with
+// run_on: local. pgx dials through the transport of the target for any run_on, so it
+// does not use the local transport. The client psql writes its stderr to the logger.
 func build(opts ...hook.FreezerOption) (hook.Freezer, error) {
 	p := hook.NewFreezerParams(opts...)
 	cfg, ok := p.Config.(Config)
 	if !ok {
 		return nil, fmt.Errorf("pg-backup: unexpected configuration type %T", p.Config)
 	}
+	e := cfg.Effective()
 	switch {
 	case p.Dir == "":
 		return nil, errors.New("pg-backup: the directory of the result is required")
@@ -141,9 +160,17 @@ func build(opts ...hook.FreezerOption) (hook.Freezer, error) {
 		return nil, errors.New("pg-backup: the label is required")
 	case cfg.Password != "" && p.Resolver == nil:
 		return nil, errors.New("pg-backup: the resolver of secrets is required")
+	case *e.Client == pgconn.ClientPsql && *e.RunOn == pgconn.RunOnLocal &&
+		p.LocalTransport == nil:
+		return nil, errors.New(
+			"pg-backup: the local transport is required for run_on: local")
 	}
-	return &freezer{cfg: cfg, dir: p.Dir, label: p.Label,
-		open: pgxOpener(cfg.Config, p.Transport, p.Resolver)}, nil
+	open := pgxOpener(cfg.Config, p.Transport, p.Resolver)
+	if *e.Client == pgconn.ClientPsql {
+		open = psqlOpener(cfg.Config, p.Transport, p.LocalTransport, p.Resolver,
+			p.Logger)
+	}
+	return &freezer{cfg: cfg, dir: p.Dir, label: p.Label, open: open}, nil
 }
 
 // freezer is the provider of a configuration. The mutex is held for a whole call, so a
