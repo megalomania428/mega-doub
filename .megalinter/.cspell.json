@@ -4,6 +4,7 @@
   "words": [
     "doub",
     "lintignore",
+    "pgbasebackup",
     "pgconn",
     "pgdump",
     "pgdumpall",
