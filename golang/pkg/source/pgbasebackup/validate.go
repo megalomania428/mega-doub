@@ -27,17 +27,18 @@ var argOptions = dump.Options{
 }
 
 // Validate checks the connection fields and then the fields of the source in the order
-// of the schema, one problem per path.
+// of the schema, one problem per path. wal_method takes stream only with run_on: local:
+// with run_on: target the copy goes to stdout, where -X stream is impossible.
 func (c Config) Validate() []config.Problem {
 	problems := c.Config.Validate()
-	if c.RunOn != nil && *c.RunOn == pgconn.RunOnLocal {
-		problems = append(problems,
-			config.Problem{Path: "run_on", Message: "local is not supported yet"})
-	}
+	local := c.RunOn != nil && *c.RunOn == pgconn.RunOnLocal
 	if c.WalMethod != nil {
-		switch *c.WalMethod {
-		case walFetch, walNone:
-		case walStream:
+		switch m := *c.WalMethod; {
+		case m == walFetch || m == walNone || (local && m == walStream):
+		case local:
+			problems = append(problems, config.Problem{Path: "wal_method",
+				Message: "must be one of stream, fetch, none"})
+		case m == walStream:
 			problems = append(problems, config.Problem{Path: "wal_method",
 				Message: "stream is not supported with run_on: target"})
 		default:

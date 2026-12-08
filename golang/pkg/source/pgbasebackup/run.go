@@ -45,36 +45,65 @@ var segmentName = regexp.MustCompile(`^[0-9A-F]{24}$`)
 
 var (
 	errNoTransport = errors.New("pg_basebackup: the runtime has no transport")
-	errLocal       = errors.New("pg_basebackup: run_on: local is not supported yet")
 	errNoEnd       = errors.New("read tar: missing end-of-archive blocks")
 	errNoLabel     = errors.New(labelName + " is missing")
 	errNoManifest  = errors.New(manifestName + " is missing")
 	errNoSegment   = errors.New(walDir + " holds no WAL segment")
 )
 
-// Run takes the copy into dst/base.tar or, with unpack, into dst/base. The artifact
-// replaces the previous one only after the program and the checks succeed; then the
-// artifact of the other form goes away.
+// Run takes the copy: with run_on: target into dst/base.tar or, with unpack, into
+// dst/base, with run_on: local into the directory dst/basebackup. It checks the version
+// of the server first. The artifact replaces the previous one only after the program
+// and the checks succeed; then the artifacts of the other forms go away. A failed close
+// of the tunnel of run_on: local is a warning of the report after a successful copy and
+// joins the error otherwise.
 func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
-	*source.Report, error) {
+	report *source.Report, err error) {
+	// jscpd:ignore-start
 	start := time.Now()
 	if rt == nil || rt.Transport == nil {
 		return nil, errNoTransport
 	}
-	if e := s.conn.Effective(); *e.RunOn == pgconn.RunOnLocal {
-		return nil, errLocal
-	}
 	log := rt.Logger()
 	place, err := s.conn.Open(ctx, pgconn.WithTransport(rt.Transport),
-		pgconn.WithSecrets(rt.Secrets), pgconn.WithLogger(log))
+		pgconn.WithLocalTransport(rt.LocalTransport), pgconn.WithSecrets(rt.Secrets),
+		pgconn.WithLogger(log))
 	if err != nil {
 		return nil, err
 	}
-	// With run_on: target the place has no tunnel, and Close has nothing to fail.
-	defer func() { _ = place.Close() }()
-	if _, err := place.Client().Version(ctx); err != nil {
+	defer func() {
+		cerr := place.Close()
+		switch {
+		case cerr == nil:
+		case err != nil:
+			err = errors.Join(err, fmt.Errorf("close tunnel: %w", cerr))
+		default:
+			report.Warnings = append(report.Warnings, "close tunnel: "+cerr.Error())
+		}
+	}()
+	// jscpd:ignore-end
+	if _, err = place.Client().Version(ctx); err != nil {
 		return nil, err
 	}
+	dst = filepath.Clean(dst)
+	if *s.conn.Effective().RunOn == pgconn.RunOnLocal {
+		report, err = s.runLocal(ctx, log, place, dst)
+	} else {
+		report, err = s.runTarget(ctx, log, place, dst)
+	}
+	if err != nil {
+		return nil, err
+	}
+	report.Duration = time.Since(start)
+	return report, nil
+}
+
+// runTarget takes the copy with run_on: target: pg_basebackup of the side of the data
+// writes a tar stream, which goes into dst/base.tar or, with unpack, into dst/base.
+// After a successful copy the artifact of the other form and the directory basebackup
+// of run_on: local go away.
+func (s *Source) runTarget(ctx context.Context, log *slog.Logger, place *pgconn.Place,
+	dst string) (*source.Report, error) {
 	cmd, err := place.Command(ctx, program, pgconn.WithArgs(s.argv()...))
 	if err != nil {
 		return nil, err
@@ -84,7 +113,6 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	}}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	dst = filepath.Clean(dst)
 	t, err := s.newTake(runCtx, dst)
 	if err != nil {
 		return nil, err
@@ -102,7 +130,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	report := &source.Report{Artifacts: []source.Artifact{art}, Bytes: art.Bytes,
 		Files: t.files}
 	removeOther(log, report, dst, t.other)
-	report.Duration = time.Since(start)
+	removeOther(log, report, dst, localName)
 	return report, nil
 }
 
@@ -221,7 +249,9 @@ func (s *Source) checks(get func(dump.Probe) (members, error)) []dump.Option {
 		check(labelName, func(m members) bool { return m.label }, errNoLabel),
 		check(manifestName, func(m members) bool { return m.manifest }, errNoManifest),
 	}
-	if s.walMethod == walFetch {
+	// With fetch the copy holds its WAL in base.tar, with stream of run_on: local in
+	// pg_wal.tar, which unpack merges into pg_wal; with none it holds no WAL.
+	if s.walMethod != walNone {
 		opts = append(opts,
 			check(walDir, func(m members) bool { return m.hasSegment() }, errNoSegment))
 	}

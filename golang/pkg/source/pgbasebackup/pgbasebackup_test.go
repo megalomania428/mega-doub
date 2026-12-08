@@ -150,6 +150,8 @@ func defaultConn() pgconn.Config {
 func TestConfig_MarshalYAML(t *testing.T) {
 	conn := defaultConn()
 	conn.Port = ptr(5433)
+	local := defaultConn()
+	local.RunOn = ptr(pgconn.RunOnLocal)
 	tests := []struct {
 		name    string
 		c       Config
@@ -169,6 +171,12 @@ func TestConfig_MarshalYAML(t *testing.T) {
 				Args: []string{"-P"}},
 			want: shown{SourceBase: base, Config: conn, WalMethod: "none",
 				Checkpoint: "spread", Unpack: true, Args: []string{"-P"}},
+		},
+		{
+			name: "local defaults",
+			c:    Config{SourceBase: base, Config: pgconn.Config{RunOn: ptr(pgconn.RunOnLocal)}},
+			want: shown{SourceBase: base, Config: local, WalMethod: "stream",
+				Checkpoint: "fast", Unpack: false, Args: []string{}},
 		},
 	}
 	for _, tt := range tests {

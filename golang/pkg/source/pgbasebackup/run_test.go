@@ -467,22 +467,73 @@ func checkLog(t *testing.T, rec *logRecorder, stderr string) {
 }
 
 func TestSource_Run_local(t *testing.T) {
-	f := setup(t, tarStream(t, fullCopy))
-	f.write(t)
-	marker := filepath.Join(t.TempDir(), "psql-ran")
-	script := "#!/bin/sh\ntouch " + transport.Quote(marker) + "\necho 170004\n"
-	if err := os.WriteFile(filepath.Join(f.bin, "psql"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name    string
+		noLocal bool
+		wantErr string
+	}{
+		{name: "copy through the tunnel"},
+		{name: "no local transport", noLocal: true,
+			wantErr: "local transport is required for run_on: local"},
 	}
-	c := Config{Config: pgconn.Config{RunOn: ptr(pgconn.RunOnLocal), BinDir: &f.bin}}
-	rt := &source.Runtime{Transport: transport.NewLocal()}
-	_, err := newSource(c).Run(context.Background(), rt, t.TempDir())
-	if want := "pg_basebackup: run_on: local is not supported yet"; err == nil ||
-		err.Error() != want {
-		t.Errorf("Source.Run() error = %v, want %q", err, want)
-	}
-	if _, serr := os.Stat(marker); serr == nil {
-		t.Error("psql ran")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := shortTempDir(t)
+			f := localSetup(t)
+			f.probe = filepath.Join(t.TempDir(), "probe")
+			putFiles(t, f, localCopy(t, walStream))
+			f.write(t)
+			dst := t.TempDir()
+			writeFile(t, filepath.Join(dst, "base.tar"), "old")
+			target := &targetStub{Transport: transport.NewLocal(),
+				server: stubServer(t, tmp)}
+			rt := &source.Runtime{Transport: target}
+			if !tt.noLocal {
+				rt.LocalTransport = transport.NewLocal()
+			}
+			c := Config{Config: pgconn.Config{RunOn: ptr(pgconn.RunOnLocal),
+				BinDir: &f.bin, Host: ptr("/run/pg"), Port: ptr(5433)}}
+			got, err := newSource(c).Run(context.Background(), rt, dst)
+			if target.runs != 0 {
+				t.Errorf("programs run on the target = %d, want 0", target.runs)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Source.Run() error = %v, want %q in it", err, tt.wantErr)
+				}
+				if _, serr := os.Stat(filepath.Join(dst, "base.tar")); serr != nil {
+					t.Errorf("base.tar after a failed run: %v, want it kept", serr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Source.Run() error = %v", err)
+			}
+			if len(target.recorded()) == 0 {
+				t.Error("the tunnel did not dial the target")
+			}
+			if probe, rdErr := os.ReadFile(f.probe); rdErr != nil ||
+				string(probe) != greeting {
+				t.Errorf("probe read %q, %v, want %q", probe, rdErr, greeting)
+			}
+			want := filepath.Join(dst, "basebackup")
+			if len(got.Artifacts) != 1 || got.Artifacts[0].Path != want ||
+				got.Artifacts[0].Kind != source.KindTree || got.Files != 3 ||
+				got.Duration <= 0 || len(got.Warnings) != 0 {
+				t.Errorf("report = %+v, want one tree artifact %s with 3 files", got, want)
+			}
+			for _, name := range []string{"base.tar", "pg_wal.tar", "backup_manifest"} {
+				fi, err := os.Lstat(filepath.Join(want, name))
+				if err != nil || !fi.Mode().IsRegular() {
+					t.Errorf("basebackup/%s: %v, want a regular file", name, err)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(dst, "base.tar")); !errors.Is(err,
+				fs.ErrNotExist) {
+				t.Errorf("base.tar of run_on: target after the copy: %v, want it removed",
+					err)
+			}
+		})
 	}
 }
 
@@ -571,6 +622,10 @@ func TestSource_Run_otherFormLeftovers(t *testing.T) {
 			left: leftovers{"base.tar", "base.tar.part", ".base.tar.old"}},
 		{name: "directory without write permission", locked: true,
 			left: leftovers{"base", "base.part", ".base.old"}},
+		{name: "file run after local",
+			left: leftovers{"basebackup", "basebackup.part", ".basebackup.old"}},
+		{name: "dir run after local", unpack: true,
+			left: leftovers{"basebackup", "basebackup.part", ".basebackup.old"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

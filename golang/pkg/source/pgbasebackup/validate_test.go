@@ -21,14 +21,18 @@ func problem(path, msg string) []config.Problem {
 }
 
 func TestConfig_Validate(t *testing.T) {
+	local := pgconn.Config{RunOn: ptr(pgconn.RunOnLocal)}
 	tests := []struct {
 		name string
 		c    Config
 		want []config.Problem
 	}{
 		{name: "empty", c: Config{}, want: nil},
-		{name: "run_on local", c: Config{Config: pgconn.Config{RunOn: ptr("local")}},
-			want: problem("run_on", "local is not supported yet")},
+		{name: "run_on local", c: Config{Config: local}, want: nil},
+		{name: "local wal_method stream", c: Config{Config: local, WalMethod: ptr("stream")},
+			want: nil},
+		{name: "local wal_method bogus", c: Config{Config: local, WalMethod: ptr("bogus")},
+			want: problem("wal_method", "must be one of stream, fetch, none")},
 		{name: "wal_method stream", c: Config{WalMethod: ptr("stream")},
 			want: problem("wal_method", "stream is not supported with run_on: target")},
 		{name: "wal_method empty", c: Config{WalMethod: ptr("")},

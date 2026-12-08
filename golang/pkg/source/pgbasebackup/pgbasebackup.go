@@ -1,8 +1,10 @@
 // cspell:ignore basebackup pgbasebackup pgconn
 
 // Package pgbasebackup is the source type pg_basebackup: it takes a physical copy of a
-// PostgreSQL cluster with the pg_basebackup program of the side of the data as a tar
-// stream, into the file base.tar of the source or unpacked into its directory base.
+// PostgreSQL cluster. With run_on: target pg_basebackup of the side of the data writes a
+// tar stream into the file base.tar of the source or unpacked into its directory base;
+// with run_on: local pg_basebackup of the host of mega-doub writes its archives through
+// a tunnel into the directory basebackup of the source.
 package pgbasebackup
 
 import (
@@ -34,11 +36,11 @@ const (
 type Config struct {
 	config.SourceBase `yaml:",inline"`
 	pgconn.Config     `yaml:",inline"`
-	// WalMethod is the value of -X: fetch by default or none.
+	// WalMethod is the value of -X: stream by default with run_on: local, else fetch.
 	WalMethod *string `yaml:"wal_method,omitempty"`
 	// Checkpoint is the value of -c: fast by default or spread.
 	Checkpoint *string `yaml:"checkpoint,omitempty"`
-	// Unpack writes the directory base instead of the file base.tar, false by default.
+	// Unpack writes the unpacked data directory base, false by default.
 	Unpack *bool `yaml:"unpack,omitempty"`
 	// Args are more options of pg_basebackup, none by default.
 	Args []string `yaml:"args,omitempty"`
@@ -114,6 +116,9 @@ func newSource(c Config) *Source {
 		walMethod:  walFetch,
 		checkpoint: checkpointFast,
 		args:       []string{},
+	}
+	if *c.Config.Effective().RunOn == pgconn.RunOnLocal {
+		s.walMethod = walStream
 	}
 	if c.WalMethod != nil {
 		s.walMethod = *c.WalMethod
