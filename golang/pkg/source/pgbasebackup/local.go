@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/megalomania428/mega-doub/pkg/dump"
+	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/source"
 	"github.com/megalomania428/mega-doub/pkg/unpack"
@@ -86,16 +87,12 @@ func (s *Source) takeLocal(ctx context.Context, log *slog.Logger, place *pgconn.
 	if err != nil {
 		return 0, err
 	}
-	stdout := &lineWriter{fn: func(line string) {
-		log.Debug("postgres output", "program", program, "stream", "stdout", "line", line)
-	}}
-	stderr := &lineWriter{fn: func(line string) {
-		log.Info("postgres output", "program", program, "stream", "stderr", "line", line)
-	}}
+	stdout := lines.NewWriter(pgconn.Output(log, slog.LevelDebug, program, "stdout"))
+	stderr := lines.NewWriter(pgconn.Output(log, slog.LevelInfo, program, "stderr"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = place.Transport().Run(ctx, cmd)
-	stdout.flush()
-	stderr.flush()
+	stdout.Flush()
+	stderr.Flush()
 	if err != nil {
 		return 0, err
 	}

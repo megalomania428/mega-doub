@@ -6,9 +6,12 @@ package pgconn
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/megalomania428/mega-doub/pkg/lines"
 )
 
 // versionRe finds the major version in the output of --version of a PostgreSQL
@@ -30,24 +33,21 @@ func (p *Place) CheckClientVersion(ctx context.Context, program string) error {
 	if err != nil {
 		return err
 	}
-	var lines []string
-	stdout := &lineWriter{fn: func(line string) {
-		lines = append(lines, line)
-		p.log.Debug("postgres output", "program", program, "stream", "stdout",
-			"line", line)
-	}}
-	stderr := &lineWriter{fn: func(line string) {
-		p.log.Info("postgres output", "program", program, "stream", "stderr",
-			"line", line)
-	}}
+	var out []string
+	debug := Output(p.log, slog.LevelDebug, program, "stdout")
+	stdout := lines.NewWriter(func(line string) {
+		out = append(out, line)
+		debug(line)
+	})
+	stderr := lines.NewWriter(Output(p.log, slog.LevelInfo, program, "stderr"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = p.run.Run(ctx, cmd)
-	stdout.flush()
-	stderr.flush()
+	stdout.Flush()
+	stderr.Flush()
 	if err != nil {
 		return err
 	}
-	client, ok := majorVersion(strings.Join(lines, "\n"))
+	client, ok := majorVersion(strings.Join(out, "\n"))
 	if !ok {
 		return fmt.Errorf("no version of PostgreSQL in output of %s --version", program)
 	}

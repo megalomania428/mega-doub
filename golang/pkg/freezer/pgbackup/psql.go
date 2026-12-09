@@ -7,7 +7,6 @@ package pgbackup
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -28,6 +27,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
@@ -130,10 +130,7 @@ func openPsql(ctx context.Context, cfg pgconn.Config, target, local transport.Tr
 		return nil, withCtxErr(ctx, err)
 	}
 	s := &psqlSession{cancel: cancel, place: place, marker: markerPrefix + rand.Text(),
-		stderr: &lineWriter{fn: func(line string) {
-			log.Info("postgres output", "program", psqlProgram, "stream", "stderr",
-				"line", line)
-		}}}
+		stderr: lines.NewWriter(pgconn.Output(log, slog.LevelInfo, psqlProgram, "stderr"))}
 	err = s.launch(ctx, life, cfg.Password, secrets)
 	if !stop() && err == nil {
 		err = ctx.Err()
@@ -190,7 +187,7 @@ type psqlSession struct {
 	cancel context.CancelFunc
 	place  *pgconn.Place
 	marker string
-	stderr *lineWriter
+	stderr *lines.Writer
 	// stream, wait and lines are set once psql is started.
 	stream io.ReadWriteCloser
 	wait   func() error
@@ -322,7 +319,7 @@ func (s *psqlSession) broken(err error) error {
 func (s *psqlSession) bounded(work func() error) error {
 	timer := time.AfterFunc(psqlCloseTimeout-psqlCloseGrace, s.abort)
 	defer timer.Stop()
-	defer s.stderr.flush()
+	defer s.stderr.Flush()
 	result := make(chan error, 1)
 	go func() { result <- work() }()
 	limit := time.NewTimer(psqlCloseTimeout)
@@ -687,44 +684,3 @@ func (s *psqlSession) cleanup() error {
 	s.cancel()
 	return err
 }
-
-// jscpd:ignore-start
-
-// lineWriter passes every non-empty line written to it to fn without its end; a line
-// feed and a carriage return both end a line. It is the lineWriter of pkg/pgconn.
-type lineWriter struct {
-	fn func(line string)
-	// mu guards buf: the transport writes while bounded flushes after a timeout.
-	mu  sync.Mutex
-	buf []byte
-}
-
-// Write passes the complete lines of p, the rest waits for the next write or flush.
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		if i > 0 {
-			w.fn(string(w.buf[:i]))
-		}
-		w.buf = w.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-// flush passes the rest without a line end as the last line.
-func (w *lineWriter) flush() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.buf) > 0 {
-		w.fn(string(w.buf))
-		w.buf = nil
-	}
-}
-
-// jscpd:ignore-end

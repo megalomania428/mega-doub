@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
+
+	"github.com/megalomania428/mega-doub/pkg/lines"
 )
 
 // psqlProgram is the program of the client psql and the field program of its records.
@@ -66,13 +69,10 @@ func (c *psqlClient) query(ctx context.Context, query string, zero bool) ([]byte
 		return nil, err
 	}
 	var stdout bytes.Buffer
-	stderr := &lineWriter{fn: func(line string) {
-		c.place.log.Info("postgres output", "program", psqlProgram, "stream", "stderr",
-			"line", line)
-	}}
+	stderr := lines.NewWriter(Output(c.place.log, slog.LevelInfo, psqlProgram, "stderr"))
 	cmd.Stdout, cmd.Stderr = &stdout, stderr
 	err = c.place.run.Run(ctx, cmd)
-	stderr.flush()
+	stderr.Flush()
 	if err != nil {
 		return nil, err
 	}
@@ -81,41 +81,5 @@ func (c *psqlClient) query(ctx context.Context, query string, zero bool) ([]byte
 
 // stdout writes a record of stdout of psql to postgres output.
 func (c *psqlClient) stdout(line string) {
-	c.place.log.Debug("postgres output", "program", psqlProgram, "stream", "stdout",
-		"line", line)
+	Output(c.place.log, slog.LevelDebug, psqlProgram, "stdout")(line)
 }
-
-// jscpd:ignore-start
-
-// lineWriter passes every non-empty line written to it to fn without its end; a line
-// feed and a carriage return both end a line. It is the lineWriter of pkg/rsync.
-type lineWriter struct {
-	fn  func(line string)
-	buf []byte
-}
-
-// Write passes the complete lines of p, the rest waits for the next write or flush.
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		if i > 0 {
-			w.fn(string(w.buf[:i]))
-		}
-		w.buf = w.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-// flush passes the rest without a line end as the last line.
-func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.fn(string(w.buf))
-		w.buf = nil
-	}
-}
-
-// jscpd:ignore-end

@@ -1,4 +1,4 @@
-// cspell:ignore dumpall pgconn pgdump PGDMP tablespaces ustar
+// cspell:ignore dumpall pgconn pgdump PGDMP pgsource tablespaces ustar
 
 // Package pgdump is documented in pgdump.go.
 package pgdump
@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/dump"
+	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/source"
+	"github.com/megalomania428/mega-doub/pkg/source/pgsource"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 	"github.com/megalomania428/mega-doub/pkg/unpack"
 )
@@ -112,8 +114,6 @@ func layoutOf(format string, unpacked bool) (layout, bool) {
 	return layout{}, false
 }
 
-// jscpd:ignore-start
-
 // Run dumps the roles and the tablespaces of the cluster into dst/_globals.sql, unless
 // globals is off, and then every selected database into dst/<name>.<suffix of the
 // format> or, with unpack, into the directory dst/<name>.dir. With run_on: local it
@@ -135,7 +135,6 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if rt == nil || rt.Transport == nil {
 		return nil, errNoTransport
 	}
-	// jscpd:ignore-end
 	if s.unpack && s.format != formatTar {
 		return nil, errUnpack
 	}
@@ -148,30 +147,12 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if err != nil {
 		return nil, err
 	}
-	// jscpd:ignore-start
-	log := rt.Logger()
-	place, err := s.conn.Open(ctx, pgconn.WithTransport(rt.Transport),
-		pgconn.WithLocalTransport(rt.LocalTransport), pgconn.WithSecrets(rt.Secrets),
-		pgconn.WithLogger(log))
+	place, log, err := pgsource.Open(ctx, s.conn, rt, errNoTransport,
+		pgsource.WithClientCheck(program))
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		cerr := place.Close()
-		switch {
-		case cerr == nil:
-		case err != nil:
-			err = errors.Join(err, fmt.Errorf("close tunnel: %w", cerr))
-		default:
-			report.Warnings = append(report.Warnings, "close tunnel: "+cerr.Error())
-		}
-	}()
-	if *s.conn.Effective().RunOn == pgconn.RunOnLocal {
-		if err = place.CheckClientVersion(ctx, program); err != nil {
-			return nil, err
-		}
-	}
-	// jscpd:ignore-end
+	defer pgsource.Close(place, &report, &err)
 	databases, err := place.Client().Databases(ctx)
 	if err != nil {
 		return nil, err
@@ -337,13 +318,13 @@ func runFile(ctx context.Context, place *pgconn.Place, log *slog.Logger,
 	cmd transport.Cmd, w *dump.Writer, name, item string) (source.Artifact, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	out := &sink{w: w, cancel: cancel}
+	out := dump.NewSink(cancel, "", w)
 	stderr := stderrLines(log, name, item)
 	cmd.Stdout, cmd.Stderr = out, stderr
 	err := place.Transport().Run(runCtx, cmd)
-	stderr.flush()
-	if out.err != nil {
-		err = out.err
+	stderr.Flush()
+	if out.Err() != nil {
+		err = out.Err()
 	}
 	if err != nil {
 		_ = w.Abort()
@@ -375,15 +356,15 @@ func runTree(ctx context.Context, place *pgconn.Place, log *slog.Logger,
 		_ = pr.CloseWithError(err)
 		done <- err
 	}()
-	out := &sink{w: pw, cancel: cancel}
+	out := dump.NewSink(cancel, "", pw)
 	stderr := stderrLines(log, program, item)
 	cmd.Stdout, cmd.Stderr = out, stderr
 	runErr := place.Transport().Run(runCtx, cmd)
-	stderr.flush()
+	stderr.Flush()
 	_ = pw.Close()
 	unpackErr := <-done
 	stopped := unpackErr != nil && errors.Is(runErr, context.Canceled) && ctx.Err() == nil
-	writeErr := out.err
+	writeErr := out.Err()
 	if unpackErr != nil && errors.Is(writeErr, unpackErr) {
 		writeErr = nil // the pipe returned the error of unpack.Tar
 	}
@@ -410,11 +391,9 @@ func runTree(ctx context.Context, place *pgconn.Place, log *slog.Logger,
 
 // stderrLines returns the writer of the stderr of the program name run for item: every
 // line goes to the record postgres output at the level info.
-func stderrLines(log *slog.Logger, name, item string) *lineWriter {
-	return &lineWriter{fn: func(line string) {
-		log.Info("postgres output", "item", item, "program", name, "stream", "stderr",
-			"line", line)
-	}}
+func stderrLines(log *slog.Logger, name, item string) *lines.Writer {
+	return lines.NewWriter(pgconn.Output(log, slog.LevelInfo, name, "stderr", "item",
+		item))
 }
 
 // checkTar checks the first header of a dump in the format tar: a valid ustar header,
@@ -453,58 +432,3 @@ func checkToc(p dump.Probe) error {
 	}
 	return nil
 }
-
-// sink is the stdout of the program: it passes the stream to w. The first failed write
-// stops the run with cancel; the stream after it is dropped, so the program never waits
-// for a write.
-type sink struct {
-	w      io.Writer
-	cancel context.CancelFunc
-	err    error // first failed write, read after the run
-}
-
-// jscpd:ignore-start
-// Write passes p to w until it fails and never fails itself.
-func (s *sink) Write(p []byte) (int, error) {
-	if s.err != nil {
-		return len(p), nil
-	}
-	if _, err := s.w.Write(p); err != nil {
-		s.err = err
-		s.cancel()
-	}
-	return len(p), nil
-}
-
-// lineWriter passes every non-empty line written to it to fn without its end; a line
-// feed and a carriage return both end a line. It is the lineWriter of pkg/pgconn.
-type lineWriter struct {
-	fn  func(line string)
-	buf []byte
-}
-
-// Write passes the complete lines of p, the rest waits for the next write or flush.
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		if i > 0 {
-			w.fn(string(w.buf[:i]))
-		}
-		w.buf = w.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-// flush passes the rest without a line end as the last line.
-func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.fn(string(w.buf))
-		w.buf = nil
-	}
-}
-
-// jscpd:ignore-end

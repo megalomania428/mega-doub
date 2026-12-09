@@ -4,7 +4,6 @@
 package rsync
 
 import (
-	"bytes"
 	"strconv"
 	"strings"
 )
@@ -101,36 +100,4 @@ func bytesValue(text string) string {
 // complete reports whether every statistics line was taken.
 func (s *stats) complete() bool {
 	return s.seen == seenAll
-}
-
-// lineWriter passes every non-empty line written to it to fn without its end. Both a
-// line feed and a carriage return end a line: with --progress rsync redraws one line
-// with carriage returns, so \r\n is one end and the empty line between is not passed.
-type lineWriter struct {
-	fn  func(line string)
-	buf []byte
-}
-
-// Write passes the complete lines of p, the rest waits for the next write or flush.
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		if i > 0 {
-			w.fn(string(w.buf[:i]))
-		}
-		w.buf = w.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-// flush passes the rest without a line end as the last line.
-func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.fn(string(w.buf))
-		w.buf = nil
-	}
 }

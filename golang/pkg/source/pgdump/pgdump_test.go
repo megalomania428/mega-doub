@@ -1,4 +1,4 @@
-// cspell:ignore pgconn pgdump
+// cspell:ignore pgconn pgdump pgsource
 
 package pgdump
 
@@ -22,9 +22,8 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/source"
+	"github.com/megalomania428/mega-doub/pkg/source/pgsource"
 )
-
-// jscpd:ignore-start
 
 // skipOrFail skips the test; in GitHub Actions the test fails instead.
 func skipOrFail(t *testing.T, reason string) {
@@ -82,8 +81,6 @@ func (r *logRecorder) records(t *testing.T, msg string) []map[string]any {
 	}
 	return out
 }
-
-// jscpd:ignore-end
 
 func ptr[T any](v T) *T {
 	return &v
@@ -173,8 +170,8 @@ func TestConfig_MarshalYAML(t *testing.T) {
 		{
 			name: "defaults",
 			c:    Config{SourceBase: base},
-			want: shown{SourceBase: base, Config: defaultConn(), Parallel: 1,
-				Format: "custom", Globals: true, Args: []string{}},
+			want: shown{Base: pgsource.Base{SourceBase: base, Config: defaultConn()},
+				Parallel: 1, Format: "custom", Globals: true, Args: []string{}},
 		},
 		{
 			name: "set values",
@@ -182,15 +179,16 @@ func TestConfig_MarshalYAML(t *testing.T) {
 				DatabasesInclude: []string{"app.*"}, DatabasesExclude: []string{"app_tmp"},
 				Parallel: ptr(3), Format: ptr("tar"), Unpack: ptr(true),
 				Globals: ptr(false), Args: []string{"--no-owner"}},
-			want: shown{SourceBase: base, Config: conn, DatabasesInclude: []string{"app.*"},
+			want: shown{Base: pgsource.Base{SourceBase: base, Config: conn},
+				DatabasesInclude: []string{"app.*"},
 				DatabasesExclude: []string{"app_tmp"}, Parallel: 3, Format: "tar",
 				Unpack: true, Args: []string{"--no-owner"}},
 		},
 		{
 			name: "empty args",
 			c:    Config{SourceBase: base, Format: ptr("plain"), Args: []string{}},
-			want: shown{SourceBase: base, Config: defaultConn(), Parallel: 1,
-				Format: "plain", Globals: true, Args: []string{}},
+			want: shown{Base: pgsource.Base{SourceBase: base, Config: defaultConn()},
+				Parallel: 1, Format: "plain", Globals: true, Args: []string{}},
 		},
 	}
 	for _, tt := range tests {
@@ -228,7 +226,7 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 	if err := yaml.Load(out, &node); err != nil {
 		t.Fatalf("yaml.Load() error = %v", err)
 	}
-	cfg, err := decode(&node)
+	cfg, err := pgsource.Decode[Config](&node)
 	if err != nil {
 		t.Fatalf("decode() error = %v", err)
 	}

@@ -159,8 +159,6 @@ func openLocal(t *testing.T, conn pgconn.Config, f localFake, tmp string,
 	return place, target
 }
 
-// jscpd:ignore-start
-
 // probeEnv makes the test binary the probe: the file where it writes what it reads.
 const probeEnv = "MEGA_DOUB_TEST_PROBE"
 
@@ -293,8 +291,6 @@ func shortTempDir(t *testing.T) string {
 	t.Setenv("TMPDIR", dir)
 	return dir
 }
-
-// jscpd:ignore-end
 
 func TestSource_runLocal(t *testing.T) {
 	const seg = "pg_wal/000000010000000000000002"

@@ -618,6 +618,13 @@ func removeAll(path string) error {
 	return os.RemoveAll(path)
 }
 
+// RemoveAll removes path as Writer removes a part or a previous artifact: like
+// os.RemoveAll and, when that fails, again after it gives the owner the mode 0700 on
+// each directory under path, symbolic links not followed.
+func RemoveAll(path string) error {
+	return removeAll(path)
+}
+
 // unlock sets the mode 0700 on the directory name and on the directories under it; it
 // skips what it cannot change or list. It works from open directories by entry names,
 // so a path longer than PATH_MAX is no obstacle.

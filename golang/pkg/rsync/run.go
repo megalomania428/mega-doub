@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
@@ -197,12 +198,12 @@ func (j *job) version(ctx context.Context, side string) {
 // codes do not apply.
 func (j *job) copy(ctx context.Context) error {
 	cmd := j.command()
-	stdout := &lineWriter{fn: j.stdoutLine}
-	stderr := &lineWriter{fn: j.stderrLine}
+	stdout := lines.NewWriter(j.stdoutLine)
+	stderr := lines.NewWriter(j.stderrLine)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := j.local.Run(ctx, cmd)
-	stdout.flush()
-	stderr.flush()
+	stdout.Flush()
+	stderr.Flush()
 	if err == nil {
 		if !j.stats.complete() {
 			return ErrNoStats

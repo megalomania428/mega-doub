@@ -1,11 +1,10 @@
-// cspell:ignore basebackup pgbasebackup pgconn
+// cspell:ignore basebackup pgbasebackup pgconn pgsource
 
 // Package pgbasebackup is documented in pgbasebackup.go.
 package pgbasebackup
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,8 +20,10 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/dump"
+	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/source"
+	"github.com/megalomania428/mega-doub/pkg/source/pgsource"
 	"github.com/megalomania428/mega-doub/pkg/unpack"
 )
 
@@ -59,33 +60,14 @@ var (
 // joins the error otherwise.
 func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	report *source.Report, err error) {
-	// jscpd:ignore-start
+	dst = filepath.Clean(dst)
 	start := time.Now()
-	if rt == nil || rt.Transport == nil {
-		return nil, errNoTransport
-	}
-	log := rt.Logger()
-	place, err := s.conn.Open(ctx, pgconn.WithTransport(rt.Transport),
-		pgconn.WithLocalTransport(rt.LocalTransport), pgconn.WithSecrets(rt.Secrets),
-		pgconn.WithLogger(log))
+	place, log, err := pgsource.Open(ctx, s.conn, rt, errNoTransport,
+		pgsource.WithVersion())
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		cerr := place.Close()
-		switch {
-		case cerr == nil:
-		case err != nil:
-			err = errors.Join(err, fmt.Errorf("close tunnel: %w", cerr))
-		default:
-			report.Warnings = append(report.Warnings, "close tunnel: "+cerr.Error())
-		}
-	}()
-	// jscpd:ignore-end
-	if _, err = place.Client().Version(ctx); err != nil {
-		return nil, err
-	}
-	dst = filepath.Clean(dst)
+	defer pgsource.Close(place, &report, &err)
 	if *s.conn.Effective().RunOn == pgconn.RunOnLocal {
 		report, err = s.runLocal(ctx, log, place, dst)
 	} else {
@@ -108,20 +90,18 @@ func (s *Source) runTarget(ctx context.Context, log *slog.Logger, place *pgconn.
 	if err != nil {
 		return nil, err
 	}
-	stderr := &lineWriter{fn: func(line string) {
-		log.Info("postgres output", "program", program, "stream", "stderr", "line", line)
-	}}
+	stderr := lines.NewWriter(pgconn.Output(log, slog.LevelInfo, program, "stderr"))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t, err := s.newTake(runCtx, dst)
 	if err != nil {
 		return nil, err
 	}
-	out := &sink{name: t.name, cancel: cancel}
-	cmd.Stdout, cmd.Stderr = out, stderr
-	art, err := t.run(ctx, runCtx, out, func() error {
+	cmd.Stderr = stderr
+	art, err := t.run(ctx, runCtx, cancel, func(stdout io.Writer) error {
+		cmd.Stdout = stdout
 		err := place.Transport().Run(runCtx, cmd)
-		stderr.flush()
+		stderr.Flush()
 		return err
 	})
 	if err != nil {
@@ -185,36 +165,38 @@ func (s *Source) newTake(ctx context.Context, dst string) (*take, error) {
 	return t, nil
 }
 
-// run runs the program with runProgram, reads its stream through a pipe and commits
-// the artifact. An error that stopped the stream comes first, then that of the program as
-// it is, then that of the reader at the end of the stream; any of them aborts the
-// artifact, and the next Create removes a part that Abort could not remove. A failed
-// reader cancels runCtx at once, and the cancellation of the program it causes does not
-// hide the error of the reader. parent is the context that runCtx derives from.
-func (t *take) run(parent, runCtx context.Context, out *sink,
-	runProgram func() error) (source.Artifact, error) {
+// run runs the program with runProgram, which gets the stdout of the program, reads its
+// stream through a pipe and commits the artifact. An error that stopped the stream comes
+// first, then that of the program as it is, then that of the reader at the end of the
+// stream; any of them aborts the artifact, and the next Create removes a part that Abort
+// could not remove. A failed reader cancels runCtx at once with cancel, and the
+// cancellation of the program it causes does not hide the error of the reader. parent is
+// the context that runCtx derives from.
+func (t *take) run(parent, runCtx context.Context, cancel context.CancelFunc,
+	runProgram func(stdout io.Writer) error) (source.Artifact, error) {
 	pr, pw := io.Pipe()
-	out.ws = []io.Writer{pw}
+	ws := []io.Writer{pw}
 	if t.tee {
-		out.ws = []io.Writer{t.w, pw}
+		ws = []io.Writer{t.w, pw}
 	}
+	out := dump.NewSink(cancel, t.name, ws...)
 	done := make(chan error, 1)
 	go func() {
 		err := t.read(pr)
 		if err != nil {
-			out.cancel()
+			cancel()
 		}
 		_ = pr.CloseWithError(err)
 		done <- err
 	}()
-	runErr := runProgram()
+	runErr := runProgram(out)
 	_ = pw.Close()
 	readErr := <-done
 	readCut := readErr != nil && errors.Is(runErr, context.Canceled) && parent.Err() == nil
 	var err error
 	switch {
-	case out.err != nil:
-		err = out.err
+	case out.Err() != nil:
+		err = out.Err()
 	case runErr != nil && !readCut:
 		err = runErr
 	case readErr != nil:
@@ -268,7 +250,7 @@ func removeOther(log *slog.Logger, report *source.Report, dst, name string) {
 	}
 	for _, left := range []string{name + ".part", "." + name + ".old"} {
 		path := filepath.Join(dst, left)
-		if err := removeAll(path); err != nil {
+		if err := dump.RemoveAll(path); err != nil {
 			warn(path, err)
 		}
 	}
@@ -276,62 +258,12 @@ func removeOther(log *slog.Logger, report *source.Report, dst, name string) {
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	if err := removeAll(path); err != nil {
+	if err := dump.RemoveAll(path); err != nil {
 		warn(path, err)
 		return
 	}
 	log.Info("source item removed", "item", dirName, "path", path)
 }
-
-// jscpd:ignore-start
-
-// removeAll removes path like os.RemoveAll. When that fails, it gives the owner the mode
-// 0700 on each directory under path, symbolic links not followed, and tries again. It is
-// removeAll of pkg/dump.
-func removeAll(path string) error {
-	if err := os.RemoveAll(path); err == nil {
-		return nil
-	}
-	unlock(path)
-	return os.RemoveAll(path)
-}
-
-// unlock sets the mode 0700 on the directory name and on the directories under it; it
-// skips what it cannot change or list. It is unlock of pkg/dump.
-func unlock(name string) {
-	info, err := os.Lstat(name)
-	if err != nil || !info.IsDir() {
-		return
-	}
-	_ = os.Chmod(name, 0o700)
-	if root, err := os.OpenRoot(name); err == nil {
-		unlockRoot(root)
-		_ = root.Close()
-	}
-}
-
-// unlockRoot does unlock for the directories under the open directory root. It is
-// unlockRoot of pkg/dump.
-func unlockRoot(root *os.Root) {
-	dir, err := root.Open(".")
-	if err != nil {
-		return
-	}
-	entries, _ := dir.ReadDir(-1)
-	_ = dir.Close()
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		_ = root.Chmod(e.Name(), 0o700)
-		if sub, err := root.OpenRoot(e.Name()); err == nil {
-			unlockRoot(sub)
-			_ = sub.Close()
-		}
-	}
-}
-
-// jscpd:ignore-end
 
 // members are the members of the copy that the checks need, as extracting the
 // members in their order leaves them.
@@ -470,63 +402,3 @@ func (c *counter) Read(p []byte) (int, error) {
 	c.n += int64(n)
 	return n, err
 }
-
-// sink is the stdout of the program: it passes the stream to its writers. The first
-// failed write stops the run with cancel; the stream after it is dropped, so the
-// program never waits for a write.
-type sink struct {
-	name   string
-	ws     []io.Writer
-	cancel context.CancelFunc
-	err    error // first failed write, read after the run
-}
-
-// Write passes p to the writers until one fails and never fails itself.
-func (s *sink) Write(p []byte) (int, error) {
-	if s.err != nil {
-		return len(p), nil
-	}
-	for _, w := range s.ws {
-		if _, err := w.Write(p); err != nil {
-			s.err = fmt.Errorf("%s: %w", s.name, err)
-			s.cancel()
-			break
-		}
-	}
-	return len(p), nil
-}
-
-// jscpd:ignore-start
-
-// lineWriter passes every non-empty line written to it to fn without its end; a line
-// feed and a carriage return both end a line. It is the lineWriter of pkg/pgconn.
-type lineWriter struct {
-	fn  func(line string)
-	buf []byte
-}
-
-// Write passes the complete lines of p, the rest waits for the next write or flush.
-func (w *lineWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	for {
-		i := bytes.IndexAny(w.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		if i > 0 {
-			w.fn(string(w.buf[:i]))
-		}
-		w.buf = w.buf[i+1:]
-	}
-	return len(p), nil
-}
-
-// flush passes the rest without a line end as the last line.
-func (w *lineWriter) flush() {
-	if len(w.buf) > 0 {
-		w.fn(string(w.buf))
-		w.buf = nil
-	}
-}
-
-// jscpd:ignore-end

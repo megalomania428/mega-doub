@@ -34,8 +34,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// jscpd:ignore-start
-
 // probe connects to the socket of PGHOST and PGPORT as a client of PostgreSQL does and
 // writes all that the server sends to the file out. The fake programs run it before
 // their dump. It is probe of the tests of pgdumpall.
@@ -170,8 +168,6 @@ func shortTempDir(t *testing.T) string {
 	t.Setenv("TMPDIR", dir)
 	return dir
 }
-
-// jscpd:ignore-end
 
 // readEnv returns the lines of the file env of the fake split at the byte 0x1f: the
 // program, PGHOST, PGPORT and the socket; nil when no program wrote it.
