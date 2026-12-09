@@ -6,13 +6,14 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 )
 
 // Default directories, the instance name is appended to them.
-const (
-	defaultCopyDir  = "/var/lib/mega-doub/copy/"
-	defaultStateDir = "/var/lib/mega-doub/state/"
+var (
+	defaultCopyDir  = project.DataDir + "copy/"
+	defaultStateDir = project.DataDir + "state/"
 )
 
 // Defaults of global.retry, equal to those of go-lib-ci.
@@ -142,7 +143,7 @@ func defaultConfig() *Config {
 			},
 		},
 		Vault:   Vault{Timeout: Duration(30 * time.Second)},
-		Storage: Storage{Name: "default", Threads: 4, Tag: "mega-doub"},
+		Storage: Storage{Name: "default", Threads: 4, Tag: project.Name},
 		Prune:   Prune{Keep: []string{}, Threads: 4},
 		Check:   Check{Every: Duration(168 * time.Hour), TestRestoreBytes: 256 << 20},
 	}

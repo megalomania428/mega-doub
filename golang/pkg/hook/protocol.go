@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/megalomania428/mega-doub/internal/project"
 )
 
 // commandPrefix starts a line of stdout that is a command to mega-doub.
-const commandPrefix = "::mega-doub::"
+var commandPrefix = "::" + project.Name + "::"
 
 // lineLimit is the longest line of hook output in a record and the longest command line
 // with its prefix.

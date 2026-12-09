@@ -18,7 +18,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
-const hint = "run '" + project.Name + " --help'"
+var hint = "run '" + project.Name + " --help'"
 
 var errCommandRequired = errors.New("command is required")
 

@@ -9,13 +9,14 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/rsync"
 	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
 // passphraseVar is the variable of the rsync process that the askpass program prints.
-const passphraseVar = "MEGA_DOUB_FILES_KEY_PASSPHRASE"
+var passphraseVar = project.EnvPrefix + "FILES_KEY_PASSPHRASE"
 
 // keyDirPrefix is the prefix of the temporary directory of the key files inside the
 // state directory.

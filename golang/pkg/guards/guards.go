@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/hook"
 	"github.com/megalomania428/mega-doub/pkg/logging"
@@ -245,7 +246,7 @@ func isNil(f hook.Freezer) bool {
 // label returns the label of the freezers of the run runID of the instance:
 // mega-doub-<instance>-<run_id>.
 func label(instance, runID string) string {
-	return "mega-doub-" + instance + "-" + runID
+	return project.Name + "-" + instance + "-" + runID
 }
 
 // buildError is the failure to build the freezer of the provider name; it reads as a

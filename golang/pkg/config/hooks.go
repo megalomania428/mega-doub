@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/megalomania428/mega-doub/internal/project"
 )
 
 // Places to run a hook, the values of run_on.
@@ -21,7 +23,7 @@ const (
 const defaultHookTimeout = 60 * time.Second
 
 // hookEnvPrefix starts the names of the variables that mega-doub sets itself.
-const hookEnvPrefix = "MEGA_DOUB_"
+var hookEnvPrefix = project.EnvPrefix
 
 // hookEnvName is the pattern of a name of env: package hook gives only such names to
 // the environment wrapper of the transports.

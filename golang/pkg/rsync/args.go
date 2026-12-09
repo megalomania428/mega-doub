@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/megalomania428/mega-doub/internal/project"
 )
 
 // shortWithArg are the short options of rsync 3.5.0 that take an argument: the rest of
@@ -144,8 +146,8 @@ func checkValue(option, value string) string {
 	case option == "debug" && hasHelpWord(value):
 		return msgDebugHelp
 	case clearsFilters(option, value):
-		return fmt.Sprintf("filter rule %q is not allowed: it clears the exclusions of "+
-			"mega-doub", value)
+		return fmt.Sprintf("filter rule %q is not allowed: it clears the exclusions of %s",
+			value, project.Name)
 	}
 	return ""
 }

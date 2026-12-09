@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
@@ -139,7 +140,7 @@ func askpassScript(name string) string {
 
 // passphrasePrefix is the prefix of the passphrase variable: the variables of mega-doub,
 // which rsync, OpenSSH and the askpass program do not read.
-const passphrasePrefix = "MEGA_DOUB_"
+var passphrasePrefix = project.EnvPrefix
 
 // passphraseName reports whether s is the name of a variable of sh with the prefix
 // passphrasePrefix.

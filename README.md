@@ -54,6 +54,22 @@ scripts/build.sh
 scripts/tests/go-smoke.sh "${RUNNER_TEMP:-/tmp}/mega-doub-build/linux-amd64/mega-doub"
 ```
 
+`PROJECT_NAME` renames the product in `scripts/build.sh`, such as `PROJECT_NAME=mini-lipa scripts/build.sh`: unset or empty it keeps `mega-doub`, and a name that is not lowercase ASCII letters and digits in words joined by single dashes, starting with a letter, ends the script with code `2`. The tests and checks of the repository expect the default name, so they run without `PROJECT_NAME`.
+
+The script passes the name to `golang/internal/project` with `-X`, and the binary of the host platform must print it first in `--version`.
+
+With the name `mini-lipa` the following change:
+
+- the binary `mini-lipa` and the archives `mini-lipa-<version>-<os>-<arch>.tar.xz` with the only file `mini-lipa`;
+- the command name in `--help`, `--version`, the hints of the log records and the refusal of a filter rule of `rsync`;
+- the default configuration file `/usr/local/etc/mini-lipa/main.yaml` and the default directories `/var/lib/mini-lipa/copy/<instance>` and `/var/lib/mini-lipa/state/<instance>`;
+- the prefix `MINI_LIPA_` of the variables of the hooks, of the names that `env` of a hook must not use and of the passphrase variable of the key of `files`;
+- the hook commands `::mini-lipa::<command>`;
+- the `application_name` of PostgreSQL, the end marker of the answers of `psql` in `pg-backup` and the freezer label `mini-lipa-<instance>-<run_id>`;
+- the default storage tag `mini-lipa` and the prefix `mini-lipa-tunnel-` of the temporary directory of a tunnel.
+
+The workflow `.github/workflows/build.yaml` builds and titles the release with the repository variable `PROJECT_NAME`, so a fork renames the product by setting it; without it the name is `mega-doub`. The rest of this README uses the default name.
+
 ### Releases
 
 A pushed tag `v*` builds the release of the tag with the archives of all platforms and publishes it with the generated release notes; a tag skips the Go checks, the smoke checks and the integration tests. A pull request from this repository builds the one shared draft release `v999` instead: the archives of every build are added to it and replace the ones with the same name, the older ones stay, so the draft is cleaned up by deleting it by hand. `v999` must stay a draft: the pull requests do not touch a published release, but they do update a published prerelease `v999` and replace its archives. For pull requests from forks and from Dependabot the workflow `.github/workflows/build.yaml` runs neither its stage `checks` nor its stage `build`, see [CI](#ci): no checks, no build, no publication. An archive `mega-doub-<version>-<os>-<arch>.tar.xz` holds the only file `mega-doub`, and its version has `.` and `/` replaced with `_`: the tag, such as `mega-doub-v0_0_1-linux-amd64.tar.xz`, or outside a tag `git describe` with `.dev.<run number>.<run attempt>` of GitHub Actions, such as `mega-doub-v0_0_1-3-g1a2b3c4_dev_42_1-linux-amd64.tar.xz`, where each number is `0` outside GitHub Actions. `mega-doub version` prints the same version with `.` and `/` kept.
@@ -1172,4 +1188,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd alvistack askpass basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
+<!-- cspell:ignore acd alvistack askpass basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags lipa mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->

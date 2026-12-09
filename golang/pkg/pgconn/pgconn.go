@@ -8,10 +8,12 @@
 // the server with psql or pgx.
 package pgconn
 
-import "github.com/megalomania428/mega-doub/pkg/secret"
+import (
+	"github.com/megalomania428/mega-doub/internal/project"
+	"github.com/megalomania428/mega-doub/pkg/secret"
+)
 
-// Values of run_on and client, the defaults of the fields and the application name that
-// the programs and the clients report to the server.
+// Values of run_on and client and the defaults of the fields.
 const (
 	RunOnTarget = "target"
 	RunOnLocal  = "local"
@@ -19,8 +21,11 @@ const (
 	ClientPgx   = "pgx"
 	DefaultHost = "/var/run/postgresql"
 	DefaultPort = 5432
-	AppName     = "mega-doub"
 )
+
+// AppName is the application name that the programs and the clients report to the
+// server.
+var AppName = project.Name
 
 // Config is the connection fields that a type of a source or a freezer provider embeds
 // with yaml:",inline". A nil pointer means that the key is absent or null, and the

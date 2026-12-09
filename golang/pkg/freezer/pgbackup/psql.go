@@ -27,6 +27,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/secret"
@@ -43,7 +44,7 @@ var psqlArgs = []string{"-X", "-w", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1"}
 
 // markerPrefix starts the marker that ends every answer of psql. A dash is outside the
 // alphabet of base64 and of the digits, so no line of data equals the marker.
-const markerPrefix = "mega-doub-end-"
+var markerPrefix = project.Name + "-end-"
 
 // maxAnswer bounds the lines of one answer of psql before its marker, in bytes with
 // their line feeds, as the limits of the configuration and of Vault.

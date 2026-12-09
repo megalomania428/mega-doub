@@ -9,5 +9,6 @@
 - After a change of `golang/go.mod` or of the imports of `engine/`, `scripts/engine-mod.sh` runs again.
 - MegaLinter runs on a copy without `engine/go.mod` and `engine/go.sum`.
 - The full check of the code is `scripts/tests/go-checks.sh`.
+- Go code takes the product name, its derived values and the env variable prefix only from `golang/internal/project`; its test rejects string literals with the name elsewhere, except `_test.go` and `engine/integration`.
 
 <!-- cspell:ignore duplicacy gonoproxy goprivate -->

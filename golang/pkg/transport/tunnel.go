@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/megalomania428/mega-doub/internal/project"
 )
 
 // DefaultSocketName is the file name of the tunnel socket without WithSocketName.
@@ -214,7 +216,7 @@ func listenTunnel(o tunnelOptions) (net.Listener, string, error) {
 	if err := checkSocketParent(parent); err != nil {
 		return nil, "", err
 	}
-	dir, err := os.MkdirTemp(parent, "mega-doub-tunnel-")
+	dir, err := os.MkdirTemp(parent, project.Name+"-tunnel-")
 	if err != nil {
 		return nil, "", fmt.Errorf("create tunnel directory: %w", err)
 	}

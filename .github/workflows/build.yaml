@@ -209,6 +209,7 @@ jobs:
       - name: build
         env:
           PLATFORMS: ${{ matrix.platforms }}
+          PROJECT_NAME: ${{ vars.PROJECT_NAME }}
         run: |
           read -ra platforms <<<"${PLATFORMS}"
           scripts/build.sh "${platforms[@]}"
@@ -218,7 +219,9 @@ jobs:
         uses: ncipollo/release-action@v1
         with:
           tag: ${{ github.ref_type == 'tag' && github.ref_name || 'v999' }}
-          name: mega-doub ${{ github.ref_type == 'tag' && github.ref_name || 'draft' }}
+          name: >-
+            ${{ vars.PROJECT_NAME || 'mega-doub' }}
+            ${{ github.ref_type == 'tag' && github.ref_name || 'draft' }}
           draft: ${{ github.ref_type != 'tag' }}
           allowUpdates: true
           updateOnlyUnreleased: ${{ github.ref_type != 'tag' }}

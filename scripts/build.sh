@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cspell:ignore doub freebsd goarch goarm gonosumdb goos goproxy ldflags loong mipsle
-# cspell:ignore flock riscv trimpath
+# cspell:ignore abcdefghijklmnopqrstuvwxyz flock gohostarch gohostos riscv trimpath
 # Builds mega-doub with CGO_ENABLED=0 for the given <os>/<arch> platforms, or for all of
 # the list below, in RUNNER_TEMP (/tmp without it). Prints the path of each tar.xz
 # archive, or of each binary with --no-archive.
@@ -15,6 +15,8 @@ if [[ "${source_path}" != */* ]]; then
   source_path="./${source_path}"
 fi
 root="$(CDPATH="" cd -- "${source_path%/*}/.." && pwd)"
+# PROJECT_NAME renames the binary, the archives and every name that the binary shows.
+name="${PROJECT_NAME:-mega-doub}"
 # Every platform that builds with CGO_ENABLED=0; the others are left out.
 platforms=(
   android/arm64
@@ -73,6 +75,18 @@ done
 if [[ "${#selected[@]}" -eq 0 ]]; then
   selected=("${platforms[@]}")
 fi
+# The name makes a file name, a path and a name of a variable of sh, so only ASCII fits.
+# A range such as a-z or 0-9 may take more characters in some locales, so the characters
+# are listed, and BASH_ENV may have set nocasematch, so it is unset before the match.
+shopt -u nocasematch
+lower='abcdefghijklmnopqrstuvwxyz'
+alnum="${lower}0123456789"
+name_pattern="^[${lower}][${alnum}]*(-[${alnum}]+)*$"
+if [[ ! "${name}" =~ ${name_pattern} ]]; then
+  echo "build.sh: PROJECT_NAME [${name}] is not lowercase letters and digits in words" \
+    "joined by single dashes, starting with a letter" >&2
+  exit 2
+fi
 mkdir -p "${tmp}"
 # Concurrent runs take turns, so none of them replaces the files that another one uses.
 exec {lock}>"${tmp}/mega-doub-build.lock"
@@ -91,15 +105,22 @@ build="${tmp}/mega-doub-build"
 out="${tmp}/mega-doub-out"
 rm -rf "${build}" "${out}"
 mkdir -p "${build}" "${out}"
+# The package project derives the default paths, the prefix of the environment variables
+# and the other names that the binary shows from its variable Name.
+ldflags="-s -w -X main.version=${version} -X main.commit=${commit}"
+ldflags+=" -X github.com/megalomania428/mega-doub/internal/project.Name=${name}"
 # GOPROXY and GONOSUMDB come from scripts/module-proxy.sh in the environment.
 "${root}/scripts/engine-mod.sh"
 cd "${root}/engine"
+# Only a binary of the platform of this host runs here, to check the name in --version.
+# GOHOSTOS and GOHOSTARCH ignore GOOS and GOARCH set in the environment.
+host="$(go env GOHOSTOS)/$(go env GOHOSTARCH)"
 for platform in "${selected[@]}"; do
   os="${platform%/*}"
   arch="${platform#*/}"
-  bin="${build}/${os}-${arch}/mega-doub"
+  bin="${build}/${os}-${arch}/${name}"
   CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" GOARM=7 go build -trimpath -o "${bin}" \
-    -ldflags "-s -w -X main.version=${version} -X main.commit=${commit}" ./cmd/mega-doub
+    -ldflags "${ldflags}" ./cmd/mega-doub
   if [[ "${os}" == 'linux' || "${os}" == 'freebsd' ]]; then
     info="$(file -b "${bin}")"
     if [[ "${info}" != *'statically linked'* ]]; then
@@ -107,12 +128,25 @@ for platform in "${selected[@]}"; do
       exit 1
     fi
   fi
+  # A mistyped package path in -X changes nothing without an error, so the binary of
+  # this host must print the name first.
+  if [[ "${platform}" == "${host}" ]]; then
+    if ! line="$("${bin}" --version)"; then
+      echo "build.sh: ${platform} fails on --version" >&2
+      exit 1
+    fi
+    if [[ "${line}" != "${name} "* ]]; then
+      echo "build.sh: ${platform} prints [${line}] for --version without the name" \
+        "[${name}] first" >&2
+      exit 1
+    fi
+  fi
   if [[ "${archive}" -eq 0 ]]; then
     printf '%s\n' "${bin}"
     continue
   fi
-  archive_path="${out}/mega-doub-${file_version}-${os}-${arch}.tar.xz"
+  archive_path="${out}/${name}-${file_version}-${os}-${arch}.tar.xz"
   tar -C "${bin%/*}" --owner=0 --group=0 --numeric-owner --mode=0755 -cJf \
-    "${archive_path}" mega-doub
+    "${archive_path}" "${name}"
   printf '%s\n' "${archive_path}"
 done

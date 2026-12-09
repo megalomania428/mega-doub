@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/megalomania428/mega-doub/internal/project"
 )
 
 // Places to run a hook, the values of Hook.RunOn.
@@ -28,7 +30,7 @@ const (
 const defaultTimeout = 60 * time.Second
 
 // envPrefix starts the names of the variables that mega-doub sets itself.
-const envPrefix = "MEGA_DOUB_"
+var envPrefix = project.EnvPrefix
 
 // envName matches a name that the environment wrapper of the transport accepts.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

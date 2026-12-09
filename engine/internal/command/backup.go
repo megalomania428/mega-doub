@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/model"
 )
@@ -35,7 +36,7 @@ const (
 )
 
 // hintInit is the field hint of the record storage is not initialized.
-const hintInit = "run 'mega-doub init' first"
+var hintInit = "run '" + project.Name + " init' first"
 
 // partialSuffix ends the names of the incomplete files of the sources in the copy
 // directory.
