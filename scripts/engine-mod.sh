@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cspell:ignore aklxe cbcb doub duplicacy gffv gonosumdb goproxy gotoolchain mktemp
-# cspell:ignore modfile goversion nxadm
+# cspell:ignore jdngdc jyzi modfile goversion nxadm nzia orwq uufqs
 # Generates engine/go.mod and engine/go.sum, which git does not keep, from the template
 # below with go mod tidy. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
 set -euo pipefail
@@ -30,16 +30,24 @@ if [[ "${source_path}" != */* ]]; then
 fi
 root="$(cd "${source_path%/*}/.." && pwd)"
 module='github.com/megalomania428/mega-doub'
-# The version follows scripts/module-proxy.sh. GONOSUMDB keeps duplicacy.invalid out of
-# the checksum database, so these lines of go.sum check the integrity of the module.
+# The versions follow scripts/module-proxy.sh. GONOSUMDB keeps duplicacy.invalid and
+# rclone.invalid out of the checksum database, so these lines of go.sum check the
+# integrity of the modules.
 version='v3.3.0-p003'
 zip_hash='Zx6mYLvwCmmAKLXE0rlHmu'  # DevSkim: ignore DS173237
 zip_hash+='j73a12ka8A512B/ryRGZk=' # DevSkim: ignore DS173237
 mod_hash='mw7oPUGffv3Yu3PMlTGWoz'  # DevSkim: ignore DS173237
 mod_hash+='f3XnL06eR4FIK8R/cbcbI=' # DevSkim: ignore DS173237
+rclone_version='v1.76.0-p002'
+rclone_zip_hash='uiBJyziFOUufqs3CitIkLY'  # DevSkim: ignore DS173237
+rclone_zip_hash+='K0rcg2CXhhCJdngdcORWQ=' # DevSkim: ignore DS173237
+rclone_mod_hash='PoNZIA6Rv+01jY+WxLTz08'  # DevSkim: ignore DS173237
+rclone_mod_hash+='i/QBEPz/6L5s1aD24Z5tc=' # DevSkim: ignore DS173237
 pinned=(
   "duplicacy.invalid/v3 ${version} h1:${zip_hash}"
   "duplicacy.invalid/v3 ${version}/go.mod h1:${mod_hash}"
+  "rclone.invalid ${rclone_version} h1:${rclone_zip_hash}"
+  "rclone.invalid ${rclone_version}/go.mod h1:${rclone_mod_hash}"
 )
 go_version="$(sed -n 's/^go //p' "${root}/golang/go.mod")"
 if [[ -z "${go_version}" ]]; then
@@ -88,6 +96,7 @@ log="${work}/tidy.log"
   printf '\tgithub.com/nxadm/tail v1.4.11\n'
   printf '\t%s v0.0.0-00010101000000-000000000000\n)\n\n' "${module}"
   printf 'replace %s => ../golang\n' "${module}"
+  printf 'replace github.com/rclone/rclone => rclone.invalid %s\n' "${rclone_version}"
 } >"${mod}"
 # Prints the sort key of a Go version like go1.27, go1.27.0 or go1.27rc1: major, minor,
 # the kind of the release (alpha, beta, rc, final), its number and the patch. A release

@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# cspell:ignore duplicacy flock goproxy gonosumdb mktemp txz
-# Prints GOPROXY and GONOSUMDB for the module duplicacy.invalid/v3 as NAME=value lines,
-# fit for "${GITHUB_ENV}" and for export. The release archive with the file-based Go
-# module proxy is downloaded and unpacked into RUNNER_TEMP, or /tmp without it, only
-# when the module version is not there yet; scripts/engine-mod.sh checks its integrity.
+# cspell:ignore duplicacy flock gonoproxy gonosumdb goprivate goproxy mktemp txz
+# Prints GOPROXY and GONOSUMDB for the modules duplicacy.invalid/v3 and rclone.invalid as
+# NAME=value lines, fit for "${GITHUB_ENV}" and for export. The release archive of each
+# module with its file-based Go module proxy is downloaded and unpacked into RUNNER_TEMP,
+# or /tmp without it, only when the module version is not there yet; scripts/engine-mod.sh
+# checks their integrity. GOPRIVATE and GONOPROXY stay unset for both modules: they turn
+# the file-based proxies off.
 set -euo pipefail
-# The tag, the archive and the version follow the version in scripts/engine-mod.sh.
-tag='duplicacy-v3.3.0p003'
-name='duplicacy-3_3_0-p003-goproxy'
-version='v3.3.0-p003'
 base='https://github.com/megalomania428/update-graves/releases/download'
 root="${RUNNER_TEMP:-/tmp}/mega-doub-modules"
-proxy="${root}/${name}"
-module="duplicacy.invalid/v3/@v/${version}.zip"
 # GOPROXY separates its entries with commas, the megalinter action splits PODMAN_ARGS
 # on whitespace and podman -v splits on colons.
 if [[ ! "${root}" =~ ^/[A-Za-z0-9/._-]+$ ]]; then
@@ -24,9 +20,20 @@ mkdir -p "${root}"
 # Concurrent runs take turns, so none of them replaces a proxy that another one uses.
 exec {lock}>"${root}/lock"
 flock "${lock}"
-if [[ ! -f "${proxy}/${module}" ]]; then
-  work="$(mktemp -d -p "${root}")"
-  trap 'rm -rf "${work}"' EXIT
+work=''
+# Puts the proxy NAME from the archive NAME.txz of the release TAG into the root unless
+# the proxy already has MODULE, the path of the zip of the module version in it.
+fetch() {
+  local tag="${1}" name="${2}" module="${3}"
+  local proxy="${root}/${name}"
+  if [[ -f "${proxy}/${module}" ]]; then
+    return
+  fi
+  # One directory serves both downloads and is removed on exit.
+  if [[ -z "${work}" ]]; then
+    work="$(mktemp -d -p "${root}")"
+    trap 'rm -rf "${work}"' EXIT
+  fi
   curl -fsSL --retry 3 -o "${work}/${name}.txz" "${base}/${tag}/${name}.txz"
   tar -C "${work}" -xf "${work}/${name}.txz"
   if [[ ! -f "${work}/${name}/${module}" ]]; then
@@ -35,10 +42,17 @@ if [[ ! -f "${proxy}/${module}" ]]; then
   fi
   # A proxy that lost its module, such as to a cleanup of /tmp, moves away to be removed.
   if [[ -e "${proxy}" ]]; then
-    mv -T "${proxy}" "${work}/stale"
+    mv -T "${proxy}" "${work}/${name}.stale"
   fi
   # The proxy moves in complete at once, so a run that stops halfway leaves none.
   mv -T "${work}/${name}" "${proxy}"
-fi
-printf 'GOPROXY=file://%s,https://proxy.golang.org,direct\n' "${proxy}"
-printf 'GONOSUMDB=duplicacy.invalid\n'
+}
+# The tags, the archives and the versions follow the versions in scripts/engine-mod.sh.
+duplicacy_proxy='duplicacy-3_3_0-p003-goproxy'
+rclone_proxy='rclone-1_76_0-p002-goproxy'
+fetch 'duplicacy-v3.3.0p003' "${duplicacy_proxy}" \
+  'duplicacy.invalid/v3/@v/v3.3.0-p003.zip'
+fetch 'rclone-v1.76.0p002' "${rclone_proxy}" 'rclone.invalid/@v/v1.76.0-p002.zip'
+printf 'GOPROXY=file://%s,file://%s,https://proxy.golang.org,direct\n' \
+  "${root}/${duplicacy_proxy}" "${root}/${rclone_proxy}"
+printf 'GONOSUMDB=duplicacy.invalid,rclone.invalid\n'
