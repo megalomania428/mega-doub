@@ -33,9 +33,11 @@ The workflow `.github/workflows/build.yaml` runs the checks and the build throug
 
 [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` in `${RUNNER_TEMP:-/tmp}` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`.
 
-[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`. Last it runs [scripts/tests/engine-mod-test.sh](scripts/tests/engine-mod-test.sh), the tests of the generator.
+[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`.
 
-`scripts/build.sh` runs `scripts/engine-mod.sh`, builds the binaries of all supported platforms in `engine/` with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary.
+Then it runs [scripts/tests/engine-mod-test.sh](scripts/tests/engine-mod-test.sh), the tests of the generator, and last [scripts/tests/build-test.sh](scripts/tests/build-test.sh), the tests of the build scripts.
+
+`scripts/build.sh` runs `scripts/engine-mod.sh`, builds the binaries of the given platforms, or of all supported ones without arguments, in `engine/` with `CGO_ENABLED=0` into `mega-doub-build/<os>-<arch>/mega-doub` and packs them into `mega-doub-out/`, and [scripts/tests/go-smoke.sh](scripts/tests/go-smoke.sh) `<binary>` checks the exit codes of a built binary.
 
 `scripts/engine-mod.sh`, `scripts/tests/go-checks.sh` and `scripts/build.sh` need Go of the version in `golang/go.mod` and the variables of `scripts/module-proxy.sh` in the environment, and `go test -race` needs cgo with a C compiler.
 
@@ -54,7 +56,7 @@ scripts/tests/go-smoke.sh "${RUNNER_TEMP:-/tmp}/mega-doub-build/linux-amd64/mega
 
 ### Releases
 
-A pushed tag `v*` builds the release of the tag with the archives of all platforms and publishes it with the generated release notes; a tag skips the Go checks, the smoke checks and the integration tests. A pull request from this repository builds the one shared draft release `v999` instead: the archives of every build are added to it and replace the ones with the same name, the older ones stay, so the draft is cleaned up by deleting it by hand. `v999` must stay a draft: the pull requests do not touch a published release, but they do update a published prerelease `v999` and replace its archives. For pull requests from forks and from Dependabot the workflow `.github/workflows/build.yaml` does not run its job `build`: the checks, the build, the smoke checks, the integration tests and the publication. An archive `mega-doub-<version>-<os>-<arch>.tar.xz` holds the only file `mega-doub`, and its version has `.` and `/` replaced with `_`: the tag, such as `mega-doub-v0_0_1-linux-amd64.tar.xz`, or outside a tag `git describe` with `.dev.<run number>.<run attempt>` of GitHub Actions, such as `mega-doub-v0_0_1-3-g1a2b3c4_dev_42_1-linux-amd64.tar.xz`, where each number is `0` outside GitHub Actions. `mega-doub version` prints the same version with `.` and `/` kept.
+A pushed tag `v*` builds the release of the tag with the archives of all platforms and publishes it with the generated release notes; a tag skips the Go checks, the smoke checks and the integration tests. A pull request from this repository builds the one shared draft release `v999` instead: the archives of every build are added to it and replace the ones with the same name, the older ones stay, so the draft is cleaned up by deleting it by hand. `v999` must stay a draft: the pull requests do not touch a published release, but they do update a published prerelease `v999` and replace its archives. For pull requests from forks and from Dependabot the workflow `.github/workflows/build.yaml` runs neither its stage `checks` nor its stage `build`, see [CI](#ci): no checks, no build, no publication. An archive `mega-doub-<version>-<os>-<arch>.tar.xz` holds the only file `mega-doub`, and its version has `.` and `/` replaced with `_`: the tag, such as `mega-doub-v0_0_1-linux-amd64.tar.xz`, or outside a tag `git describe` with `.dev.<run number>.<run attempt>` of GitHub Actions, such as `mega-doub-v0_0_1-3-g1a2b3c4_dev_42_1-linux-amd64.tar.xz`, where each number is `0` outside GitHub Actions. `mega-doub version` prints the same version with `.` and `/` kept.
 
 Once a week `.github/workflows/build.yaml` also runs by `schedule` on the default branch with all the steps except the publication: it builds and tests, but leaves the draft `v999` as the pull requests made it.
 
@@ -65,9 +67,44 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
+### CI
+
+The workflow `build` has two stages: `checks`, then `build`.
+
+- `checks` runs seven jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
+  - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` runs `sudo scripts/tests/podman.sh` first.
+- `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
+  - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
+  - A scheduled run builds without publishing.
+
+#### CI scripts
+
+- `scripts/tests/binary-checks.sh <check>…` builds the platform of `go env GOOS` and `GOARCH` with `build.sh --no-archive`, then runs the checks in the given order and stops at the first failure.
+  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
+  - An empty list or an unknown check ends with the code `2` before the build.
+  - The Google Drive key is not passed to the build and to `smoke`.
+- `scripts/build.sh [--no-archive] [<os>/<arch>…]` builds the given platforms of its list, or all of them without arguments. With `--no-archive` it prints the paths of the binaries and makes no archives.
+  - A foreign or repeated platform and any other option end with the code `2` before anything is removed, created or locked.
+- `scripts/tests/build-test.sh` checks that `build.sh` and `binary-checks.sh` refuse arguments with the code `2` before any directory is made, and that an exported `CDPATH` does not change their roots.
+  - `go-checks.sh` runs it after `engine-mod-test.sh`.
+
+#### CI caches
+
+- The Go module cache (`~/go/pkg/mod`) is restored by every job and saved only by `checks (go)` when there was no exact hit.
+- The Go build cache (`~/.cache/go-build`) is restored by every job and saved under the key of the job when there was no exact hit.
+  - After a restore, exact or partial, the time of all its files is set two days back. Go renews the time of an entry it uses and never trims entries that young during the job.
+  - Before a save after a partial hit, the entries not newer than that time are removed: those that the job neither used nor created.
+  - So a new generation holds only what its job needs, whatever Go would trim by age. An exact hit is not saved again.
+- The keys hash `golang/go.mod`, `golang/go.sum`, `scripts/engine-mod.sh`, `scripts/tests/engine-mod-test.sh` and `scripts/tests/integration.sh`; `restore-keys` take the prefix without the hash.
+- A tag run neither restores nor saves caches, so a release is built without them.
+
+#### New platform
+
+A platform added to `scripts/build.sh` must be added to one of the five groups of the job `build` in `.github/workflows/build.yaml` too. Nothing checks it, and a platform outside every group is not built or released.
+
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The workflow runs it with `all`, which is `local`, `rustfs`, `gdrive` and `files`, and so does a run without an argument.
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files` and `postgres`; `all` and a run without an argument run all five. The workflow runs a job per scenario, see [CI](#ci).
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -137,7 +174,52 @@ MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh local
 MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)" \
   scripts/tests/integration.sh gdrive
+scripts/tests/integration.sh postgres
 ```
+
+### PostgreSQL stand
+
+The helpers in `engine/integration/postgres*.go` run PostgreSQL servers in containers of rootless podman for the integration tests, and `TestPostgresStand` checks the stand itself.
+
+`scripts/tests/integration.sh postgres` runs `TestPostgresStand` and the tests of the helpers, and `all` includes it. The stand starts the servers of the versions 15 to 18; the newest version also runs with superusers of other OS names.
+
+- `MEGA_DOUB_IT_PG_VERSIONS` – the major versions of the servers, separated by spaces, `15 16 17 18` by default. Every version runs as a parallel subtest `pg<version>`.
+- `MEGA_DOUB_IT_PG_IMAGE` – the image with its registry and without its tag, `mirror.gcr.io/library/postgres` by default; the tag is the major version.
+  - The first part of the name must be a registry, that is, have a `.` or a `:` or be `localhost`.
+  - With a short name such as `postgres` the test fails before it starts a container, since podman would search its registries, Docker Hub among them.
+- `MEGA_DOUB_IT_PG_RUN` – an optional label of the containers of a run, up to 63 letters, digits, `.`, `_` and `-`. Give every run its own value.
+- `MEGA_DOUB_IT_PG_BIN` – the directory of the client programs on the host; without it the tests take the newest `/usr/lib/postgresql/<version>/bin` with `pg_dump`. The client must be at least as new as every server.
+- Without podman or any of the client programs `pg_dump`, `pg_dumpall`, `pg_basebackup`, `pg_restore`, `pg_verifybackup`, `psql` and `pg_isready` the tests are skipped, and they fail in GitHub Actions.
+- The temporary directory must be short: the path of the socket of a server is limited to 103 bytes.
+- The superuser of a server has the name of the user of the OS. The user cannot be `root` or have a name that starts with `pg_`: the test fails before it starts a container.
+
+The client programs of PostgreSQL 18 come from PGDG. In CI the step `sudo scripts/tests/podman.sh` of the job `checks (postgres)` updates podman from the repository of alvistack and installs `postgresql-client-18`; locally, install the client by hand.
+
+The summary of `integration.sh` has the line `postgres client <N>: pg15 <podman run> + <ready>, …`. For each version it shows the time of `podman run` of the new cluster with the longest run, which includes the pull of the image, and the time until that server is ready. Copies of clusters are not counted.
+
+Every container is named `mega-doub-it-pg<version>-<random>` and has these labels:
+
+- `mega-doub-it`;
+- `mega-doub-it.pid` – the process ID of the test binary;
+- `mega-doub-it.start` – the start time of that process in clock ticks after the boot, field 22 of `/proc/<pid>/stat`;
+- `mega-doub-it.run` – the value of `MEGA_DOUB_IT_PG_RUN`, when it is set.
+
+A test removes its containers when it ends normally. Before it creates one, it prints the line `<name>: starting PostgreSQL <version> for test process <pid>` to the output of the test binary.
+
+- `go test` streams the output of one package without package arguments, with `-v` and one package, or with `-v -p 1`: only then the line is visible before the creation.
+- In the other runs, such as `go test -v ./...` with several packages and `-p` over 1, `go test` holds the output of a package until it ends, and without `-v` it shows nothing of a package that passes.
+- So a test that is killed may leave no name in the output: find its containers by the labels.
+
+A test binary that dies before its end, killed with `SIGKILL`, interrupted or stopped by the timeout of `go test`, leaves its containers behind. Remove only the containers of that test, each with `podman rm -f -v -t 0 <name>`:
+
+- If the output of the test is streamed, take the names from the lines `starting PostgreSQL`.
+- Otherwise run `podman ps -a --filter label=mega-doub-it.run=<value> --format '{{.Names}}'` with the `MEGA_DOUB_IT_PG_RUN` of that test.
+- For every name run `podman container inspect --format '{{index .Config.Labels "mega-doub-it.pid"}} {{index .Config.Labels "mega-doub-it.start"}}' <name>`, which prints the process ID and the start time of the test.
+- Take a name only when the process is gone: `/proc/<pid>` does not exist, or `sed 's/.*) //' /proc/<pid>/stat | cut -d' ' -f20` prints another start time than the label.
+- Read `/proc` in the PID namespace of the test: in another one, such as another container, the same ID belongs to another process.
+- Without both a streamed output of the test and `MEGA_DOUB_IT_PG_RUN`, the containers of the test cannot be told from those of other dead tests.
+
+A test that dies also leaves its directories in its temporary directory: the data directories `TestPostgresStand…` and the socket directories `pg…`. Give every run a temporary directory of its own (`TMPDIR`), as in CI, and remove it with `podman unshare rm -rf <directory>`.
 
 ## Usage
 
@@ -199,7 +281,9 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - An empty or missing `targets` gives the warning `no targets configured`. Every target has a `name` that matches `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, so `.`, `..` and a name starting with `.` or `-` fail, unique among the targets, and a `transport` of `local` or `ssh`. A target without sources gives the warning `target "<name>" has no sources`.
 - An `ssh` target requires `host`, `user` and `known_hosts`, an absolute path; `port` is from `1` to `65535`, `connect_timeout` is above zero and `auth` is a non-empty list of `agent`, `key` and `password` without repeats. `key` is required when `auth` has `key` and `password` when it has `password`; a `key` or a `password` without its method is allowed, a non-empty `key_passphrase` requires `key` in `auth`.
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
-- Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too; the only source type is [`files`](#files-source). A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
+- Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too.
+- A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
+- The source types are [`files`](#files-source) and, see [PostgreSQL sources](#postgresql-sources), [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup).
 - The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
 
@@ -239,10 +323,15 @@ A signal or `global.timeout` during the collection stops it, and the run removes
 - Under `sudo` only the command that `sudo` starts gets the signals: its descendants that run as root, and the command itself when it ignores `SIGTERM`, may outlive the stop.
 - On an `ssh` target only the remote program of the session gets the signals, its children are not tracked.
 
-The collection logs these records, the values of the secrets of the storage in the fields `error`, `reason` and `text` replaced with `***`:
+The collection logs these records, the values of the secrets of the storage in the fields `error`, `reason`, `text` and `item` replaced with `***`:
 
 - `level=INFO msg="collection started"` with `run_id`, the identifier of the run, and `targets`;
 - `level=INFO msg="source completed"` with `target`, `source`, `duration_ms`, `bytes`, `files` and `warnings`, then `level=WARN msg="source warning"` with `target`, `source` and `text` for every warning;
+- `level=INFO msg="source item skipped"` with `target`, `source`, `item`, the name of the item, and `reason` for every item that a source did not collect and that is not an error;
+  - It is written only when the source ends as ok or failed, also when `Run` fails and when the wrapper of the source fails after a successful `Run`; a source that ends as skipped or interrupted writes none.
+  - After `source completed` and all `source warning` records of an ok source, and before `source failed` of a failed one.
+  - The skipped items are not part of the summary.
+  - A source must not put its own secrets, such as a database password, into an item name or a reason: only the secrets of the storage are masked.
 - `level=ERROR msg="source failed"` with `target`, `source` and `error`, `level=ERROR msg="target failed"` with `target` and `error`;
 - `level=WARN msg="source skipped"` with `target`, `source` and `reason`, `level=WARN msg="target skipped"` with `target` and `reason`;
 - `level=WARN msg="copy entry not in configuration"` with `path`, relative to `global.copy_dir`, for every extra entry, or with `error` when a directory cannot be read; nothing is checked after a stop;
@@ -267,7 +356,7 @@ A source may also open its own connections to the host of the target, as `files`
 
 ## Files source
 
-The source type `files` is the only one: it copies the paths of its target into `<copy_dir>/<target>/<source>` with the `rsync` of the system. It needs `rsync` on the host of mega-doub and on the target, and the OpenSSH client `ssh` on the host of mega-doub for an `ssh` target.
+The source type `files` copies the paths of its target into `<copy_dir>/<target>/<source>` with the `rsync` of the system. It needs `rsync` on the host of mega-doub and on the target, and the OpenSSH client `ssh` on the host of mega-doub for an `ssh` target.
 
 ```yaml
 sources:
@@ -357,9 +446,288 @@ The source logs these records besides the records of [Collection](#collection):
 - `level=INFO msg="rsync stats"` with `target`, `source`, `files`, `transferred_files`, `bytes` and `transferred_bytes`;
 - `msg="rsync output"` with `target`, `source`, `stream` and `line`: at `DEBUG` for a line of stdout that is not a statistic, at `INFO` for a line of stderr.
 
+## PostgreSQL sources
+
+The source types `pg_dump`, `pg_dumpall` and `pg_basebackup` copy a PostgreSQL cluster with the programs of PostgreSQL. The freezer provider `pg-backup` of [Freeze](#freeze) shares their connection fields.
+
+- The client programs of PostgreSQL (`pg_dump`, `pg_dumpall`, `pg_basebackup` and `psql`) must be installed on the side that runs them: the target with `run_on: target`, the host of mega-doub with `run_on: local`.
+- With `run_on: local` the major version of the client is not lower than that of the server.
+- The server is PostgreSQL 15 or newer; an older one fails the source with `postgres server version <number> is not supported: 15 or newer is required`.
+
+### Connection fields
+
+A key that is absent or `null` gets its default; an empty string and `0` are kept as values.
+
+- `bin_dir` – the absolute directory of the PostgreSQL programs; by default they are looked up in `PATH` of the side that runs them.
+- `host` – a host name without spaces or the absolute path of a socket directory, `/var/run/postgresql` by default.
+  - With `run_on: target`, `host` may be a list of hosts separated by commas with the rules of libpq, the same for `psql` and `pgx`; a socket directory with a comma in its name is not supported.
+  - With `run_on: local`, `host` is one host or one socket directory: with a list the tunnel opens, its connection to the target fails with the record `tunnel connection failed`, and the source fails.
+- `port` – from 1 to 65535, `5432` by default.
+- `user` – the database user, not set by default.
+- `password` – a secret reference, not set by default; an empty value means that mega-doub passes no password.
+- `sslmode` – `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, not set by default.
+- `run_on` – `target` or `local`, `target` by default, see [Programs and clients](#programs-and-clients).
+- `run_as` – the operating system user that runs the programs through `sudo -n -u <user>`, not set by default and not allowed with `run_on: local`, see [run_as and sudoers](#run_as-and-sudoers).
+- `client` – `psql` or `pgx`, `psql` by default.
+
+`config show` prints the effective values of `host`, `port`, `run_on` and `client`. With `client: pgx` and `run_as` but without `password` the check warns: pgx cannot use the peer authentication that the programs get from `run_as`.
+
+The environment of a program:
+
+- A program with arguments always gets `PGHOST`, `PGPORT` and `PGAPPNAME=mega-doub`, and an empty `PGHOSTADDR`: `PGHOST`, `PGPORT` and `PGHOSTADDR` of the environment of the side that runs it have no effect.
+- `PGUSER` and `PGSSLMODE` are passed only when `user` and `sslmode` are set, `PGDATABASE` only for a non-empty database name and `PGPASSWORD` only for a non-empty `password`.
+- The `psql` session of `pg-backup`, a program in a pipe, gets a connection string with `host`, an empty `hostaddr`, `port`, `dbname` and `application_name=mega-doub`, and `user` and `sslmode` only when set.
+  - It has no `passfile` and no variables of mega-doub: the password goes through stdin into `PGPASSWORD`, see [psql connection and password](#psql-connection-and-password).
+- The variables above win over inherited variables of the same name. What else the program inherits depends on where it runs.
+  - With `run_on: local` and with a `local` target without `run_as`, it inherits the whole environment of the mega-doub process.
+  - With a `local` target and `run_as`, sudo gets the environment of the mega-doub process and applies its own rules; by default it resets the environment, so inherited `PG*` variables do not reach the program.
+  - With an `ssh` target without `run_as`, it gets the environment of the login session that sshd opens for the user of the target, not that of the mega-doub process.
+  - With an `ssh` target and `run_as`, sudo gets that login environment and applies its own rules in the same way.
+- What mega-doub does not pass, libpq takes from the `PG*` variables, the files of the user and its defaults on the side where the program runs.
+  - Without `user` and any other source libpq uses the name of the operating system user.
+- With `run_as`, libpq reads the files of that user, such as `~/.pgpass` and `~/.pg_service.conf`; mega-doub does not clean the environment, and under sudo the sudoers rules decide what stays of it.
+- `PGSERVICE` must not be set for mega-doub or where the programs run: libpq reads the service file before the environment, so its `host`, `port` or `dbname` override `PGHOST`, `PGPORT` and `PGDATABASE`.
+  - The dump then goes to another cluster, or one database is written under the name of another.
+  - The service file cannot replace the explicit parameters of the connection string of a pipe.
+
+The programs run with `-w` and never ask for a password: the dump fails when the server requires one and libpq got none. The `password` of the source goes only through `PGPASSWORD`, and the passwordless methods, such as peer, work as usual.
+
+The password never appears in the arguments, in the connection string or in the errors of the commands that mega-doub builds. mega-doub does not mask it in the output of the PostgreSQL programs themselves.
+
+### Programs and clients
+
+`run_on: target`, the default, runs the programs on the data side through the transport of the target. `run_on: local` runs them on the host of mega-doub, from `bin_dir` or from its `PATH`, and they reach the server through a tunnel via the target.
+
+- The tunnel is the unix socket `.s.PGSQL.<port>` in a new directory `mega-doub-tunnel-*` of the temporary directory. The programs get that directory as `PGHOST`, the port of the source as `PGPORT` and an empty `PGHOSTADDR`.
+- The tunnel closes when the source ends. A failed close is a warning `close tunnel: …` of the report after a successful run, otherwise it joins the error.
+- The directory has the mode `0700` and the socket `0600`. The parent directory and all above it belong to root or to the current user and are not writable by the group or by others, unless the sticky bit is set.
+  - `/tmp` and `/var/tmp` and the directories of the current user with the mode `0755` pass. The check does not read access control lists.
+  - A directory that fails the check fails the source with an error that names the directory and the reason.
+- The path of the socket is at most 103 bytes, the portable limit of unix sockets: a longer one fails with `tunnel socket path is too long`, so the temporary directory must be short.
+- The tunnel copies data in both directions. On close it removes its directory and waits at most one second for its connections; one that the transport cannot interrupt ends when its peer answers or the transport closes.
+
+The programs connect to a unix socket, where libpq does not use TLS, so with `run_on: local` the `sslmode` does not apply to them. The leg from the target to the server with a TCP `host` is not encrypted and the certificate of the server is not verified.
+
+TLS is mandatory only with `sslmode` `require`, `verify-ca` or `verify-full`: with `prefer` and a server without TLS the connection is unencrypted with any client. For the programs it needs `run_on: target`.
+
+Over TCP libpq (`gssencmode=prefer` by default) may choose GSSAPI encryption instead of TLS when a Kerberos ticket exists and the server has GSS. The connection is then encrypted without TLS, and the check of the certificate by `verify-ca` or `verify-full` does not happen.
+
+Mandatory TLS with the check of the certificate needs `PGGSSENCMODE=disable` in the environment of every libpq program of a source: `psql`, `pg_dump`, `pg_dumpall` and `pg_basebackup`. mega-doub does not set it.
+
+The client `pgx` has no GSSAPI encryption of its own: pgx v5 only authenticates with a registered GSS provider, and mega-doub registers none. The programs of a source with `client: pgx` are libpq all the same, so they need the variable too.
+
+- Only `run_on: target` needs it: with `run_on: local` the programs reach the server through a unix socket, where there is no GSSAPI encryption.
+- A `local` target without `run_as`: set it in the environment of the mega-doub process.
+- An `ssh` target without `run_as`: the commands run in an exec session of sshd, so set it in `sshd_config` of the target with `SetEnv PGGSSENCMODE=disable` (OpenSSH 7.8 and newer).
+  - Or in `/etc/environment`, when `UsePAM yes` is set and the PAM stack of sshd has `pam_env`.
+  - Both reach the sessions of every user of the target; `SetEnv` in a block `Match User <login>` of `sshd_config` limits it to the backup user.
+- With `run_as` the variable must first reach sudo by the way above, and sudo, which resets the environment, must keep it for the rule of these calls: `Defaults!MEGA_DOUB_SOURCE env_keep += "PGGSSENCMODE"`.
+  - `MEGA_DOUB_SOURCE` is the `Cmnd_Alias` of [run_as and sudoers](#run_as-and-sudoers); for the `psql` session of `pg-backup` it is `Defaults!MEGA_DOUB_PSQL`, see [Sudoers rules of psql](#sudoers-rules-of-psql).
+
+The client `psql`, the default, reads the version of the server and lists the databases with `psql` at the place of `run_on`. The client `pgx` does it in the mega-doub process and connects through the transport of the target for any `run_on`, so a host name is resolved on the side of the target.
+
+- With `pgx` the `host` and the `port` always come from the fields or their defaults, not from `PGHOST` and `PGPORT` of the process.
+- The unset `user`, `sslmode`, the password and the other libpq parameters come from the `PG*` variables and the pgpass file of the mega-doub process.
+- `pgx` applies `sslmode`: in a source it serves only the queries of the version and of the list of databases, in `pg-backup` the whole session.
+- `pgx` needs the client encoding UTF8: a database `postgres` in `SQL_ASCII` or `LATIN1` fails with `simple protocol queries must be run with client_encoding=UTF8`. Use `client: psql` for such a server.
+- With `psql` and an unset `password` the environment and the password files of the side that runs `psql` are used, with `pgx` those of the host of mega-doub.
+
+With `run_on: local` and `client: psql`, `psql` is needed on the host of mega-doub too; `pgx` needs no program.
+
+### run_as and sudoers
+
+With `run_as: <user>` a call without variables is started by `sudo -n -u <user> -- <program> <arguments>`. Only the `psql` session of `pg-backup` is such a call, see [Sudoers rules of psql](#sudoers-rules-of-psql).
+
+Every call of `pg_dump`, `pg_dumpall`, `pg_basebackup` and of the `psql` of a source carries variables, such as `PGHOST` and `PGPORT`. For them sudo starts `env -u SHELLOPTS -u BASHOPTS sh -c '<wrapper script>' -- <program> <arguments>` as `<user>`.
+
+- `env` drops the shell options that the session of `<user>` may carry, for example from `~/.pam_environment`: with `noexec` in `SHELLOPTS` the shell would run nothing and exit with `0`.
+  - The program does not get these two variables.
+- The variables go through stdin, so they never get into the command line of any process.
+  - The wrapper checks the stream with the built-in commands of the shell only; the only external commands are `env`, started by sudo, and `cat`.
+- The stream is a random mark, a colon, `export` lines with checks and the same mark. The wrapper reads all of it first and runs nothing unless the stream ends with the mark, so a cut stream starts no program.
+- After the exports the wrapper checks with `case` that every variable holds exactly its value; on a failed `export` or check it fails with a non-zero code, `125` for a check, without starting the program.
+- The output of the `export` lines and of the checks is discarded, so no value reaches the stdout or the stderr of the call.
+- A name that the shell computes or refuses, such as `PIPESTATUS`, `UID`, `LINENO` or `RANDOM` in Bash, does not start the program. With a shell that treats it as an ordinary variable, such as `dash`, the value is delivered.
+- A call with the name `_`, `SHLVL`, `BASH_ALIASES` or `BASH_CMDS` is refused before the start with an error that names the rule and the number of the entry, but not the value.
+- The program gets the environment of the session plus the variables of the call, without `SHELLOPTS` and `BASHOPTS`. The wrapper needs `env` and `cat` on the target.
+- The sudoers rule of the backup user must allow the command `env -u SHELLOPTS -u BASHOPTS sh -c '<wrapper script>' --` with any arguments for `(<user>)`, without a password, see the rule below.
+  - A rule for the program alone does not match.
+  - The script is one line with quotes and `$`, so it must be escaped in `/etc/sudoers` and checked with `sudo -l`.
+- The wrapper executes the lines that it reads from stdin, so the rule effectively lets the backup user run any command as `<user>`, as the wrapper of `sudo` without `-u` does as root.
+  - Choose `<user>` with the minimal rights.
+- A call without variables, the `psql` session of `pg-backup`, is started by sudo directly, and the rule for the program is enough.
+
+The rule is a `Cmnd_Alias`, because a `Defaults!` entry takes no command line arguments. The final `*` matches the program and its arguments; `<wrapper script>` is written as one argument with the escapes of [sudoers](#sudoers-rules-of-psql) for an argument:
+
+<!-- markdownlint-disable MD013 -->
+
+```text
+Cmnd_Alias MEGA_DOUB_SOURCE = /usr/bin/env -u SHELLOPTS -u BASHOPTS sh -c <wrapper script> -- *
+<login> ALL=(<user>) NOPASSWD: MEGA_DOUB_SOURCE
+Defaults!MEGA_DOUB_SOURCE env_keep += "PGGSSENCMODE"
+```
+
+<!-- markdownlint-enable MD013 -->
+
+- `/usr/bin/env` is the path of `env` that sudo finds in its `secure_path`; `sh` stays without a path, as sudo passes it.
+- The `Defaults!` line is needed only for the variable `PGGSSENCMODE`, see [Programs and clients](#programs-and-clients).
+
+### Items of a dump
+
+`pg_dump` writes one file or directory per database. `pg_dumpall` and `pg_basebackup` write one artifact and have no item filter.
+
+- An item name becomes a file name reversibly: bytes outside `[A-Za-z0-9._-]` and a leading `.` or `_` are written as `%XX` with uppercase hex digits.
+- A name that ends with `.` or with `.part` in any case gets its last dot written as `%2E`, so it never looks like a temporary `*.part` file.
+- File names never start with `_` or `.`, so such names stay free for service files.
+- An empty item name is an error of the item; a name too long for the file system fails when the artifact is created, so it is an error of the item too.
+- Item names are compared with case, only the ending `.part` without it. On a file system that ignores case, items that differ only by case land in one file and overwrite each other.
+- On such a file system the cleanup may also remove a fresh artifact if the file system kept the older spelling of the name.
+- If two selected items get the same file name from the forms, the source fails before any work and nothing is cleaned up.
+
+Selecting the databases:
+
+- `databases_include` and `databases_exclude` hold regular expressions (RE2) that match the whole name of the database, as `^(?:…)$`.
+  - An invalid expression is a configuration problem at `<key>[<index>]` that does not repeat it.
+- The order is fixed: the system databases `template0` and `template1`, then `databases_include`, then `databases_exclude`. An empty `databases_include` selects everything.
+- The filter only returns the skipped items. The runner logs `source item skipped` for each with the reason `system item`, `not matched by <include key>` or `matched by <exclude key>`, see [Collection](#collection).
+- An empty selection is an error of the source, `no items selected`, also when the filter skips all; the error of a cancel comes instead when the loop is canceled. Nothing is cleaned up.
+- `parallel` is the number of the databases dumped at the same time, `1` by default; a value below `1` is an error. With `1` the databases go strictly in the order of the list, otherwise their order is not guaranteed.
+- New databases do not start after the cancel is noticed, and the started ones get the same context.
+
+Writing and cleaning:
+
+- An artifact is written atomically: the data goes to `<path>.part` with the mode `0600`, a directory with `0700`, and is published by a rename after `fsync`.
+  - A leftover `<path>.part` of an earlier failed run is removed first.
+- When a directory is replaced, the previous one is first renamed to `.<name>.old`; the next run moves it back or removes it, so the previous artifact is never lost.
+- The check of the data comes before the publication: the head and the tail of the data, up to 4 KiB each, and the checks of the format. A failed check keeps the previous artifact and names the check in the error.
+- A database that fails before the publication keeps its previous artifact.
+  - One that fails after it, such as on a failed directory sync after the rename, already has the new artifact and still counts as failed.
+- A failed database does not stop the others. The error of the source is `N items failed: a, b, c` with the first three of them.
+- After a run that is not canceled the source removes the artifacts of its formats that no database keeps: those of the previous format of a dumped database and those of databases that left the selection.
+  - The artifact of a failed database, names that start with `_` or `.`, `*.part` and entries of no format of the source stay.
+  - A link is removed itself, without its target; a link to a regular file counts as a file artifact, to a directory as a directory artifact, a broken one as both, any other link stays.
+  - The cancel is checked before each entry, but a removal that has begun, also of a whole tree, goes to the end. A cancel during the cleanup is an error of the run.
+  - A failed removal is a warning of the report and the cleanup goes on; a directory that cannot be listed gives a warning and no cleanup.
+
+The check of `args` of a source type reads the options like getopt: an empty element, `--`, an element `--=…`, an operand and an option without its value are problems.
+
+- A forbidden letter inside a group of short options is one problem per element.
+- A long option is taken by its exact name first: a forbidden name is a problem, and a name that takes a value takes it after `=` or as the next element.
+- A name that is not exactly in the tables and is a proper prefix of one of them is the problem `abbreviation of a long option`. Other long options are not checked.
+
+### pg_dump
+
+The source `pg_dump` dumps every selected database on the data side with `run_on: target` or on the host of mega-doub with `run_on: local` into one file per database.
+
+- `databases_include` and `databases_exclude` select the databases, see [Items of a dump](#items-of-a-dump).
+- `format` is `plain`, `custom` or `tar`, `custom` by default. The files are `<database>.sql`, `<database>.dump` and `<database>.tar`, with the name encoded as above.
+- `unpack` is `false` by default and works only with `format: tar`: the dump goes to the directory `<name>.dir/`, an archive of the format `directory` that `pg_restore -j` reads, and the report counts its files.
+  - The check of it is the regular file `toc.dat`. When `unpack` changes, the artifact of the other kind is removed after a successful dump of the database.
+- `globals` is `true` by default: before the databases `pg_dumpall --globals-only -w` writes `_globals.sql` with the mode `0600` into the directory of the source. `args` is not passed to it.
+  - The file holds the roles with the hashes of their passwords and the tablespaces. It reads `pg_authid`, so it needs a superuser.
+  - Without one `_globals` fails on every run: set `globals: false` and dump the roles separately.
+  - `pg_dumpall` connects to the database `postgres` and, if it does not exist, to `template1`: the role needs access to it in `pg_hba.conf`.
+  - The error of `_globals` does not stop the databases, but the source ends with an error. The file is checked for the line `-- PostgreSQL database cluster dump complete` near its end.
+  - With `globals: false` a previous `_globals.sql` and its `.part` are removed once a run that is not canceled reaches the databases; if the source fails earlier, they stay until the next such run.
+  - A file that cannot be removed stays, and after a run without an error a warning is in the report.
+- With `run_on: local`, `pg_dump --version` must not be older than the major version of the server, otherwise the source fails without any dump; the version of `pg_dumpall` is not checked separately.
+- `args` are more options of `pg_dump`, none by default; a database name operand is not allowed.
+  - Forbidden are the options that mega-doub sets: `-f/--file`, `-F/--format`, `-j/--jobs`, `-Z/--compress`, `-w/--no-password` and `-W/--password`.
+  - Forbidden are the connection options `-d/--dbname`, `-h/--host`, `-p/--port` and `-U/--username`, and `-?/--help` and `-V/--version`.
+
+The command line is `pg_dump --format=<format> [--compress=0] -w <args>`, the name of the database goes only into `PGDATABASE`. `custom` gets `--compress=0`: mega-doub compresses nothing itself, and a compressed dump breaks the deduplication of duplicacy, so the options of compression in `args` are forbidden.
+
+Plausibility checks before a file is published:
+
+- `plain`: the last 4 KiB of the file contain the line `-- PostgreSQL database dump complete`, not necessarily as the last one: `pg_dump` 17.6 and newer write `\unrestrict` lines after it.
+- `custom`: the file starts with `PGDMP`.
+- `tar`, named `tar` in the error `check tar failed`: the first 512-byte header has the magic `ustar\0` and the version `00`, a valid checksum, the name `toc.dat` and the type `'0'`, a regular file.
+
+In a `plain` dump `pg_dump` writes a random key into the `\restrict` and `\unrestrict` lines: it protects a restore from `psql` commands that an untrusted database could plant in the dump.
+
+- `--restrict-key` in `args` sets a fixed key, only with `plain` and of letters and digits. A fixed key is known in advance, so that protection is lost: use it only when that is understood.
+- The key and the marker must fit into the 4 KiB window of the check, so keep the key well below 4000 characters, otherwise a valid dump is rejected.
+
+### pg_dumpall
+
+The source `pg_dumpall` dumps the whole cluster into the single uncompressed file `cluster.sql` with the mode `0600`. It takes the connection fields and `args`.
+
+- `args` must not contain the options that mega-doub sets, nor an abbreviation of a forbidden long option, such as `--glob`, nor of a long option that takes a value, such as `--exclude-datab`.
+  - Other options are passed as they are.
+  - Set by mega-doub: `-f`/`--file`, `-w`/`--no-password`, `-W`/`--password`. Connection: `-d`/`--dbname`, `-l`/`--database`, `-h`/`--host`, `-p`/`--port`, `-U`/`--username`. Help and version: `-?`/`--help`, `-V`/`--version`.
+  - Narrowing the dump to global objects: `-g`/`--globals-only`, `-r`/`--roles-only` and `-t`/`--tablespaces-only`.
+- The dump holds the hashes of the passwords of the roles; `--no-role-passwords` removes them.
+- `args` can narrow the dump, such as `-s`, `-a` or `--exclude-database`; the check of the marker `-- PostgreSQL database cluster dump complete` does not see it.
+- With `pg_dumpall` 15.14, 16.10, 17.6, 18 and newer the `\restrict` key is random without `--restrict-key`, so two dumps of one cluster differ; the older ones write no `\restrict` line. `--restrict-key` is allowed.
+- The role needs access to the database `postgres` for the check of the server version, `pg_dump` must be next to `pg_dumpall`, and the program does not read `PGDATABASE`.
+- With `run_on: local` the version of `pg_dumpall` is checked, and a client older than the server fails before any dump.
+- On a failure before the publication the previous `cluster.sql` stays; after the rename, such as a failed directory sync, the new one is in place and the run ends with an error.
+
+### pg_basebackup
+
+The source `pg_basebackup` takes a physical copy of the cluster. The place of the program is chosen by `run_on`.
+
+- With `run_on: target` mega-doub runs `pg_basebackup -D - -F t -X <wal_method> -c <checkpoint> -w <args>` on the data side through the transport of the target.
+- With `run_on: local` it runs `pg_basebackup -D <dst>/basebackup.part -F t -X <wal_method> -c <checkpoint> -w <args>` on its host and connects it through the tunnel.
+  - The program must be in `PATH` or in `bin_dir` there. `run_as` is not supported with `run_on: local`.
+  - A client older than the server fails before the copy with `pg_basebackup version <client> is older than postgres server version <server>`.
+- The password of the replication role goes into `password` and reaches the program through `PGPASSWORD`.
+- `wal_method` is `stream`, the default with `run_on: local`, `fetch`, the default with `run_on: target`, or `none`. `stream` with `run_on: target` is a configuration error.
+  - `none` makes a copy without WAL: it restores only when the WAL written during the copy comes from a separate archive, made by `archive_command` or `pg_receivewal`.
+  - `fetch` needs enough `wal_keep_size`, or a replication slot created separately that holds the WAL.
+  - `-S`/`--slot` in `args` is not forbidden, but `pg_basebackup` itself rejects it with `fetch` and `none`: `replication slots can only be used with WAL streaming`. It works only with `stream`.
+- `checkpoint` is `fast`, the default, or `spread`.
+- `args` are more options of `pg_basebackup`, none by default. Forbidden are:
+  - the options that mega-doub sets: `-D`/`--pgdata`, `-F`/`--format`, `-X`/`--wal-method`, `-c`/`--checkpoint`, `-w`/`--no-password` and `-W`/`--password`;
+  - `-T`/`--tablespace-mapping`, compression (`-z`/`--gzip` and `-Z`/`--compress`), the connection options `-d`/`--dbname`, `-h`/`--host`, `-p`/`--port` and `-U`/`--username`, `-?`/`--help` and `-V`/`--version`;
+  - `--no-manifest`, since `backup_manifest` is checked, and `-R`/`--write-recovery-conf`, since it makes the restored server a standby.
+- `-i`/`--incremental` is allowed: a restore then needs `pg_combinebackup` and all the earlier copies of the chain.
+- `unpack` is `false` by default; it writes the unpacked data directory `base`.
+  - With extra tablespaces and `run_on: local` the run fails with `unpack is not supported with tablespaces: <oid>, …` and keeps the previous copy.
+- With `run_on: target` the copy goes to `-D -`: a cluster with extra tablespaces is not copied at all, with any `unpack`. `pg_basebackup` fails with `can only write single tablespace to stdout, database has <N>`.
+  - Such a cluster needs `run_on: local` with `unpack: false`, which keeps each tablespace as `<oid>.tar`.
+
+The layout of the copy:
+
+- `run_on: local`, `unpack: false`: the directory `basebackup` with `base.tar`, `backup_manifest` and, with `stream`, `pg_wal.tar` as regular files.
+- `run_on: local`, `unpack: true`: the directory `basebackup` with only the directory `base`; `pg_wal.tar` is merged into `base/pg_wal`, `backup_manifest` lies in `base/backup_manifest` and the archives are removed.
+  - The host of mega-doub needs free space for about two copies, since `base.tar` stays next to `base` until the unpacking ends.
+- `run_on: target`: no directory `basebackup`, the copy is the file `<dst>/base.tar` with `backup_manifest` inside it or, with `unpack: true`, the directory `<dst>/base`.
+- Extra tablespaces with `run_on: local`: each is a file `<oid>.tar` next to `base.tar`.
+
+The previous copy is replaced as a whole only after the program and the checks succeed, switching `unpack` included; a failure before that leaves it as it is. After the copy took its place (`ErrPublished`) a failure fails the run, but the copy is the new one.
+
+After a successful run the artifacts of the other form go away with their `.part` and `.old` leftovers: `base.tar` and `base` after `run_on: local`, `basebackup` after `run_on: target`.
+
+- Each removed artifact is logged as `source item removed`, a failed removal is a warning of the report. After a failed run, and after `ErrPublished`, the artifacts of the other form stay.
+
+Checks of the copy before it replaces the previous one:
+
+- `run_on: target` without `unpack`: the stream is read to its end and must end with the end-of-archive blocks, and `base.tar` holds `backup_label` and `backup_manifest` as regular files.
+  - Unless `wal_method` is `none`, `base.tar` holds a WAL segment in `pg_wal`.
+- `run_on: local` without `unpack`: `base.tar` and `backup_manifest`, with `stream` also `pg_wal.tar`, are regular files in the directory `basebackup`; the content of the archives is not read.
+- With `unpack`: `base/backup_label` and `base/backup_manifest` are regular files, and unless `wal_method` is `none` the directory `base/pg_wal` holds a WAL segment.
+
+A non-zero exit code of `pg_basebackup` fails the run with its exit status.
+
+The role needs `REPLICATION`, `CONNECT` on the database `postgres` and a line of `pg_hba.conf` for the database `postgres` besides the line `replication`, since the client reads the version first.
+
+- With `stream` the server must allow two replication connections, since `pg_basebackup` opens a second one for the WAL: `max_wal_senders` needs at least two free walsenders.
+- Without `-S`/`--slot` in `args` the program also creates a temporary replication slot, which needs a free one in `max_replication_slots`. `--no-slot` skips it, but the server may then remove WAL that the copy needs.
+
+### Records of the PostgreSQL sources
+
+- `level=INFO msg="postgres server"` with `version`, once per source.
+- `level=INFO msg="postgres output"` for every non-empty stderr line of a program and `level=DEBUG` for a stdout line, with `program`, `stream`, `line` and, for `pg_dump`, `item`, the database; `pg_dumpall` has no `item`.
+- `level=INFO msg="source item completed"` with `item`, `bytes` and `duration_ms`.
+- `level=ERROR msg="source item failed"` with `item` and `error`. It is not written for an item whose error comes from the cancel of the loop; an item with this record is always counted in `N items failed`.
+- `level=INFO msg="source item removed"` with `item` and the absolute `path` of an artifact that the cleanup removed.
+- `level=WARN msg="tunnel connection failed"` with `network`, `address` and `error` when dialing the target fails: the accepted connection is closed and accepting continues. It is not written after the close.
+- `level=WARN msg="tunnel accept failed"` with `error` when accepting fails other than by the close; it is retried after a pause from 5 ms doubling up to 1 s, and only the first failure of a series is logged.
+
 ## Hooks
 
-A target and a source of any type take the key `hooks`: the optional programs `pre`, `renew` and `post`, which freeze the data around the collection, and `max_freeze`. The sources of a target run inside the hooks of the target.
+A target and a source of any type take the key `hooks`: the optional programs `pre`, `renew` and `post`, which freeze the data around the collection, and `max_freeze`. A source also takes `freeze`, see [Freeze](#freeze). The sources of a target run inside the hooks of the target.
 
 ```yaml
 targets:
@@ -405,31 +773,37 @@ The validation reports these problems: an empty `command` or an empty program, a
 
 - A name of `env` matches `^[A-Za-z_][A-Za-z0-9_]*$`, does not start with `MEGA_DOUB_` and is not repeated.
 - `every` is above zero and above the effective `timeout` of `renew`.
-- `renew` without `post` and `max_freeze` without `pre` give warnings.
+- `renew` without `post` and `max_freeze` without `pre` and `freeze` give warnings.
 - A problem names its path, such as `targets[0].sources[1].hooks.renew.every`.
 
 `config show` prints `hooks` only where they are given, with the defaults of the fields of every hook filled in, except `every`. It prints `command` and `env` as they are written, so a secret must not be an argument of `command`.
 
 ### Phases
 
-`backup` runs `pre` of a target before its sources and `pre` of a source before its work. The sources of a target run in parallel up to `global.parallel_sources`, so the work of one source may start before `pre` of another. With `pre`, `post` runs at the end of the freeze window, see below, which may come before the end of the work; without `pre`, `post` runs after the work. The backup of the copy directory follows the collection.
+`backup` runs `pre` of a target before its sources and `pre` of a source before its work. The sources of a target run in parallel up to `global.parallel_sources`, so the work of one source may start before `pre` of another. With `pre` or `freeze`, `post` runs after the freeze window ends, which may come before the end of the work; without them, `post` runs after the work. The backup of the copy directory follows the collection.
 
-- A target or a source without `pre`, `renew` and `post` runs without hooks and markers.
+- A target without `pre`, `renew` and `post`, or a source without them and without `freeze`, runs without hooks and markers. A marker exists only for a scope with both `pre` and `post`.
+- A source with `freeze` and without `pre` runs in a guard without a marker.
 - A failed `pre` runs `post` if it is set, fails its target or source; the exit code is `1` when the revision is created, see [Exit codes](#exit-codes).
 - A failed `pre` of a target fails its sources that have not run, and a stop by the hooks of a target fails its running sources.
 
-The freeze window lasts from the end of `pre` to the start of `post`; without `pre` there is no window and `post` runs after the work.
+The freeze window lasts from the end of `pre`, with a freezer from the end of `Freeze`. It ends at the start of `post`, with a freezer at the start of `Thaw`, which `post` follows; without `pre` and `freeze` there is no window and `post` runs after the work.
 
-- A source with `pre` that reports its read data starts the end of its window: a running `renew` ends first, then the window ends and `post` begins, if it is set.
-- That source releases its target after `post`, or at the end of the window without `post`.
-- A source without `pre` that reports its read data releases its target at once; its `post`, if set, runs after the work.
-- A source that ends its work without a report runs `post`, if set, and then releases its target; without hooks it releases it at once.
-- When each source has released a target with `pre`, the end of its window starts the same way: a running `renew` ends first, then the window ends and `post` begins, if it is set.
-- A long read does not keep the target frozen only for a source that reports; any other source holds it to the end of its work.
+A source releases its target when it is fixed: when it reports its read data, or else when its run ends.
 
-`renew` runs on the grid of its interval from the end of `pre`, a tick during a running `renew` is skipped, and an attempt starts only when its `timeout` fits into the rest of the interval. `post` waits for a running `renew` to end.
+- A source with `pre` or `freeze` that reports its read data starts to end its window: a running `renew` is canceled and awaited, then `Thaw` runs with a freezer, and `post` follows, if it is set.
+- The window ends after that wait, so a slow `renew` lengthens it. The source releases its target after `Thaw` and `post` return, so a slow `Thaw` delays it; without both, the release follows the window.
+- A source without `pre` and `freeze` that reports its read data releases its target at once; its `post`, if set, runs after the work.
+- A source that ends its work without a report starts to end its window, if it has one, in the same way, runs `post` if set, and then releases its target; without hooks it releases it on return.
+- A target with `pre` starts to end its window when every source has released it: a running `renew` is canceled and awaited, then `post` runs, if it is set. A target has no `Thaw`.
+- Without `pre` a target has no window, and its `post` runs after its sources return.
+- A long read does not keep the target frozen only for a source that reports; any other source holds it until its run ends, with its `Thaw` and `post`.
 
-A failed `renew` and a window longer than `max_freeze` end the window fail-closed: the work is canceled, `post` runs at once and the target or the source fails.
+`renew` runs on the grid of its interval from the start of the window, and a tick that passes during a call is skipped. The deadline of a call is one interval from its actual start, so after a late start it lies past the next tick. A retry starts only when its `timeout` fits before the deadline, so it can begin after that tick.
+
+A `renew` that runs at the end of the window is canceled, and `Thaw` and `post` wait for its end.
+
+A failed `renew` and a window longer than `max_freeze` end the window fail-closed: the work is canceled, the target or the source fails, and `Thaw` with a freezer and `post` do not wait for the work but wait for the canceled `renew` to end.
 
 ### Environment
 
@@ -490,7 +864,224 @@ Before the collection, also without targets, `backup` runs the `post` of every m
 - A directory of the markers that can not be read stops `backup` before the collection with the exit code `3`.
 - `init`, `prune` and `--dry-run` do not touch the markers.
 
-A lock bound to a database session can not be a shell hook, it ends with the client that the hook starts. `FLUSH TABLES WITH READ LOCK` ends when the client exits, and `pg_backup_start()` and `pg_backup_stop()` of PostgreSQL 15 run in one connection: the freeze providers of the next stages serve such locks.
+A lock bound to a database session can not be a shell hook, it ends with the client that the hook starts. `FLUSH TABLES WITH READ LOCK` ends when the client exits, and `pg_backup_start()` and `pg_backup_stop()` of PostgreSQL 15 run in one connection: the freezer provider `pg-backup` serves them, see [Freeze](#freeze).
+
+### Freeze
+
+The key `hooks.freeze` of a source names a freezer provider and sets its fields at the level of `provider`; a target takes no `freeze`. The only provider of the binary is [`pg-backup`](#pg-backup).
+
+```yaml
+hooks:
+  freeze:
+    provider: pg-backup
+    run_as: postgres
+```
+
+The order of a run is `pre`, `Freeze`, the work, `Thaw`, `post`.
+
+- `Freeze` runs after `pre`, the rewrite of the marker, the skip check and the interval check; if any of them fails, `post` runs without `Freeze`. Without `pre` and a marker `Freeze` runs at once.
+- `Thaw` runs only after a successful `Freeze`. If `Freeze` fails, also by a cancel, the window does not open and there is no `freeze window` record; the work and `Thaw` do not run, and `post` still runs.
+  - The error is `freezer <name> freeze: <reason>`.
+- If `Thaw` fails, the error is `freezer <name> thaw: <reason>`. The join of the `Thaw` error and the `post` error, with every part once, is the result of the closing; it hides a skip.
+- The reason is masked with the masks of the guard, including those that `pre` declared.
+- `Freeze` and `Thaw` run under the context of the work, `post` under a context that a cancel does not stop. A source with `hooks.freeze` gets the context of the work of its target.
+  - It is also canceled when the work of the target returns, when the window of the target outlasts `max_freeze` or when a renewal of the target fails. `release` of the target does not cancel it.
+- `Thaw` is called at most once and always before `post`; concurrent ends wait for the same result. A running `renew` is awaited before `Thaw`.
+
+The freeze window opens at the end of `pre` or, with a freezer, at the end of `Freeze`: if `Freeze` returns `nil` it opens even when the context is already canceled, and the work then gets the canceled context. It closes once at the first of these ends:
+
+- the work returns, panics or calls `release`;
+- the window outlasts `max_freeze`, or a renewal fails.
+
+Then `renew` stops, the length of the window is decided, and `freeze window`, `Thaw`, `freezer thawed` or `freezer failed` and `post` follow. `max_freeze` and the grid of `renew` count from the start of the window.
+
+- A cancel does not close the window: work that ignores it keeps the freeze until it returns. `Thaw` then gets the canceled context.
+- When the window outlasts `max_freeze` or a renewal fails, the work is canceled and `Thaw` and `post` run without waiting for it. If the work panics, the panic goes on after `Thaw` and `post`.
+- If `max_freeze` is used up before the work starts, the work is not called, and `Thaw` and `post` run at once.
+
+The validation and the configuration:
+
+- An unknown provider is a load error at `hooks.freeze.provider`, a missing one at `hooks.freeze`, an unknown key of the block at `hooks.freeze.<key>`.
+- `freeze` in the hooks of a target is the validation error `freeze is only allowed in source hooks` for any value but `null`. `freeze: null` and a missing key are skipped and activate nothing.
+- The problems of the provider are at `targets[N].sources[M].hooks.freeze.<field>`.
+- `max_freeze` with `freeze` and without `pre` gives no warning, `renew` without `pre` stays an error.
+- A `freeze` other than `null` makes the hooks of the source active, so the guard is built for it, as for `pre`, `renew` or `post`.
+- `config show` prints the fields of the provider under the hooks of the source after `post`, a `plain:` reference and a value without a prefix as `plain:***`, the other references as written.
+- The provider is built from its name for a source with `freeze` only. It gets the directory of the source as the directory of its result, and the label `mega-doub-<instance>-<run_id>`.
+- If it cannot be built, because it is unknown, its builder fails, its configuration is missing or it returns no freezer, there is no `pre`, no marker, no work and no `post`.
+  - The source fails with `freezer <provider> freeze: <reason>`, never as a skip, and the record `freezer failed` has `phase=freeze` and the reason as it is.
+
+#### pg-backup
+
+The provider `pg-backup` puts a PostgreSQL session into the non-exclusive backup mode with `pg_backup_start` for the freeze and ends it with `pg_backup_stop` on the thaw. PostgreSQL 15 or newer is required.
+
+- The connection fields are those of [Connection fields](#connection-fields): `client`, `bin_dir`, `host`, `port`, `user`, `password`, `sslmode`, `run_on` and `run_as`.
+- `wait_for_archive` is `true` by default: `pg_backup_stop` waits until the last WAL segment of the backup is archived.
+- `checkpoint` is `fast`, the default, or `spread`: the kind of the checkpoint at the start of the backup.
+- `client: psql`, the default, keeps the session in a `psql` process that gets the queries on its stdin.
+- `client: pgx` opens the session itself through the target; the peer authentication of `run_as` is not available with it.
+- The session sets `statement_timeout = 0`, `idle_session_timeout = 0`, `transaction_timeout = 0` (PostgreSQL 17 and newer only), `tcp_keepalives_idle = 60`, `tcp_keepalives_interval = 10` and `tcp_keepalives_count = 6`.
+  - So the server does not end it during a long copy. With `psql` they are set by `SET` after the check of the version, before `pg_backup_start`.
+
+The result in the root of the directory of the source:
+
+- After a successful thaw the file `backup_label` is always there; a copy without it is not usable.
+- `backup_label` must lie in the root of the data directory, so the `paths` entry of the `files` source ends with `/./`, such as `/var/lib/postgresql/17/main/./`.
+  - Without `/./` the data lands in a subdirectory and `backup_label` beside it; a restore without `backup_label` in the data directory starts from the checkpoint of `pg_control`.
+- The file `tablespace_map` appears only when the cluster has tablespaces outside the data directory, and then it is required for the restore too. Without them its absence is normal.
+- The `files` source copies the data directory with `-a`, the default `-aHAX` included, which keeps links as links: `pg_tblspc/<oid>` stays a link, and the copy has no files of tablespaces outside the data directory.
+  - Add the directories of tablespaces outside the data directory to `paths` of the same `files` source as the data directory: its freeze window then covers them. A separate source does not fit.
+  - The `/./` of each tablespace path must put it in its own subdirectory: `/srv/pg/./tblspc_main` gives `tblspc_main`.
+    - The names differ between all the tablespaces of the source: `/srv/a/./data` and `/srv/b/./data` both land in `data/`.
+    - The name must not be one in the data directory of PostgreSQL (`base`, `global`, `pg_*` and the like), nor `backup_label` or `tablespace_map`, the files that the freeze writes to the root.
+    - With `/pgdata/./` and `/base` the tablespace lands in `base` of the cluster, and the copy cannot be restored.
+  - The restore moves that subdirectory to the path from `tablespace_map`. The `/./` and `-R` rules are in [Files source](#files-source).
+- If a result file cannot be written, both are removed and the thaw fails with the error `backup is not usable`. The same error comes when the session is lost or the context is canceled during the freeze.
+- The restore also needs the WAL from the start to the end of the backup. The operator archives it with `archive_mode` and `archive_command`.
+  - With `wait_for_archive: true` the thaw waits for the archiving of the last segment.
+- On a standby `pg_backup_stop` waits for the archiving only with `archive_mode = always`. With `archive_mode = on` and `wait_for_archive: true` it does not wait, and the operator checks the archive.
+
+The log and the thaw:
+
+- Every line of the stderr of `psql`, such as the NOTICE of `pg_backup_stop` about the archiving of WAL, is the record `postgres output` with `program=psql` and `stream=stderr`.
+- When a query fails, `psql` ends, and the error of the freeze or the thaw holds the tail of its stderr.
+- The thaw closes the stdin of `psql` and waits for it; a `psql` that ends before the thaw means a lost session.
+- On an `ssh` target `psql` takes one session of the ssh connection for the whole freeze, and the other commands of the target wait for a free one, see [ssh targets](#ssh-targets).
+  - With `parallel_sources` 8 or more the target has only one such session.
+
+##### psql and TLS
+
+With `run_on: target` `psql` runs on the target as the `run_as` user.
+
+- With a socket `host`, `/var/run/postgresql` by default, the peer authentication of that user works without a password.
+- With a TCP `host`, such as `db.example`, the server applies the method of the `pg_hba.conf` line for TCP connections, for example a password, and the freeze fails without it.
+- With a TCP `host` mandatory TLS needs `PGGSSENCMODE=disable` in the environment of `psql`, or libpq may choose GSSAPI encryption; where to set it, with `run_as` too, see [Programs and clients](#programs-and-clients).
+
+With `run_on: local` `psql` runs on the host of mega-doub and connects through the tunnel via the target by a unix socket, where libpq ignores `sslmode`.
+
+- With a TCP `host` every `sslmode` that requires TLS (`require`, `verify-ca` and `verify-full`) is rejected: the leg from the target to the server would go without TLS or without the check of its certificate.
+- The key `sslmode` of the configuration wins over the service and the environment, so `disable`, `allow` or `prefer` in it lets the freeze start.
+- Without the key `psql` takes its `sslmode` as libpq does, and the check follows it: the key `sslmode` of the `PGSERVICE` service of the environment of mega-doub, else its `PGSSLMODE`, else `require` for `PGREQUIRESSL=1`.
+  - Else it is `verify-full` when `sslrootcert`, of the service or `PGSSLROOTCERT`, is `system`. The freeze then fails before `psql` starts.
+- A passed check gives `psql` the `sslmode` that it found, the default `prefer` included, in its connection string, which wins over the service and the environment.
+  - So a later change of the service file or the environment does not change it.
+- A value that is not `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`, such as an empty `PGSSLMODE` or `sslmode=bogus` in the service, fails the freeze before `psql` starts, with the source named.
+- A `sslrootcert` of `system` that appears after the check is refused by libpq itself as a weak `sslmode`.
+- It fails too when a service is set and its `sslmode` cannot be told:
+  - the service file cannot be read;
+  - a line is 1023 bytes or more with its line feed, up to the end of the group of the service;
+    - libpq stops reading at the first line of the next group, that line included, so a long line in a group before the service counts, and one after its group does not;
+  - the group has a line without `=`, a line with the key `service`, a line with an empty key or a key with white space, or an LDAP lookup;
+    - `sslmode = verify-full` is such a line: libpq takes the key with the trailing space for an unknown one and rejects the line;
+  - the service is not in the files of the user and `PGSYSCONFDIR` is not set, since libpq has the directory of the system `pg_service.conf` compiled in.
+- Any other line with a key that libpq does not know passes this check, and `psql` itself refuses it when it connects, so TLS is never dropped silently.
+- Without an `sslmode` that requires TLS, `psql` with `run_on: local` and a TCP `host` sends the leg from the target without TLS; `pgx` with `prefer` tries TLS and goes on without it when the server has none.
+  - Mandatory TLS needs `sslmode` `require`, `verify-ca` or `verify-full` with `client: pgx` or `run_on: target`.
+
+##### psql connection and password
+
+The connection string of `psql` holds `host`, `port`, an empty `hostaddr` and `dbname`, so `PGHOST`, `PGPORT`, `PGHOSTADDR`, `PGDATABASE` and the `host`, `port` or `hostaddr` of a `PGSERVICE` service on the side of `psql` do not change the server.
+
+- An unset `user` comes from the `PGSERVICE` service of that side, else from its `PGUSER`; with none of them it is the name of the operating system user that runs `psql`.
+  - That user is `run_as`, else the login user of the target, the user of mega-doub with `run_on: local`.
+- `sslmode` comes from the service and `PGSSLMODE` of that side only where there is no check: with `run_on: local` and a TCP `host` the connection string holds the checked value.
+
+With `password`, `psql` runs inside `sh` as the user of `psql`. The `sh` reads the password from the first line of its stdin and runs `psql` with it in `PGPASSWORD`.
+
+- mega-doub never writes the password to a disk or to a command line. It overrides a `PGPASSWORD` of the environment of that side, and a `password` of a `PGSERVICE` service of that side wins over it.
+- On Linux `/proc/<pid>/environ` is readable only by its user and root, so the password is as protected as a file with the mode `0600` of the user of `psql`; the commands that `psql` runs, such as `\!`, inherit it.
+- The password must contain no line feed, no carriage return and no NUL byte.
+- Without `password`, `sh` is not used: libpq of `psql` takes the password from `PGPASSWORD`, `PGPASSFILE` or `~/.pgpass` of that user, or the server asks for none, as with peer or trust.
+
+##### sudo and its logs
+
+With `run_as` on a target the login user needs a sudoers rule for the command of `psql` as `run_as` without a password. The first line of the stdin of `sh` is the password and the rest is every query.
+
+- When sudo logs the input of commands, with `log_input` or `log_stdin` in its `Defaults` or the tag `LOG_INPUT:` in a rule, its I/O log on the disk of the target holds the password and the queries.
+- The password is also in the environment of the `psql` that `sh` starts as a sub-command.
+  - When sudo logs sub-commands (`log_subcmds`) or intercepts them (`intercept` in `Defaults` or the tag `INTERCEPT:`), it records every sub-command.
+  - Its event in a log in the JSON format or on a log server then holds the environment of the sub-command with `PGPASSWORD=<password>`.
+- Turn all of that off for the alias of the rules below with a line after the line of `Cmnd_Alias`, and drop the tags `LOG_INPUT:` and `INTERCEPT:` from the rule:
+
+```text
+Defaults!MEGA_DOUB_PSQL !log_input, !log_stdin, !log_subcmds, !intercept
+```
+
+- `!log_input` and `!log_stdin` keep the stdin, with the password, out of the I/O log, and `!log_subcmds` stops the log of the sub-commands, so no event holds their environment.
+- `!intercept` stops sudo from intercepting the sub-commands: it would check `psql` against the rules, find none for it in the rule below and reject it, so `psql` would not start.
+  - The denial is logged like any other, with the environment of sudo in a log in the JSON format or on a log server.
+
+With `run_as` on a target with the local transport, which is the host of mega-doub itself, sudo is started by the process of mega-doub and inherits its whole environment, so a password from an `env:` reference is in it. `run_on: local` starts no sudo.
+
+- sudo writes that environment as `submitenv` into every event of an allowed or a denied command that it logs in the JSON format, to a log file or syslog with `log_format` set to `json`, or to a log server (`log_servers`).
+  - It also writes it into `log.json` of the I/O log of the command, which any of `log_stdin`, `log_ttyin`, `log_stdout`, `log_stderr` and `log_ttyout` turns on: `log_input` sets the first two, `log_output` the other three.
+- The four options above do not change it, and sudo has no option that leaves `submitenv` out of an event. The log in the default format `sudo` and the event of the exit have no environment.
+- So with such a target and such a log take the password not from `env:` but from `file:` or `vault:`, which mega-doub reads itself and never puts into the environment, or keep the allowed command out of these logs.
+  - A `vault.token` from `env:` is in the environment, though.
+- The lines below turn off the event and, with all five options that turn on an I/O log, its I/O log.
+  - The rule must have none of the tags `LOG_INPUT:` and `LOG_OUTPUT:`, which set these options again after the `Defaults` lines:
+
+```text
+Defaults!MEGA_DOUB_PSQL !log_allowed, !log_stdin, !log_ttyin
+Defaults!MEGA_DOUB_PSQL !log_stdout, !log_stderr, !log_ttyout
+```
+
+- sudo then writes no event of the allowed run and no I/O log of it; a denied command, such as one that the rule does not match, still logs the environment of sudo.
+- With an `ssh` target sudo gets the environment of the ssh session of the target, not that of mega-doub, so none of this applies.
+- When `visudo -c` reports an option of either line as unknown, that sudo has no such option, and the option is dropped from the line.
+
+##### Sudoers rules of psql
+
+Every `<…>` below takes the value in the form that mega-doub passes to sudo, not the raw value of its key. sudo compares the arguments of a command with the rule as they are, without normalizing them.
+
+- `<bin_dir>` is the `bin_dir` of the freezer as a path without a trailing `/`, a repeated `/` and the components `.` and `..`, as `path.Join` writes it.
+  - So `bin_dir: /usr/bin/` gives `/usr/bin/psql` and `bin_dir: /opt/pg/17//bin` gives `/opt/pg/17/bin/psql`.
+- Write the path so in both rules: in the rule with `password` it is an argument, and a path in another form does not match.
+- Without `password` the command is `psql` with any arguments. Without `bin_dir` the rule names the full path of `psql` that sudo finds in its `secure_path`:
+
+```text
+Cmnd_Alias MEGA_DOUB_PSQL = <bin_dir>/psql
+<login> ALL=(<run_as>) NOPASSWD: MEGA_DOUB_PSQL
+```
+
+With `password` the command is `sh` with exactly these arguments, written on one line with the escapes of sudoers, and `psql` needs no rule of its own:
+
+<!-- markdownlint-disable MD013 -->
+
+```text
+Cmnd_Alias MEGA_DOUB_PSQL = /usr/bin/sh -c IFS\= read -r p || exit 1; PGPASSWORD\=$p exec "$@" sh <bin_dir>/psql -X -w -A -t -q -v ON_ERROR_STOP\=1 host\='<host>' hostaddr\='' port\='<port>' user\='<db_user>' sslmode\='<sslmode>' dbname\='postgres' application_name\='mega-doub'
+<login> ALL=(<run_as>) NOPASSWD: MEGA_DOUB_PSQL
+```
+
+<!-- markdownlint-enable MD013 -->
+
+- `/usr/bin/sh` is the path of `sh` that sudo finds in its `secure_path`. Without `bin_dir` the argument after `sh` is just `psql`, which `sh` finds in the `PATH` that sudo gives it.
+- `<host>` and `<port>` are those of the freezer, `/var/run/postgresql` and `5432` by default, `<port>` as a decimal number.
+- `user\='<db_user>'` and `sslmode\='<sslmode>'` are there only when the fields `user` and `sslmode` are set; a field set to an empty string gives `user\=''`.
+
+sudoers reads the path of a command and its arguments differently, so a value takes the escapes of its place.
+
+- In the path of a command, such as `<bin_dir>/psql` of the rule without `password`, each space, `,`, `:`, `=` and `#` gets a backslash before it: `bin_dir: '/opt/pg 17/bin'` gives `/opt/pg\ 17/bin/psql`.
+- sudoers takes no path of a command with a backslash, `*`, `?`, `[` or `]`: for the rule without `password` such a `bin_dir` must name another directory of the same `psql`, such as a symbolic link to it, `/opt/pg17/bin`.
+- In the rule with `password` every value is in an argument and is written in two steps. First, as in the connection string, a single quote and a backslash of the value get a backslash before them.
+- Then, for sudoers, each backslash of the result, those of the first step included, is written as `\\\\`.
+  - Each space, `=`, `,`, `:`, `#`, `*`, `?`, `[` and `]` gets a backslash before it, so that sudoers keeps every space.
+  - The host `/run/pg it's` is written as `host\='/run/pg\ it\\\\'s'`.
+- `<bin_dir>` in an argument takes only the second step: `bin_dir: '/opt/pg 17/bin'` gives `/opt/pg\ 17/bin/psql` there too, and `bin_dir: '/opt/pg\17/bin'` gives `/opt/pg\\\\17/bin/psql`.
+- sudoers reads a tab as a space in both rules, so a value with a tab cannot be written; for `bin_dir` take a symbolic link without it, as above.
+- Each freezer with `run_as` on a target needs its own alias, with its own name in the lines of `Cmnd_Alias`, `Defaults` and `<login>`, such as `MEGA_DOUB_PSQL_MAIN` and `MEGA_DOUB_PSQL_ARCHIVE`.
+  - One name twice makes `visudo -c` fail.
+
+Either rule lets `<login>` run any SQL as the database role of `run_as` and, through the meta-commands of `psql` such as `\!`, `\o |` and `\copy … program`, any command of the operating system as `run_as`, since `psql` reads its commands from the stdin that `<login>` writes.
+
+- So each rule equals a shell as `run_as`; with `run_as: postgres` that is the owner of the cluster and a superuser of the database.
+- A dedicated operating system user for `run_as` is safer: its database role with the same name needs only the peer line in `pg_hba.conf` and the grant below.
+- The role name is an identifier in double quotes with a `"` inside it doubled; the quotes keep the case and the characters of the name, so `pg-backup` gives `TO "pg-backup"`.
+
+```sql
+GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean), pg_backup_stop(boolean)
+  TO "<run_as>";
+```
 
 ### Records of the hooks
 
@@ -499,6 +1090,10 @@ The field `source` is left out for a target.
 - `level=INFO msg="hook output"` with `target`, `source`, `phase`, `stream` and `line` for every line of the output that is not a command;
 - `level=WARN msg="hook warning"` with `target`, `source`, `phase` and `text`;
 - `level=WARN msg="hook failed"` with `target`, `source`, `phase`, `attempt` and `error` before a retry, `level=ERROR` after the last attempt, none for a `post` after a stop of `backup`;
+- `level=INFO msg="freezer frozen"` with `target`, `source` and `provider`;
+- `level=INFO msg="freezer thawed"` with `target`, `source`, `provider` and `freeze_ms`, the whole milliseconds from the end of `Freeze` to the start of `Thaw`;
+- `level=ERROR msg="freezer failed"` with `target`, `source`, `provider`, `phase`, `freeze` or `thaw`, and `error`, the masked reason without its prefix;
+  - It is not written when the context of the work is canceled and the error of the freezer is `context.Canceled`; other errors are still written.
 - `level=INFO msg="freeze window"` with `target`, `source` and `freeze_ms`;
 - `level=ERROR msg="freeze window exceeded"` with `target`, `source`, `freeze_ms` and `max_freeze`;
 - `level=ERROR msg="lease renewal failed"` with `target`, `source` and `error`;
@@ -577,4 +1172,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd askpass chown dependabot doub dparam duplicacy egid euid evn flock gcd gcs gdrive gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap hubic inplace keepalive keygen ldflags mapfile minio minios mktemp msgs2stderr odb pghost pgrep publickey rustfs sftpc smb sshd storj sudoers testdata testdox unzip usermap wasabi webdav -->
+<!-- cspell:ignore acd alvistack askpass basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->

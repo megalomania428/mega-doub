@@ -57,6 +57,35 @@ expect 2 config validate -c testdata/invalid/storage-keys.yaml
     "        args: ['--delay-updates']" >"${files_dir}/files.yaml" || exit 1
   expect 2 config validate -c "${files_dir}/files.yaml"
 ) || exit 1
+(
+  pg_dir="$(mktemp -d -p "${dir}")" || exit 1
+  head=('---' 'global:' "  copy_dir: '${pg_dir}/copy'" "  state_dir: '${pg_dir}/state'"
+    'storage:' "  url: '${pg_dir}/storage'" '  snapshot_id: smoke'
+    "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:' '  - name: local'
+    '    transport: local' '    sources:' '      - id: databases' '        type: pg_dump')
+  printf '%s\n' "${head[@]}" "        args: ['--no-owner']" >"${pg_dir}/valid.yaml" ||
+    exit 1
+  expect 0 config validate -c "${pg_dir}/valid.yaml"
+  printf '%s\n' "${head[@]}" "        args: ['--format=plain']" \
+    >"${pg_dir}/forbidden.yaml" || exit 1
+  expect 2 config validate -c "${pg_dir}/forbidden.yaml"
+) || exit 1
+(
+  freeze_dir="$(mktemp -d -p "${dir}")" || exit 1
+  head=('---' 'global:' "  copy_dir: '${freeze_dir}/copy'"
+    "  state_dir: '${freeze_dir}/state'" 'storage:' "  url: '${freeze_dir}/storage'"
+    '  snapshot_id: smoke' "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:'
+    '  - name: local' '    transport: local')
+  source=('    sources:' '      - id: data' '        type: files'
+    "        paths: ['/srv/./data']")
+  freeze=('freeze:' '  provider: pg-backup')
+  printf '%s\n' "${head[@]}" "${source[@]}" '        hooks:' \
+    "${freeze[@]/#/          }" >"${freeze_dir}/source.yaml" || exit 1
+  expect 0 config validate -c "${freeze_dir}/source.yaml"
+  printf '%s\n' "${head[@]}" '    hooks:' "${freeze[@]/#/      }" "${source[@]}" \
+    >"${freeze_dir}/target.yaml" || exit 1
+  expect 2 config validate -c "${freeze_dir}/target.yaml"
+) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
 mapfile -t names < <(grep -oE 'env:MEGA_DOUB_EXAMPLE_[A-Za-z0-9_]+' \

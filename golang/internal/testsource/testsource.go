@@ -1,7 +1,8 @@
 // cspell:ignore testsource
 
 // Package testsource registers the source type test. Only test files import it, so the
-// registry of the binary holds files, and test exists only in the tests.
+// registry of the binary holds files and the PostgreSQL types, and test exists only in
+// the tests.
 package testsource
 
 import (

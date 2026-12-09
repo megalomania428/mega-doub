@@ -1,4 +1,4 @@
-// cspell:ignore testfreezer testsource
+// cspell:ignore pgdata testfreezer testsource
 
 package config_test
 
@@ -16,14 +16,23 @@ import (
 	"github.com/megalomania428/mega-doub/internal/testfreezer"
 	"github.com/megalomania428/mega-doub/internal/testsource"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
+	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
 )
 
 func init() {
 	testfreezer.Register()
 	testsource.Register()
 	files.Register()
+	pgdump.Register()
+	pgdumpall.Register()
+	pgbasebackup.Register()
+	pgbackup.Register()
 }
 
 func defaultTarget(name string) config.Target {
@@ -70,6 +79,8 @@ func defaults(targets ...config.Target) *config.Config {
 }
 
 func exampleConfig() *config.Config {
+	postgres, runLocal, replicator, custom := "postgres", "local", "replicator", "custom"
+	backup := "backup"
 	cfg := defaults(
 		config.Target{
 			TargetSettings: config.TargetSettings{
@@ -88,6 +99,24 @@ func exampleConfig() *config.Config {
 				Paths:      []string{"/etc/./ssh", "/var/./backups"},
 				Args:       []string{"-aHAX", "--delete", "--exclude", "*.pid"},
 				ExitCodes:  map[int]string{24: "ok"},
+			}, files.Config{
+				SourceBase: config.SourceBase{Type: files.Type, ID: "pgdata",
+					Hooks: &config.Hooks{Freeze: &config.Freeze{Config: pgbackup.Config{
+						FreezerBase: config.FreezerBase{Provider: pgbackup.Provider},
+						Config:      pgconn.Config{RunAs: &postgres},
+					}}}},
+				Paths: []string{"/var/lib/postgresql/17/main/./"},
+				Args: []string{"-aHAX", "--delete", "--exclude", "postmaster.pid",
+					"--exclude", "pg_wal/*"},
+			}, pgdumpall.Config{
+				SourceBase: config.SourceBase{Type: pgdumpall.Type, ID: "cluster"},
+				Config: pgconn.Config{User: &backup,
+					Password: "env:MEGA_DOUB_EXAMPLE_PG_PASSWORD", RunOn: &runLocal},
+			}, pgbasebackup.Config{
+				SourceBase: config.SourceBase{Type: pgbasebackup.Type, ID: "base"},
+				Config: pgconn.Config{User: &replicator,
+					Password: "env:MEGA_DOUB_EXAMPLE_PG_REPLICATION_PASSWORD",
+					RunOn:    &runLocal},
 			}},
 		},
 		defaultTarget("local"),
@@ -101,6 +130,10 @@ func exampleConfig() *config.Config {
 		Paths:      []string{"/srv/www"},
 		Args:       []string{"-aHAX", "--delete", "--exclude", "cache/"},
 		ExitCodes:  map[int]string{24: "error"},
+	}, pgdump.Config{
+		SourceBase: config.SourceBase{Type: pgdump.Type, ID: "databases"},
+		Config:     pgconn.Config{RunAs: &postgres},
+		Format:     &custom,
 	}}
 	cfg.Targets[1].Hooks = exampleHooks()
 	cfg.Storage.URL = "b2://example-bucket/mega-doub"

@@ -15,8 +15,12 @@ import (
 
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
 )
 
 // resolvedOne is the pattern of the record of a run with one secret reference.
@@ -342,8 +346,13 @@ func Test_handle_resolveCanceled(t *testing.T) {
 
 func Test_handle_resolveExample(t *testing.T) {
 	const example = "../../../golang/testdata/example.yaml"
-	// config.Load reads the files sources of the file before New registers the type.
+	// config.Load reads the sources and the freezers of the file before New registers
+	// their types.
 	files.Register()
+	pgdump.Register()
+	pgdumpall.Register()
+	pgbasebackup.Register()
+	pgbackup.Register()
 	loaded, err := config.Load(example)
 	if err != nil {
 		t.Fatal(err)
@@ -363,8 +372,8 @@ func Test_handle_resolveExample(t *testing.T) {
 			if got != 0 {
 				t.Errorf("cli.Execute() = %v, want 0: %s", got, stderr)
 			}
-			if !strings.Contains(stderr, `msg="secrets resolved" count=4`) {
-				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=4", stderr)
+			if !strings.Contains(stderr, `msg="secrets resolved" count=6`) {
+				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=6", stderr)
 			}
 		})
 	}

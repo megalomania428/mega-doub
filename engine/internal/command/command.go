@@ -14,11 +14,15 @@ import (
 
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/logging"
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
 )
 
 // Deps holds the dependencies of the commands. They are given explicitly, so the tests
@@ -36,9 +40,14 @@ type Deps struct {
 }
 
 // New returns the handler of all commands with the given dependencies. It registers the
-// source types of the binary, which the configuration needs to load.
+// source types and the freezer providers of the binary, which the configuration needs to
+// load.
 func New(deps Deps) cli.Handler {
 	files.Register()
+	pgdump.Register()
+	pgdumpall.Register()
+	pgbasebackup.Register()
+	pgbackup.Register()
 	if deps.NewResolver == nil {
 		deps.NewResolver = secret.New
 	}

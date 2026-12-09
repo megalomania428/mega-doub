@@ -129,13 +129,19 @@ func (cl *collection) prepare(ctx context.Context) int {
 	// do: absolute and cleaned.
 	cfg := *c
 	cfg.Global.CopyDir = dir
+	// One local transport serves the sources and the freezers of the collection. The
+	// freezers get the logger of the command without target and source: the wrapper
+	// adds both fields itself.
+	local := transport.NewLocal()
 	wrap := guards.Wrapper(&cfg,
 		guards.WithOptions(hook.WithLogger(sr.logger), hook.WithRetry(sr.loaded.Retry)),
-		guards.WithBlocked(cl.markers.left...))
+		guards.WithLogger(sr.logger), guards.WithSecrets(sr.resolver),
+		guards.WithLocalTransport(local), guards.WithBlocked(cl.markers.left...))
 	summary, err := run.Collect(ctx, run.WithConfig(&cfg),
 		run.WithTransportFactory(sr.transportFactory()), run.WithLogger(sr.logger),
 		run.WithSecrets(sr.resolver), run.WithRetry(sr.loaded.Retry),
-		run.WithBuilder(sr.newSource), run.WithMask(mask), run.WithWrapper(wrap))
+		run.WithBuilder(sr.newSource), run.WithMask(mask), run.WithWrapper(wrap),
+		run.WithLocalTransport(local))
 	if err != nil {
 		sr.logger.Error(msgCollectionFailed, "error", mask(err.Error()))
 		return model.ExitConfig

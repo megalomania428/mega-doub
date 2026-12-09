@@ -1,4 +1,5 @@
 ---
+# cspell:ignore basebackup dumpall pgdata postmaster psql tablespace tablespaces tblspc
 # Example configuration of mega-doub, see the Configuration section of README.md.
 # Secrets are read from the environment variables of the env: references.
 # Templates hold anchors for reuse; a template is checked only where it is used.
@@ -39,6 +40,56 @@ targets:
         # by default, a success here.
         exit_codes:
           24: ok
+      # The data directory is copied while the freezer pg-backup holds
+      # pg_backup_start. main/./ puts its content right into pgdata/, where
+      # backup_label lands. The copy restores only with the WAL of its time from
+      # the archive.
+      #
+      # The copy holds no files of tablespaces outside the data directory:
+      # pg_tblspc keeps links to them. Add such directories to paths of this
+      # same source, as the freeze window covers only its own source.
+      #
+      # Cut each with /./ into its own subdirectory, such as
+      # /srv/pg/./tblspc_main. The names differ between all the tablespaces and
+      # are neither a name of the data directory, like base, nor backup_label or
+      # tablespace_map.
+      #
+      # The restore moves each directory to the path from tablespace_map.
+      - id: pgdata
+        type: files
+        paths: ['/var/lib/postgresql/17/main/./']
+        args:
+          - '-aHAX'
+          - '--delete'
+          - '--exclude'
+          - 'postmaster.pid'
+          - '--exclude'
+          - 'pg_wal/*'
+        hooks:
+          # freeze is a key of source hooks only. psql runs on db01 under
+          # sudo -n -u postgres, so the role postgres logs in by peer.
+          freeze:
+            provider: pg-backup
+            run_as: postgres
+      # pg_dumpall and pg_basebackup run on this host through a tunnel to the
+      # socket of db01: peer is not possible there, so the roles log in with
+      # a password. pg_hba.conf of db01 holds one method per role and socket:
+      # a line such as `local all backup scram-sha-256` goes above the peer
+      # lines. The client of this host must not be older than the server.
+      - id: cluster
+        type: pg_dumpall
+        run_on: local
+        # pg_dumpall needs a superuser. It is not postgres, which logs in by
+        # peer for pgdata on the same socket.
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_PG_PASSWORD'
+      - id: base
+        type: pg_basebackup
+        run_on: local
+        # The role needs REPLICATION and CONNECT on the database postgres.
+        # wal_method is stream by default with run_on: local.
+        user: replicator
+        password: 'env:MEGA_DOUB_EXAMPLE_PG_REPLICATION_PASSWORD'
   # A local target reads the files of this host and has no connection settings.
   - name: local
     transport: local
@@ -51,6 +102,13 @@ targets:
         # Here a file that vanishes during the copy fails the source.
         exit_codes:
           24: error
+      # pg_dump writes a file per database and _globals.sql. run_as runs it
+      # under sudo -n -u postgres: peer on the local socket, no password.
+      # format custom is the default and is written without compression.
+      - id: databases
+        type: pg_dump
+        run_as: postgres
+        format: custom
     # Hooks run around the collection: pre freezes the data, renew extends
     # the freeze while the sources read and post releases it. A command runs
     # without a shell, so a shell command goes through sh -c.

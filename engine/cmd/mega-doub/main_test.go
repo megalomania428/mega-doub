@@ -15,8 +15,12 @@ import (
 	"testing"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
+	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
 )
 
 func textHandler(w io.Writer, o *slog.HandlerOptions) slog.Handler {
@@ -93,9 +97,13 @@ func Test_run(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// config.Load below reads the files sources of example.yaml before run reaches
-	// command.New, which registers the type.
+	// config.Load below reads the sources and the freezers of example.yaml before run
+	// reaches command.New, which registers their types.
 	files.Register()
+	pgdump.Register()
+	pgdumpall.Register()
+	pgbasebackup.Register()
+	pgbackup.Register()
 	// The env: references of example.yaml and of the log settings resolve to fake values.
 	loaded, err := config.Load(example)
 	if err != nil {
@@ -143,7 +151,7 @@ func Test_run(t *testing.T) {
 			want: 0,
 			show: example,
 			wantStderr: []string{
-				`level=INFO msg="secrets resolved" count=4$`,
+				`level=INFO msg="secrets resolved" count=6$`,
 				backup(true),
 				`level=INFO msg="dry run, nothing to do" command=backup$`,
 			},
