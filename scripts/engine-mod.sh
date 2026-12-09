@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cspell:ignore aklxe cbcb doub duplicacy gffv gonosumdb goproxy gotoolchain mktemp
-# cspell:ignore modfile goversion
+# cspell:ignore modfile goversion nxadm
 # Generates engine/go.mod and engine/go.sum, which git does not keep, from the template
 # below with go mod tidy. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
 set -euo pipefail
@@ -84,6 +84,8 @@ log="${work}/tidy.log"
 {
   printf 'module %s/engine\n\ngo %s\n\nrequire (\n' "${module}" "${go_version}"
   printf '\tduplicacy.invalid/v3 %s\n' "${version}"
+  printf '\tgithub.com/rclone/rclone v1.76.0\n'
+  printf '\tgithub.com/nxadm/tail v1.4.11\n'
   printf '\t%s v0.0.0-00010101000000-000000000000\n)\n\n' "${module}"
   printf 'replace %s => ../golang\n' "${module}"
 } >"${mod}"

@@ -9,6 +9,7 @@
     "pgconn",
     "pgdump",
     "pgdumpall",
+    "rclonex",
     "rustfs",
     "testdata",
     "testfreezer",
