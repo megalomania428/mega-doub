@@ -11,6 +11,7 @@
     "pgdumpall",
     "pgsource",
     "rclonefilter",
+    "rcloneremote",
     "rclonex",
     "rustfs",
     "testdata",
