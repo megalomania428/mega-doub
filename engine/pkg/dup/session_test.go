@@ -23,6 +23,7 @@ import (
 
 	duplicacy "duplicacy.invalid/v3/src"
 
+	"github.com/megalomania428/mega-doub/pkg/mask"
 	"github.com/megalomania428/mega-doub/pkg/retry"
 )
 
@@ -858,7 +859,7 @@ func TestOpen_masks(t *testing.T) {
 				t.Errorf("%s = %s, want no %q", name, got, secret)
 			}
 		}
-		if name != "error" && !strings.Contains(got, masked) {
+		if name != "error" && !strings.Contains(got, mask.Masked) {
 			t.Errorf("%s = %s, want a masked one", name, got)
 		}
 	}

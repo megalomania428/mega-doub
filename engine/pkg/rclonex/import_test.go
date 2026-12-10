@@ -29,12 +29,22 @@ var homeVars = []string{
 	"XDG_RUNTIME_DIR", "APPDATA", "LOCALAPPDATA",
 }
 
-// runChild runs the test binary as the child of the test with the name and returns its
-// combined output. The child gets the directory root/<lower case name> for each of
-// homeVars, which runChild makes, the extra variables and no other RCLONE_* in its
-// environment and no --config in its arguments. The test fails unless the output of the
-// child has the line of the pass of this very test: the exit code 0 alone is not enough.
-func runChild(t *testing.T, name, root string, extra ...string) []byte {
+// tmpVars are the variables of the temporary directory of the process: a child gets a
+// directory of its own for each of them inside root, so that the cache directories of
+// rclone that it makes go away with root, not stay in the TMPDIR of the test run.
+var tmpVars = []string{"TMPDIR", "TMP", "TEMP"}
+
+// tmpDir is the name in root of the directory for the variable of tmpVars.
+func tmpDir(key string) string {
+	return "tmp-" + strings.ToLower(key)
+}
+
+// childCommand returns the command that runs the test binary as the child of the test
+// with the name. The child gets the directory root/<lower case name> for each of
+// homeVars and root/tmp-<lower case name> for each of tmpVars, which childCommand makes,
+// the extra variables and no other RCLONE_* in its environment and no --config in its
+// arguments.
+func childCommand(t *testing.T, name, root string, extra ...string) *exec.Cmd {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
@@ -43,9 +53,17 @@ func runChild(t *testing.T, name, root string, extra ...string) []byte {
 	env := []string{childEnv + "=" + name}
 	for _, pair := range os.Environ() {
 		key, _, _ := strings.Cut(pair, "=")
-		if !strings.HasPrefix(key, "RCLONE_") && !slices.Contains(homeVars, key) {
+		if !hasEnvPrefix(key) && !slices.Contains(homeVars, key) &&
+			!slices.Contains(tmpVars, key) {
 			env = append(env, pair)
 		}
+	}
+	for _, key := range tmpVars {
+		dir := filepath.Join(root, tmpDir(key))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env = append(env, key+"="+dir)
 	}
 	for _, key := range homeVars {
 		dir := filepath.Join(root, strings.ToLower(key))
@@ -57,7 +75,15 @@ func runChild(t *testing.T, name, root string, extra ...string) []byte {
 	env = append(env, extra...)
 	cmd := exec.Command(exe, "-test.run=^"+name+"$", "-test.count=1", "-test.v")
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+// runChild runs the child of childCommand and returns its combined output. The test
+// fails unless the output of the child has the line of the pass of this very test: the
+// exit code 0 alone is not enough.
+func runChild(t *testing.T, name, root string, extra ...string) []byte {
+	t.Helper()
+	out, err := childCommand(t, name, root, extra...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("child: %v, output:\n%s", err, out)
 	}
@@ -65,6 +91,42 @@ func runChild(t *testing.T, name, root string, extra ...string) []byte {
 		t.Fatalf("the child did not pass %s, output:\n%s", name, out)
 	}
 	return out
+}
+
+// checkHomes fails the test if root, the root of childCommand, has anything but the
+// directories of homeVars, the directories of tmpVars with whatever they hold and the
+// entries with the names in other.
+func checkHomes(t *testing.T, root string, other ...string) {
+	t.Helper()
+	allowed := map[string]bool{".": true}
+	for _, name := range homeVars {
+		allowed[strings.ToLower(name)] = true
+	}
+	for _, name := range tmpVars {
+		other = append(other, tmpDir(name))
+	}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(other, rel) && entry.IsDir() {
+			return filepath.SkipDir
+		}
+		if slices.Contains(other, rel) {
+			return nil
+		}
+		if !entry.IsDir() || !allowed[rel] {
+			t.Errorf("the child made %s", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The import of rclone and both descriptions keep the standard logger and slog.Default
@@ -79,26 +141,7 @@ func TestImport(t *testing.T) {
 	}
 	root := t.TempDir()
 	runChild(t, t.Name(), root)
-	allowed := map[string]bool{".": true}
-	for _, name := range homeVars {
-		allowed[strings.ToLower(name)] = true
-	}
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if !entry.IsDir() || !allowed[rel] {
-			t.Errorf("the child made %s", rel)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	checkHomes(t, root)
 }
 
 // runImportChild calls both descriptions and checks the loggers in the child.

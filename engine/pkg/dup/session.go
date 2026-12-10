@@ -22,6 +22,7 @@ import (
 	duplicacy "duplicacy.invalid/v3/src"
 	ci "github.com/megalomania428/go-lib-ci"
 
+	"github.com/megalomania428/mega-doub/pkg/mask"
 	"github.com/megalomania428/mega-doub/pkg/retry"
 )
 
@@ -303,7 +304,7 @@ type maskedError struct {
 }
 
 func (e *maskedError) Error() string {
-	return mask(e.err.Error(), e.masks)
+	return mask.Apply(e.err.Error(), e.masks)
 }
 
 func (e *maskedError) Unwrap() error {
@@ -691,7 +692,7 @@ func (s *Session) call(op string, f func()) (err error) {
 		if !ok {
 			panic(r)
 		}
-		message := mask(e.Message, s.masks)
+		message := mask.Apply(e.Message, s.masks)
 		err = &Error{Op: op, LogID: e.LogID, Message: message, Err: e.Err}
 	}()
 	f()
@@ -724,7 +725,7 @@ func fullErrorText(err error, masks []string) string {
 	if e, ok := errors.AsType[*Error](err); ok && e.Err != nil {
 		text += ": " + e.Err.Error()
 	}
-	return mask(text, masks)
+	return mask.Apply(text, masks)
 }
 
 // Created tells whether this Open has created the config of the storage: ConfigStorage

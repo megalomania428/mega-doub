@@ -1,17 +1,17 @@
-// cspell:ignore abcd abcde duplicacy
+// cspell:ignore duplicacy
 
 // Package dup runs duplicacy inside the process of mega-doub: the bridge from the log of
 // duplicacy to log/slog and the session that opens the storage of duplicacy.
 package dup
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"slices"
-	"strings"
 
 	duplicacy "duplicacy.invalid/v3/src"
+
+	"github.com/megalomania428/mega-doub/pkg/mask"
 )
 
 // The msg and the fields of the records of the bridge.
@@ -20,9 +20,6 @@ const (
 	keyID      = "id"
 	keyText    = "text"
 )
-
-// masked replaces the masks in the text of a record.
-const masked = "***"
 
 // Option is an option of LogFunction.
 type Option func(*options)
@@ -71,7 +68,7 @@ func LogFunction(logger *slog.Logger, opts ...Option) func(int, string, string) 
 		if logID != "" {
 			attrs = append(attrs, slog.String(keyID, logID))
 		}
-		attrs = append(attrs, slog.String(keyText, mask(message, masks)))
+		attrs = append(attrs, slog.String(keyText, mask.Apply(message, masks)))
 		logger.LogAttrs(ctx, l, logMessage, attrs...)
 	}
 }
@@ -87,45 +84,4 @@ func slogLevel(level int) slog.Level {
 		return slog.LevelWarn
 	}
 	return slog.LevelError
-}
-
-// mask replaces every occurrence of any of the non-empty masks in s with ***. The
-// occurrences are searched in s as it is, so overlapping ones, such as abcd and cde in
-// abcde, are replaced together with one ***, while adjacent ones get one *** each, and
-// the stars of a replacement never match a mask.
-func mask(s string, masks []string) string {
-	type span struct{ start, end int }
-	var spans []span
-	for _, m := range masks {
-		if m == "" {
-			continue
-		}
-		for from := 0; ; {
-			i := strings.Index(s[from:], m)
-			if i < 0 {
-				break
-			}
-			spans = append(spans, span{start: from + i, end: from + i + len(m)})
-			from += i + 1
-		}
-	}
-	if len(spans) == 0 {
-		return s
-	}
-	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.start, b.start) })
-	var b strings.Builder
-	last, cur := 0, spans[0]
-	for _, sp := range spans[1:] {
-		if sp.start < cur.end {
-			cur.end = max(cur.end, sp.end)
-			continue
-		}
-		b.WriteString(s[last:cur.start])
-		b.WriteString(masked)
-		last, cur = cur.end, sp
-	}
-	b.WriteString(s[last:cur.start])
-	b.WriteString(masked)
-	b.WriteString(s[cur.end:])
-	return b.String()
 }
