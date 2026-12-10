@@ -49,6 +49,8 @@ type Option func(*options)
 
 type options struct {
 	deleteExcluded bool
+	// flags are the options of the block filter of WithFlags by name.
+	flags map[string]string
 }
 
 // WithDeleteExcluded sets delete_excluded of the filter: the sync of rclone deletes the
@@ -68,8 +70,9 @@ func Check(s Syntax, rules []string) ([]Problem, error) {
 	return problems, err
 }
 
-// New builds the filter of rclone from the rules. The options of the filter but
-// delete_excluded are the defaults of rclone; no rules give a filter that takes all.
+// New builds the filter of rclone from the rules. The options of the filter are the
+// defaults of rclone with delete_excluded and the flags of WithFlags over them; no rules
+// give a filter that takes all.
 func New(s Syntax, rules []string, opts ...Option) (*filter.Filter, error) {
 	var o options
 	for _, opt := range opts {
@@ -98,13 +101,16 @@ func (o options) build(s Syntax, rules []string) (*filter.Filter, []Problem, err
 		return nil, nil, fmt.Errorf("unknown filter syntax %q", string(s))
 	}
 	// rclone takes the zero ages for limits, so the defaults are set here.
-	f, err := filter.NewFilter(&filter.Options{
-		DeleteExcluded: o.deleteExcluded,
-		MinAge:         fs.DurationOff,
-		MaxAge:         fs.DurationOff,
-		MinSize:        -1,
-		MaxSize:        -1,
-	})
+	opts := filter.Options{
+		MinAge:  fs.DurationOff,
+		MaxAge:  fs.DurationOff,
+		MinSize: -1,
+		MaxSize: -1,
+	}
+	if err := o.apply(&opts); err != nil {
+		return nil, nil, err
+	}
+	f, err := filter.NewFilter(&opts)
 	if err != nil {
 		return nil, nil, err
 	}

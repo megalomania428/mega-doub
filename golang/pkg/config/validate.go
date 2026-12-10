@@ -50,6 +50,7 @@ func Validate(l *Loaded) Result {
 	v.prune()
 	v.check()
 	v.targets()
+	v.wholeWarnings()
 	v.secrets()
 	sortProblems(v.problems)
 	sortProblems(v.warnings)
@@ -603,12 +604,14 @@ func (v *validator) placedWarnings(warnings []Problem) {
 	}
 }
 
-// secrets checks the syntax of every secret reference, except the secret fields of the
-// local targets, the rejected storage.keys and a vault: reference in vault.token, which
-// their rules report. A value without a prefix gives a warning; the messages leave out
-// the value.
+// secrets checks the syntax of the secret references that no other rule reports: not
+// the secret fields of local targets, rejected storage.keys, vault.token with vault:
+// and paths with a problem. No prefix gives a warning.
 func (v *validator) secrets() {
 	skip := v.localSecrets()
+	for _, p := range v.problems {
+		skip[p.Path] = true
+	}
 	WalkRefs(v.l.Config, func(path string, ref *secret.Ref) {
 		if skip[path] || v.rejected[path] ||
 			(path == "vault.token" && strings.HasPrefix(string(*ref), "vault:")) {
