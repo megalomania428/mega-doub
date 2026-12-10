@@ -14,6 +14,7 @@ import (
 
 	"github.com/megalomania428/mega-doub/engine/pkg/rclonefilter"
 	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/config"
 )
 
@@ -35,8 +36,8 @@ const (
 const msgUnsupported = "backend %s is not supported as a source"
 
 // The warnings with the settings of the target.
-const (
-	msgSSH = "rclone runs inside the mega-doub process, " +
+var (
+	msgSSH = "rclone runs inside the " + project.Name + " process, " +
 		"transport ssh of the target is not used"
 	msgSudo = "sudo of the target does not apply to rclone sources"
 )

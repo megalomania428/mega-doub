@@ -13,15 +13,18 @@ import (
 	"github.com/rclone/rclone/fs/config/configstruct"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
+	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/config"
 )
 
 // The problems of flags.
 const (
-	msgManaged     = "is managed by mega-doub"
 	msgUnknownFlag = "unknown rclone flag"
 	msgFlagValue   = "invalid value for type "
 )
+
+// msgManaged is the problem of a forbidden flag.
+var msgManaged = "is managed by " + project.Name
 
 // forbiddenFlags are the global options that mega-doub manages or that change the
 // destination or the output, reveal secrets, run a program or read the terminal. Some
