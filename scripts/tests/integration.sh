@@ -82,7 +82,7 @@ export "${variables[@]}"
 # the summary and the temporary files of the tests; after SIGKILL it stays in ${tmp},
 # and so does rustfs.
 run="$(mktemp -d -p "${tmp}" mega-doub-it.XXXXXX)"
-mkdir "${run}/tmp"
+mkdir -m 0700 "${run}/tmp"
 # The script stops rustfs and removes the run directory on a normal end, on an error, on
 # HUP, INT and TERM, and on q at a pause.
 rustfs_pid=''

@@ -157,6 +157,7 @@ func (s *sshServer) start(sshd, dir, hostKey, authorized string) error {
 		"UsePAM no",
 		"StrictModes no",
 		"PasswordAuthentication no",
+		"LogLevel DEBUG1",
 	}, "\n") + "\n"
 	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 		return err
