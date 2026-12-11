@@ -1,8 +1,8 @@
 // cspell:ignore rclonefilter
 
-// Package rclone is the source type rclone: the configuration of a remote storage of
-// rclone with its checks and the limits of rclone that the rclone sources of the
-// configuration share in the process.
+// Package rclone is the source type rclone: the checked configuration of a remote
+// storage, the limits of rclone shared in the process and the run that copies the path
+// into the directory of the source.
 package rclone
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/megalomania428/mega-doub/engine/pkg/rclonefilter"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
 // Type is the name of the source type.
@@ -93,11 +94,13 @@ func effective(c Config) shown {
 var once sync.Once
 
 // Register registers the decoder of the source type and the warnings about the limits
-// of rclone in the configuration; the calls after the first one do nothing.
+// of rclone in the configuration and the builder in the source registry; the calls after
+// the first one do nothing.
 func Register() {
 	once.Do(func() {
 		config.Register(Type, decode)
 		config.RegisterWholeWarner(Type, limitWarnings)
+		source.Register(Type, build)
 	})
 }
 
