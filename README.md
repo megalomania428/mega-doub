@@ -197,13 +197,19 @@ scripts/tests/integration.sh postgres
 
 The helpers in `engine/integration/postgres*.go` run PostgreSQL servers in containers of rootless podman for the integration tests, and `TestPostgresStand` checks the stand itself.
 
-`scripts/tests/integration.sh postgres` runs `TestPostgresStand`, `TestPostgresDumps`, `TestPostgresBasebackup` and the tests of the helpers, and `all` includes it. The stand starts the servers of the versions 15 to 18; the newest version also runs with superusers of other OS names.
+`scripts/tests/integration.sh postgres` runs `TestPostgresStand`, `TestPostgresDumps`, `TestPostgresBasebackup`, `TestPostgresFreeze` and the tests of the helpers, and `all` includes it. The stand starts the servers of the versions 15 to 18; the newest version also runs with superusers of other OS names.
 
 `TestPostgresDumps` takes `pg_dump` and `pg_dumpall` of a cluster of every version through a `local` target and an `ssh` target on the `sshd` of the test, backs them up into a local storage and restores the revisions with the patched CLI. The dumps go back into new databases of the cluster and into a second cluster, where the rows of every table are compared.
 
 Like `TestFiles`, the test needs the patched CLI, `ssh-keygen` and `sshd`, see `MEGA_DOUB_IT_SSHD` above, and is skipped without them. Its `local` target runs `pg_dump` with `run_as`, that is, through `sudo -n -u <user of the OS>`; without a working `sudo -n` for the current user the target is left out and the subtest `pg<version>/r1/run_as` is skipped. With `GITHUB_ACTIONS=true` the test fails instead of each of these skips.
 
 `TestPostgresBasebackup` takes `pg_basebackup` of a cluster of every version over `ssh` with `run_on: target` and `local`, with and without `unpack`, while it writes rows, restores the revision with the patched CLI, unpacks `base.tar` and `pg_wal.tar` with `tar` and starts a second container on each copy, which must hold the rows written before `backup`; without `sudo -n` it uses the role password, not `run_as`, or fails in GitHub Actions.
+
+`TestPostgresFreeze` copies the data directory of a cluster of every version with the source `files` under the freezer `pg-backup`, through `client: pgx` of a `local` target and `client: psql` of an `ssh` target, while it writes rows. Like `TestFiles`, it needs `rsync` and is skipped without it, and a wrapper of `rsync` holds each copy in the window of the freeze.
+
+The test restores the revision with the patched CLI, adds `recovery.signal` and a `restore_command` from the archive of WAL to each copy, whose `pg_wal` has no segments, and starts a second container, which must end its recovery with the rows confirmed before the backup. The stand has no tablespaces, so no copy has `tablespace_map`.
+
+Then it ends the sessions of the freezer with `pg_terminate_backend` in the window and expects the exit code `1`, `freezer failed` in the phase `thaw`, no `backup_label` and a run of `post`. The role of the stand gets `EXECUTE` on `pg_backup_start` and `pg_backup_stop`; without `sudo -n` the `ssh` target logs in with the role password, not `run_as`, or fails in GitHub Actions.
 
 - `MEGA_DOUB_IT_PG_VERSIONS` – the major versions of the servers, separated by spaces, `15 16 17 18` by default. Every version runs as a parallel subtest `pg<version>`.
 - `MEGA_DOUB_IT_PG_IMAGE` – the image with its registry and without its tag, `mirror.gcr.io/library/postgres` by default; the tag is the major version.

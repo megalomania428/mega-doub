@@ -91,8 +91,8 @@ type basebackupWrite struct {
 	confirmed time.Time
 }
 
-// basebackupWriter inserts rows into basebackupTable with pgx over the socket of a
-// cluster, one INSERT in autocommit at a time, until stop.
+// basebackupWriter inserts rows into a table with pgx over the socket of a cluster, one
+// INSERT in autocommit at a time, until stop.
 type basebackupWriter struct {
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the goroutine of the writer ends
@@ -102,23 +102,31 @@ type basebackupWriter struct {
 	err    error // the error that stopped the writer before stop
 }
 
-// validateStreamTarget checks that config validate rejects wal_method: stream with
-// run_on: target with the exit code 2 and the problem of wal_method.
-func validateStreamTarget(t *testing.T, bin string) {
+// rejectedConfig writes the configuration base followed by targets into a new directory,
+// runs config validate on it and fails the test unless the exit code is 2.
+func rejectedConfig(t *testing.T, bin, snapshotID, targets string) *megaRun {
+	t.Helper()
 	dir := t.TempDir()
 	base := storageConfig{dir: dir, url: filepath.Join(dir, "storage"),
-		snapshotID: "it-basebackup-validate"}
-	config := filepath.Join(dir, "stream.yaml")
-	data := base.yaml() + "targets:\n  - name: here\n    transport: local\n" +
-		"    sources:\n      - id: stream\n        type: pg_basebackup\n" +
-		"        run_on: target\n        wal_method: stream\n"
-	must(t, os.WriteFile(config, []byte(data), 0o600))
+		snapshotID: snapshotID}
+	config := filepath.Join(dir, "invalid.yaml")
+	must(t, os.WriteFile(config, []byte(base.yaml()+targets), 0o600))
 	env := pgClientEnv(environ(passwordVariable + "=fake-validate-password"))
 	run := startMega(t, bin, config, env, "config validate")
 	if code := exitCode(run.finish()); code != 2 {
 		t.Fatalf("mega-doub config validate: exit code %d, want 2\n%s", code,
 			run.stderr.String())
 	}
+	return run
+}
+
+// validateStreamTarget checks that config validate rejects wal_method: stream with
+// run_on: target with the exit code 2 and the problem of wal_method.
+func validateStreamTarget(t *testing.T, bin string) {
+	run := rejectedConfig(t, bin, "it-basebackup-validate",
+		"targets:\n  - name: here\n    transport: local\n"+
+			"    sources:\n      - id: stream\n        type: pg_basebackup\n"+
+			"        run_on: target\n        wal_method: stream\n")
 	for _, rec := range parseRecords(run.stderr.Bytes()).find("invalid configuration",
 		nil) {
 		msg, _ := rec["error"].(string)
@@ -194,23 +202,31 @@ func (s *basebackupScenario) yaml() string {
 	return b.String()
 }
 
-// run runs the steps of the scenario, each a subtest. A failed init, backup of r1 or
-// restore stops the scenario, while the checks of the copies do not stop it.
-func (s *basebackupScenario) run(t *testing.T) {
+// runFirst runs init, the backup of r1 with backup and its restore into *restored, each
+// a subtest. A failed step stops the scenario.
+func (s *dumpsScenario) runFirst(t *testing.T, backup func(*testing.T),
+	restored *string) {
 	t.Helper()
 	if !t.Run("init", func(t *testing.T) { s.mega(t, "init", 0) }) {
 		t.FailNow()
 	}
-	if !t.Run("r1/backup", s.backupFirst) {
+	if !t.Run("r1/backup", backup) {
 		t.FailNow()
 	}
 	// The directory belongs to the test of the version: the copies are checked after the
 	// subtest of the restore ends.
-	restored := t.TempDir()
-	restore := func(t *testing.T) { s.restored = s.restoreIn(t, restored, 1) }
+	dir := t.TempDir()
+	restore := func(t *testing.T) { *restored = s.restoreIn(t, dir, 1) }
 	if !t.Run("r1/restore", restore) {
 		t.FailNow()
 	}
+}
+
+// run runs the steps of the scenario, each a subtest. A failed init, backup of r1 or
+// restore stops the scenario, while the checks of the copies do not stop it.
+func (s *basebackupScenario) run(t *testing.T) {
+	t.Helper()
+	s.runFirst(t, s.backupFirst, &s.restored)
 	for _, src := range basebackupSources {
 		t.Run("r1/"+src.id, func(t *testing.T) { s.checkCopy(t, src) })
 	}
@@ -221,7 +237,7 @@ func (s *basebackupScenario) run(t *testing.T) {
 // began after the start of the process of backup and was confirmed before its exit, the
 // records and the artifacts of every source.
 func (s *basebackupScenario) backupFirst(t *testing.T) {
-	w := startWriter(t, s.src)
+	w := startWriter(t, s.src, basebackupDatabase, basebackupTable)
 	select {
 	case <-w.first:
 	case <-w.done:
@@ -530,12 +546,11 @@ func unsetPgEnv(t *testing.T) {
 	}
 }
 
-// startWriter connects to the database basebackupDatabase of c as the superuser over
-// the socket of c and starts the writer; the end of the test stops it.
-func startWriter(t *testing.T, c *pgCluster) *basebackupWriter {
+// startWriter connects to the database db of c as the superuser over the socket of c
+// and starts the writer of the table; the end of the test stops it.
+func startWriter(t *testing.T, c *pgCluster, db, table string) *basebackupWriter {
 	t.Helper()
-	cfg, err := pgx.ParseConfig(basebackupConnString(c.socket, c.stand.user,
-		basebackupDatabase))
+	cfg, err := pgx.ParseConfig(basebackupConnString(c.socket, c.stand.user, db))
 	must(t, err)
 	connectCtx, connectCancel := context.WithTimeout(context.Background(), pgCallTimeout)
 	defer connectCancel()
@@ -546,20 +561,21 @@ func startWriter(t *testing.T, c *pgCluster) *basebackupWriter {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := &basebackupWriter{cancel: cancel, done: make(chan struct{}),
 		first: make(chan struct{})}
-	go w.loop(ctx, conn)
+	go w.loop(ctx, conn, table)
 	t.Cleanup(func() { _, _ = w.stop() })
 	return w
 }
 
-// loop inserts the rows until ctx is done or an INSERT fails, then closes conn.
-func (w *basebackupWriter) loop(ctx context.Context, conn *pgx.Conn) {
+// loop inserts the rows into the table until ctx is done or an INSERT fails, then
+// closes conn.
+func (w *basebackupWriter) loop(ctx context.Context, conn *pgx.Conn, table string) {
 	defer close(w.done)
 	defer func() {
 		closeCtx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	}()
-	query := "INSERT INTO " + basebackupTable + " DEFAULT VALUES RETURNING id"
+	query := "INSERT INTO " + pgIdent(table) + " DEFAULT VALUES RETURNING id"
 	for ctx.Err() == nil {
 		began := time.Now()
 		var id int64
