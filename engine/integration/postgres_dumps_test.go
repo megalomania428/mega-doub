@@ -23,15 +23,7 @@ import (
 // the binary, sshd and the probe of sudo -n.
 func TestPostgresDumps(t *testing.T) {
 	stand := newPgStand(t)
-	patched := duplicacyCLI{name: "patched", bin: requireEnv(t, "MEGA_DOUB_IT_PATCHED")}
-	keygen := requireProgram(t, "ssh-keygen")
-	sshd := sshdProgram(t)
-	shared := dumpsShared{
-		bin:     megaDoubBinary(t),
-		patched: patched,
-		sshd:    startSSHD(t, sshd, keygen),
-		sudo:    probeSudo(stand.user),
-	}
+	shared := newDumpsShared(t, stand)
 	for _, version := range stand.versions {
 		t.Run(fmt.Sprintf("pg%d", version), func(t *testing.T) {
 			t.Parallel()
@@ -78,21 +70,22 @@ func Test_dumpsScenario_sources(t *testing.T) {
 
 // dumpsConfigSource holds the fields of a source of the configuration that yaml writes.
 type dumpsConfigSource struct {
-	ID       string   `yaml:"id"`
-	Type     string   `yaml:"type"`
-	BinDir   string   `yaml:"bin_dir"`
-	Host     string   `yaml:"host"`
-	Port     int      `yaml:"port"`
-	User     string   `yaml:"user"`
-	Password string   `yaml:"password"`
-	SSLMode  string   `yaml:"sslmode"`
-	RunAs    string   `yaml:"run_as"`
-	RunOn    string   `yaml:"run_on"`
-	Client   string   `yaml:"client"`
-	Format   string   `yaml:"format"`
-	Unpack   bool     `yaml:"unpack"`
-	Globals  *bool    `yaml:"globals"`
-	Exclude  []string `yaml:"databases_exclude"`
+	ID        string   `yaml:"id"`
+	Type      string   `yaml:"type"`
+	BinDir    string   `yaml:"bin_dir"`
+	Host      string   `yaml:"host"`
+	Port      int      `yaml:"port"`
+	User      string   `yaml:"user"`
+	Password  string   `yaml:"password"`
+	SSLMode   string   `yaml:"sslmode"`
+	RunAs     string   `yaml:"run_as"`
+	RunOn     string   `yaml:"run_on"`
+	Client    string   `yaml:"client"`
+	Format    string   `yaml:"format"`
+	Unpack    bool     `yaml:"unpack"`
+	Globals   *bool    `yaml:"globals"`
+	Exclude   []string `yaml:"databases_exclude"`
+	WalMethod string   `yaml:"wal_method"`
 }
 
 // dumpsConfigTarget holds the fields of a target of the configuration that yaml writes.
@@ -567,7 +560,7 @@ func Test_runAsProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := runAsProblems(tt.args.calls, tt.args.user)
+			got := runAsProblems(tt.args.calls, tt.args.user, "pg_dump")
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("runAsProblems() = %v, want %v", got, tt.want)
 			}
@@ -662,7 +655,7 @@ func Test_tunnelProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tunnelProblems(tt.args.calls, tt.args.socket)
+			got := tunnelProblems(tt.args.calls, tt.args.socket, "pg_dump", false)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("tunnelProblems() = %v, want %v", got, tt.want)
 			}
@@ -716,52 +709,63 @@ func Test_channelProblems(t *testing.T) {
 	const (
 		path = "/tmp/pg1/.s.PGSQL.5432"
 		open = "debug1: server_request_direct_streamlocal: originator  port 0, target "
+		port = "127.0.0.1 port 38471"
+		dial = "debug1: server_request_direct_tcpip: originator 0.0.0.0 port 0, target "
 	)
 	few := func(opened, want int) []string {
 		return []string{fmt.Sprintf("%d direct-streamlocal channels to %s in the log of "+
 			"sshd, want at least %d", opened, path, want)}
 	}
+	fewPort := func(opened, want int) []string {
+		return []string{fmt.Sprintf("%d direct-tcpip channels to %s in the log of "+
+			"sshd, want at least %d", opened, port, want)}
+	}
 	type args struct {
-		log  string
-		path string
-		want int
+		log     string
+		request string
+		target  string
+		want    int
 	}
 	tests := []struct {
 		name string
 		args args
 		want []string
 	}{
-		{name: "empty log", args: args{path: path, want: 1}, want: few(0, 1)},
+		{
+			name: "empty log",
+			args: args{request: streamlocalRequest, target: path, want: 1},
+			want: few(0, 1),
+		},
 		{
 			name: "channel to the socket",
 			args: args{
 				log: "Server listening on 127.0.0.1 port 22.\r\n" + open + path +
 					"\r\ndebug1: channel 0: connected to " + path + " port -2\r\n",
-				path: path, want: 1,
+				request: streamlocalRequest, target: path, want: 1,
 			},
 			want: nil,
 		},
 		{
 			name: "as many channels as wanted",
 			args: args{
-				log:  open + path + "\n" + open + path + "\n" + open + path + "\n",
-				path: path, want: 3,
+				log:     open + path + "\n" + open + path + "\n" + open + path + "\n",
+				request: streamlocalRequest, target: path, want: 3,
 			},
 			want: nil,
 		},
 		{
 			name: "more channels than wanted",
 			args: args{
-				log:  open + path + "\n" + open + path + "\n" + open + path + "\n",
-				path: path, want: 2,
+				log:     open + path + "\n" + open + path + "\n" + open + path + "\n",
+				request: streamlocalRequest, target: path, want: 2,
 			},
 			want: nil,
 		},
 		{
 			name: "fewer channels than wanted",
 			args: args{
-				log:  open + path + "\n" + open + path + "\n",
-				path: path, want: 3,
+				log:     open + path + "\n" + open + path + "\n",
+				request: streamlocalRequest, target: path, want: 3,
 			},
 			want: few(2, 3),
 		},
@@ -770,32 +774,67 @@ func Test_channelProblems(t *testing.T) {
 			args: args{
 				log: open + path + "\n" + open + path + "\n" + open + path + "\n" +
 					open + path + "\n",
-				path: path, want: 5,
+				request: streamlocalRequest, target: path, want: 5,
 			},
 			want: few(4, 5),
 		},
 		{
 			name: "channel of another server",
-			args: args{log: open + "/tmp/pg2/.s.PGSQL.5432\n", path: path, want: 1},
+			args: args{log: open + "/tmp/pg2/.s.PGSQL.5432\n", request: streamlocalRequest,
+				target: path, want: 1},
 			want: few(0, 1),
 		},
 		{
 			name: "path is only a suffix of the target",
-			args: args{log: open + "/x" + path + "\n", path: path, want: 1},
+			args: args{log: open + "/x" + path + "\n", request: streamlocalRequest,
+				target: path, want: 1},
 			want: few(0, 1),
 		},
 		{
 			name: "no request line",
 			args: args{
-				log:  "debug1: channel 0: connected to " + path + " port -2\n",
-				path: path, want: 1,
+				log:     "debug1: channel 0: connected to " + path + " port -2\n",
+				request: streamlocalRequest, target: path, want: 1,
 			},
 			want: few(0, 1),
+		},
+		{
+			name: "tcp channels to the port",
+			args: args{
+				log:     dial + port + "\n" + dial + port + "\n",
+				request: tcpipRequest, target: port, want: 2,
+			},
+			want: nil,
+		},
+		{
+			name: "fewer tcp channels than wanted",
+			args: args{log: dial + port + "\n", request: tcpipRequest, target: port,
+				want: 2},
+			want: fewPort(1, 2),
+		},
+		{
+			name: "tcp channel to another port",
+			args: args{log: dial + "127.0.0.1 port 38472\n", request: tcpipRequest,
+				target: port, want: 1},
+			want: fewPort(0, 1),
+		},
+		{
+			name: "port is only a suffix of the target",
+			args: args{log: dial + "127.0.0.1 port 138471\n", request: tcpipRequest,
+				target: port, want: 1},
+			want: fewPort(0, 1),
+		},
+		{
+			name: "streamlocal channels are not tcp channels",
+			args: args{log: open + path + "\n", request: tcpipRequest, target: port,
+				want: 1},
+			want: fewPort(0, 1),
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := channelProblems(tt.args.log, tt.args.path, tt.args.want)
+			got := channelProblems(tt.args.log, tt.args.request, tt.args.target,
+				tt.args.want)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("channelProblems() = %v, want %v", got, tt.want)
 			}
@@ -833,7 +872,8 @@ func Test_sshProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := sshProblems(tt.args.calls); !reflect.DeepEqual(got, tt.want) {
+			got := sshProblems(tt.args.calls, "pg_dump", false)
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("sshProblems() = %v, want %v", got, tt.want)
 			}
 		})

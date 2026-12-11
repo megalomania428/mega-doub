@@ -197,11 +197,13 @@ scripts/tests/integration.sh postgres
 
 The helpers in `engine/integration/postgres*.go` run PostgreSQL servers in containers of rootless podman for the integration tests, and `TestPostgresStand` checks the stand itself.
 
-`scripts/tests/integration.sh postgres` runs `TestPostgresStand`, `TestPostgresDumps` and the tests of the helpers, and `all` includes it. The stand starts the servers of the versions 15 to 18; the newest version also runs with superusers of other OS names.
+`scripts/tests/integration.sh postgres` runs `TestPostgresStand`, `TestPostgresDumps`, `TestPostgresBasebackup` and the tests of the helpers, and `all` includes it. The stand starts the servers of the versions 15 to 18; the newest version also runs with superusers of other OS names.
 
 `TestPostgresDumps` takes `pg_dump` and `pg_dumpall` of a cluster of every version through a `local` target and an `ssh` target on the `sshd` of the test, backs them up into a local storage and restores the revisions with the patched CLI. The dumps go back into new databases of the cluster and into a second cluster, where the rows of every table are compared.
 
 Like `TestFiles`, the test needs the patched CLI, `ssh-keygen` and `sshd`, see `MEGA_DOUB_IT_SSHD` above, and is skipped without them. Its `local` target runs `pg_dump` with `run_as`, that is, through `sudo -n -u <user of the OS>`; without a working `sudo -n` for the current user the target is left out and the subtest `pg<version>/r1/run_as` is skipped. With `GITHUB_ACTIONS=true` the test fails instead of each of these skips.
+
+`TestPostgresBasebackup` takes `pg_basebackup` of a cluster of every version over `ssh` with `run_on: target` and `local`, with and without `unpack`, while it writes rows, restores the revision with the patched CLI, unpacks `base.tar` and `pg_wal.tar` with `tar` and starts a second container on each copy, which must hold the rows written before `backup`; without `sudo -n` it uses the role password, not `run_as`, or fails in GitHub Actions.
 
 - `MEGA_DOUB_IT_PG_VERSIONS` – the major versions of the servers, separated by spaces, `15 16 17 18` by default. Every version runs as a parallel subtest `pg<version>`.
 - `MEGA_DOUB_IT_PG_IMAGE` – the image with its registry and without its tag, `mirror.gcr.io/library/postgres` by default; the tag is the major version.
@@ -215,7 +217,7 @@ Like `TestFiles`, the test needs the patched CLI, `ssh-keygen` and `sshd`, see `
 - `TMPDIR` is mounted into every container under the same path for the sockets, dumps and tunnels of the tests. Without `integration.sh` the containers read and change all files of `TMPDIR`, such as `/tmp`, with user rights.
 - The published port of the host is not reachable inside the container: the programs use TCP on `127.0.0.1:5432` there, and the test checks the published port from the host.
 - Without podman or `awk` the tests are skipped, and they fail in GitHub Actions.
-- A socket path is limited to 103 bytes, so `TMPDIR` must have at most 61 bytes for the tunnel of `loop/tunnel` and 76 for a server. `integration.sh` sets `TMPDIR` 24 bytes below `RUNNER_TEMP`: at most 37 bytes.
+- A socket path is limited to 103 bytes: `TMPDIR` may have at most 60 bytes for the tunnels of `loop/tunnel` and `loop/local` and 76 for a server. `integration.sh` puts it 24 bytes below `RUNNER_TEMP`: at most 36 bytes.
 - The superuser of a server has the name of the user of the OS. The user cannot be `root` or have a name that starts with `pg_`: the test fails before it starts a container.
 
 In CI the step `sudo scripts/tests/podman.sh` of the job `checks (postgres)` updates podman from the repository of alvistack; it installs no client of PostgreSQL.

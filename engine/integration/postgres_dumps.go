@@ -121,7 +121,7 @@ type dumpsCall struct {
 	sudo    string // command line of the sudo process above the program, up to "--"
 	user    string // user of the process of the program
 	host    string // PGHOST of the program
-	ssh     string // SSH_CONNECTION of the program, set only by sshd
+	ssh     string // SSH_CONNECTION of the program or, under sudo, sshd above it
 	args    string // arguments of the program joined by spaces
 }
 
@@ -140,14 +140,29 @@ while [ "${p:-0}" -gt 1 ]; do
 done
 `
 
+// spyFindSSH sets ssh to SSH_CONNECTION. Sudo drops it, so under sudo the process
+// above sudo decides: the first one that is sshd gives "sshd", the first with the
+// variable in its environment gives its value, and mega-doub sets it empty.
+const spyFindSSH = `ssh=${SSH_CONNECTION-}
+if [ -z "$ssh" ] && [ -n "$sudo" ]; then
+	q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$p/status)
+	while [ "${q:-0}" -gt 1 ]; do
+		case $(tr '\0' ' ' </proc/$q/cmdline) in sshd*) ssh=sshd; break ;; esac
+		e=$(tr '\0' '\n' </proc/$q/environ 2>/dev/null | grep '^SSH_CONNECTION=')
+		if [ -n "$e" ]; then ssh=${e#SSH_CONNECTION=}; break; fi
+		q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$q/status)
+	done
+fi
+`
+
 // spyScript returns a sh script that logs the call of program with the tab-separated
 // fields program, sudo, user, PGHOST, SSH_CONNECTION and arguments to log and runs the
 // program at target.
 func spyScript(target, log, program string) string {
-	return "#!/bin/sh\n" + spyFindSudo + "printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' " +
-		shellQuote(program) + ` "${sudo}" "$(id -un)" "${PGHOST-}" ` +
-		`"${SSH_CONNECTION-}" "$*" >> ` + shellQuote(log) + "\nexec " +
-		shellQuote(target) + " \"$@\"\n"
+	return "#!/bin/sh\n" + spyFindSudo + spyFindSSH +
+		"printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' " + shellQuote(program) +
+		` "${sudo}" "$(id -un)" "${PGHOST-}" "${ssh}" "$*" >> ` + shellQuote(log) +
+		"\nexec " + shellQuote(target) + " \"$@\"\n"
 }
 
 // shellQuote returns s as one word of sh in single quotes.
@@ -221,13 +236,13 @@ func parseSudo(line string) sudoFlags {
 }
 
 // runAsProblems returns what shows that a program in calls did not start through
-// sudo -n -u user as user: no call of pg_dump, a call without sudo, without -n, with
+// sudo -n -u user as user: no call of main, a call without sudo, without -n, with
 // another -u or of another user.
-func runAsProblems(calls []dumpsCall, user string) []string {
+func runAsProblems(calls []dumpsCall, user, main string) []string {
 	var problems []string
 	found := false
 	for _, call := range calls {
-		found = found || call.program == "pg_dump"
+		found = found || call.program == main
 		if call.sudo == "" {
 			problems = append(problems, call.program+" without sudo")
 		} else {
@@ -246,34 +261,34 @@ func runAsProblems(calls []dumpsCall, user string) []string {
 		}
 	}
 	if !found {
-		problems = append(problems, "no call of pg_dump")
+		problems = append(problems, "no call of "+main)
 	}
 	return problems
 }
 
-// tunnelProblems returns what shows that a program in calls skipped the tunnel: psql, a
-// start over ssh, no PGHOST or PGHOST on socket, the directory of the server socket. It
-// also reports no call of pg_dump.
-func tunnelProblems(calls []dumpsCall, socket string) []string {
+// tunnelProblems returns what shows that a program in calls skipped the tunnel: psql
+// unless psqlOK, a start over ssh, PGHOST that is not an absolute directory or is
+// socket, the directory of the server socket. It also reports no call of main.
+func tunnelProblems(calls []dumpsCall, socket, main string, psqlOK bool) []string {
 	var problems []string
 	found := false
 	for _, call := range calls {
-		if call.program == "psql" {
+		if call.program == "psql" && !psqlOK {
 			problems = append(problems, "call of psql")
 			continue
 		}
-		found = found || call.program == "pg_dump"
+		found = found || call.program == main
 		if call.ssh != "" {
 			problems = append(problems,
 				fmt.Sprintf("%s over ssh %q", call.program, call.ssh))
 		}
-		if call.host == "" || call.host == socket {
+		if !strings.HasPrefix(call.host, "/") || call.host == socket {
 			problems = append(problems,
 				fmt.Sprintf("%s with PGHOST %q", call.program, call.host))
 		}
 	}
 	if !found {
-		problems = append(problems, "no call of pg_dump")
+		problems = append(problems, "no call of "+main)
 	}
 	return problems
 }
@@ -296,42 +311,51 @@ func tunnelConnections(calls []dumpsCall) int {
 	return n
 }
 
+// Requests that the DEBUG1 log of sshd has for the channels of a tunnel: to a socket
+// file and to a TCP port.
+const (
+	streamlocalRequest = "server_request_direct_streamlocal"
+	tcpipRequest       = "server_request_direct_tcpip"
+)
+
 // channelProblems returns what shows that the DEBUG1 log of sshd has fewer than want
-// opens of a direct-streamlocal channel to the socket file path. A tunnel opens one per
-// connection of pg_dump, a local dial none.
-func channelProblems(log, path string, want int) []string {
+// lines of request, such as streamlocalRequest, with the target target. A tunnel opens
+// one channel per connection of pg_dump, a local dial none.
+func channelProblems(log, request, target string, want int) []string {
 	opened := 0
 	for line := range strings.Lines(log) {
 		line = strings.TrimRight(line, "\r\n")
-		if strings.Contains(line, "server_request_direct_streamlocal") &&
-			strings.HasSuffix(line, ", target "+path) {
+		if strings.Contains(line, request) &&
+			strings.HasSuffix(line, ", target "+target) {
 			opened++
 		}
 	}
 	if opened >= want {
 		return nil
 	}
-	return []string{fmt.Sprintf("%d direct-streamlocal channels to %s in the log of "+
-		"sshd, want at least %d", opened, path, want)}
+	kind := strings.ReplaceAll(strings.TrimPrefix(request, "server_request_"), "_", "-")
+	return []string{fmt.Sprintf("%d %s channels to %s in the log of sshd, want at "+
+		"least %d", opened, kind, target, want)}
 }
 
-// sshProblems returns what shows that pg_dump in calls did not start over ssh, which
+// sshProblems returns what shows that main in calls did not start over ssh, which
 // proves that SSH_CONNECTION tells the start on a target from the local one: no call
-// of pg_dump or a call without SSH_CONNECTION.
-func sshProblems(calls []dumpsCall) []string {
+// of main or a call without SSH_CONNECTION. Only main is checked unless all, then every
+// program in calls.
+func sshProblems(calls []dumpsCall, main string, all bool) []string {
 	var problems []string
 	found := false
 	for _, call := range calls {
-		if call.program != "pg_dump" {
+		if call.program != main && !all {
 			continue
 		}
-		found = true
+		found = found || call.program == main
 		if call.ssh == "" {
-			problems = append(problems, "pg_dump without SSH_CONNECTION")
+			problems = append(problems, call.program+" without SSH_CONNECTION")
 		}
 	}
 	if !found {
-		problems = append(problems, "no call of pg_dump")
+		problems = append(problems, "no call of "+main)
 	}
 	return problems
 }
@@ -348,6 +372,21 @@ func probeSudo(user string) error {
 			bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+// newDumpsShared returns what the tests of the versions of stand share. Without the
+// patched CLI, ssh-keygen or sshd the test is skipped, and fails in GitHub Actions.
+func newDumpsShared(t *testing.T, stand *pgStand) dumpsShared {
+	t.Helper()
+	patched := duplicacyCLI{name: "patched", bin: requireEnv(t, "MEGA_DOUB_IT_PATCHED")}
+	keygen := requireProgram(t, "ssh-keygen")
+	sshd := sshdProgram(t)
+	return dumpsShared{
+		bin:     megaDoubBinary(t),
+		patched: patched,
+		sshd:    startSSHD(t, sshd, keygen),
+		sudo:    probeSudo(stand.user),
+	}
 }
 
 // createRowsDatabase creates the database name with a table t<i> of rows[i-1] rows for
@@ -384,7 +423,23 @@ func newDumpsScenario(t *testing.T, stand *pgStand, version int,
 	for _, db := range append(slices.Clone(dumpsKept), dumpsSkip) {
 		counts[db] = src.rowCounts(t, db)
 	}
-	id := fmt.Sprintf("it-dumps-pg%d-%d-%d", version, time.Now().UnixNano(), os.Getpid())
+	s := newScenarioBase(t, "dumps", stand, version, shared, src)
+	s.dst, s.spies, s.counts = dst, map[string]string{}, counts
+	for _, id := range []string{"dump", "tunnel", "plain"} {
+		s.spies[id] = s.spyBin(t, s.base.dir, id)
+	}
+	must(t, os.WriteFile(s.config, []byte(s.yaml()), 0o600))
+	return s
+}
+
+// newScenarioBase returns a scenario of the source cluster src without the second
+// cluster, the spies and the configuration file: a temporary directory with the copy,
+// the state and the storage, the snapshot ID and the environments.
+func newScenarioBase(t *testing.T, kind string, stand *pgStand, version int,
+	shared dumpsShared, src *pgCluster) *dumpsScenario {
+	t.Helper()
+	id := fmt.Sprintf("it-%s-pg%d-%d-%d", kind, version, time.Now().UnixNano(),
+		os.Getpid())
 	password := "fake-" + id + "-password"
 	work := t.TempDir()
 	url := filepath.Join(work, "storage")
@@ -395,11 +450,10 @@ func newDumpsScenario(t *testing.T, stand *pgStand, version int,
 		"BACKOFF_INITIAL=", "BACKOFF_STEP=", "BACKOFF_STEP_ATTEMPTS=", "BACKOFF_CAP=",
 		dumpsPasswordVariable + "=" + src.rolePassword}
 	cliEnv := []string{"DUPLICACY_PASSWORD=" + password}
-	s := &dumpsScenario{
+	return &dumpsScenario{
 		dumpsShared: shared,
 		stand:       stand,
 		src:         src,
-		dst:         dst,
 		base:        storageConfig{dir: work, url: url, snapshotID: id},
 		config:      filepath.Join(work, "mega-doub.yaml"),
 		copyDir:     filepath.Join(work, "copy"),
@@ -408,15 +462,8 @@ func newDumpsScenario(t *testing.T, stand *pgStand, version int,
 		env: pgClientEnv(environ(megaEnv...)),
 		access: access{snapshotID: id, url: url, env: environ(cliEnv...), vars: cliEnv,
 			commands: &commandLog{}},
-		spies:    map[string]string{},
-		counts:   counts,
 		expected: map[int]manifest{},
 	}
-	for _, id := range []string{"dump", "tunnel", "plain"} {
-		s.spies[id] = s.spyBin(t, work, id)
-	}
-	must(t, os.WriteFile(s.config, []byte(s.yaml()), 0o600))
-	return s
 }
 
 // sources returns dumpsSources without the source of the target here when sudo -n does
@@ -448,12 +495,7 @@ func (s *dumpsScenario) yaml() string {
 		b.WriteString("        format: custom\n")
 		fmt.Fprintf(&b, "        databases_exclude: %s\n", exclude)
 	}
-	b.WriteString("  - name: loop\n    transport: ssh\n")
-	fmt.Fprintf(&b, "    host: %s\n    port: %d\n", strconv.Quote(loopback), s.sshd.port)
-	fmt.Fprintf(&b, "    user: %s\n    auth: ['key']\n", strconv.Quote(s.sshd.user))
-	fmt.Fprintf(&b, "    key: %s\n", strconv.Quote("file:"+s.sshd.clientKey))
-	fmt.Fprintf(&b, "    known_hosts: %s\n", strconv.Quote(s.sshd.knownHosts))
-	b.WriteString("    sources:\n")
+	s.loopTarget(&b)
 	b.WriteString("      - id: plain\n        type: pg_dump\n")
 	// The programs run in the container of the source cluster, where the server listens
 	// on the loopback: the published port of the host is not reachable there.
@@ -486,6 +528,16 @@ func (s *dumpsScenario) connection(b *strings.Builder, id, host, port, user stri
 	fmt.Fprintf(b, "        user: %s\n", strconv.Quote(user))
 }
 
+// loopTarget writes the target loop, ssh, on the sshd of the test up to the key sources.
+func (s *dumpsScenario) loopTarget(b *strings.Builder) {
+	b.WriteString("  - name: loop\n    transport: ssh\n")
+	fmt.Fprintf(b, "    host: %s\n    port: %d\n", strconv.Quote(loopback), s.sshd.port)
+	fmt.Fprintf(b, "    user: %s\n    auth: ['key']\n", strconv.Quote(s.sshd.user))
+	fmt.Fprintf(b, "    key: %s\n", strconv.Quote("file:"+s.sshd.clientKey))
+	fmt.Fprintf(b, "    known_hosts: %s\n", strconv.Quote(s.sshd.knownHosts))
+	b.WriteString("    sources:\n")
+}
+
 // run runs the steps of the scenario, each a subtest. A failed init or backup stops the
 // scenario, since the later steps depend on it, while the checks and the restores do
 // not stop it.
@@ -506,41 +558,80 @@ func (s *dumpsScenario) run(t *testing.T) {
 	t.Run("r2/restore", s.restoreSecond)
 }
 
+// megaRun is a command of mega-doub that startMega started.
+type megaRun struct {
+	cmd     *exec.Cmd
+	command string
+	stdout  bytes.Buffer
+	stderr  bytes.Buffer
+	started time.Time // when Start returned
+	ended   time.Time // when Wait returned, zero before
+}
+
+// startMega starts the command of mega-doub, words separated by spaces, with the
+// configuration config, the environment env and JSON log records.
+func startMega(t *testing.T, bin, config string, env []string, command string) *megaRun {
+	t.Helper()
+	args := append([]string{"--config", config, "--log-format", "json"},
+		strings.Fields(command)...)
+	run := &megaRun{cmd: exec.Command(bin, args...), command: command}
+	run.cmd.Env = env
+	// The panic of -timeout skips the cleanups, so the death of the test binary kills
+	// mega-doub.
+	run.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	// A program that mega-doub starts and that keeps stderr open must not hold Wait.
+	run.cmd.WaitDelay = 10 * time.Second
+	run.cmd.Stdout, run.cmd.Stderr = &run.stdout, &run.stderr
+	must(t, run.cmd.Start())
+	run.started = time.Now()
+	return run
+}
+
+// finish waits for the end of the command and returns the error of Wait.
+func (r *megaRun) finish() error {
+	err := r.cmd.Wait()
+	r.ended = time.Now()
+	return err
+}
+
 // mega runs the command of mega-doub with JSON log records, stops the test at an exit
 // code other than want and returns the records of its stderr. Neither stdout nor stderr
 // may hold the password of the role of the stand.
 func (s *dumpsScenario) mega(t *testing.T, command string, want int) records {
 	t.Helper()
-	cmd := exec.Command(s.bin, "--config", s.config, "--log-format", "json", command)
-	cmd.Env = s.env
-	// The panic of -timeout skips the cleanups, so the death of the test binary kills
-	// mega-doub.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
-	// A program that mega-doub starts and that keeps stderr open must not hold Wait.
-	cmd.WaitDelay = 10 * time.Second
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	return s.wait(t, startMega(t, s.bin, s.config, s.env, command), want)
+}
+
+// wait waits for the command that startMega started, see mega.
+func (s *dumpsScenario) wait(t *testing.T, run *megaRun, want int) records {
+	t.Helper()
+	err := run.finish()
 	secret := []byte(s.src.rolePassword)
-	for name, out := range map[string][]byte{"stdout": stdout.Bytes(),
-		"stderr": stderr.Bytes()} {
+	for name, out := range map[string][]byte{"stdout": run.stdout.Bytes(),
+		"stderr": run.stderr.Bytes()} {
 		if bytes.Contains(out, secret) {
 			t.Errorf("%s of mega-doub %s holds the password of the role %s", name,
-				command, s.stand.role)
+				run.command, s.stand.role)
 		}
 	}
 	if code := exitCode(err); code != want {
-		t.Fatalf("mega-doub %s: exit code %d, want %d: %v\n%s", command, code, want, err,
-			s.src.redact(stderr.String()))
+		t.Fatalf("mega-doub %s: exit code %d, want %d: %v\n%s", run.command, code, want,
+			err, s.src.redact(run.stderr.String()))
 	}
-	return parseRecords(stderr.Bytes())
+	return parseRecords(run.stderr.Bytes())
 }
 
 // backup runs backup with the exit code code, checks the revision rev and keeps the
 // copy directory for the restore of rev. No copied file may hold the role password.
 func (s *dumpsScenario) backup(t *testing.T, rev, code int) records {
 	t.Helper()
-	recs := s.mega(t, "backup", code)
+	return s.finishBackup(t, startMega(t, s.bin, s.config, s.env, "backup"), rev, code)
+}
+
+// finishBackup is backup of the run of backup that startMega started.
+func (s *dumpsScenario) finishBackup(t *testing.T, run *megaRun, rev, code int) records {
+	t.Helper()
+	recs := s.wait(t, run, code)
 	var got backupCompleted
 	must(t, recs.decode("backup completed", &got))
 	if got.Revision != rev {
@@ -584,7 +675,8 @@ func (s *dumpsScenario) checkRunAs(t *testing.T) {
 		t.Fatal("no records of the backup of r1")
 	}
 	s.checkFirst(t, dumpsSources[0])
-	if problems := runAsProblems(s.calls(t, "dump"), s.stand.user); len(problems) > 0 {
+	calls := s.calls(t, "dump")
+	if problems := runAsProblems(calls, s.stand.user, "pg_dump"); len(problems) > 0 {
 		t.Errorf("here/dump did not run through sudo -n -u %s: %v", s.stand.user,
 			problems)
 	}
@@ -595,11 +687,11 @@ func (s *dumpsScenario) checkRunAs(t *testing.T) {
 // connection of the programs. loop/plain must use ssh.
 func (s *dumpsScenario) checkTunnel(t *testing.T) {
 	t.Helper()
-	if problems := sshProblems(s.calls(t, "plain")); len(problems) > 0 {
+	if problems := sshProblems(s.calls(t, "plain"), "pg_dump", false); len(problems) > 0 {
 		t.Errorf("loop/plain did not run over ssh: %v", problems)
 	}
 	calls := s.calls(t, "tunnel")
-	problems := tunnelProblems(calls, s.src.socket)
+	problems := tunnelProblems(calls, s.src.socket, "pg_dump", false)
 	if len(problems) > 0 {
 		t.Errorf("loop/tunnel did not run as run_on: local with pgx: %v", problems)
 	}
@@ -608,7 +700,8 @@ func (s *dumpsScenario) checkTunnel(t *testing.T) {
 	path := filepath.Join(s.src.socket, ".s.PGSQL."+pgPort)
 	// A connection of a program that skips ssh leaves one channel fewer than this.
 	want := pgxChannels + tunnelConnections(calls)
-	if problems := channelProblems(string(log), path, want); len(problems) > 0 {
+	problems = channelProblems(string(log), streamlocalRequest, path, want)
+	if len(problems) > 0 {
 		t.Errorf("loop/tunnel did not connect through ssh: %v", problems)
 	}
 }
@@ -679,12 +772,22 @@ func (s *dumpsScenario) checkGone(t *testing.T, root string, want bool) {
 // copy after the backup of rev and returns it. No file may hold the role password.
 func (s *dumpsScenario) restore(t *testing.T, rev int) string {
 	t.Helper()
+	return s.restoreIn(t, t.TempDir(), rev)
+}
+
+// restoreIn is restore into the empty directory dir, which outlives the restore subtest.
+func (s *dumpsScenario) restoreIn(t *testing.T, dir string, rev int) string {
+	t.Helper()
 	want := s.expected[rev]
 	if want == nil {
 		t.Fatalf("no copy directory of revision %d", rev)
 	}
-	repo := s.patched.open(t, s.access)
-	_, err := repo.run("restore", "-r", strconv.Itoa(rev), "-ignore-owner")
+	a := s.access
+	repo := cliRepo{bin: s.patched.bin, dir: dir, env: a.env, vars: a.vars,
+		commands: a.commands}
+	_, err := repo.run("init", "-e", a.snapshotID, a.url)
+	must(t, err)
+	_, err = repo.run("restore", "-r", strconv.Itoa(rev), "-ignore-owner")
 	must(t, err)
 	got, err := scanTree(repo.dir, skipSettings)
 	must(t, err)
