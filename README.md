@@ -79,7 +79,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 - to release a version, tag `master` and push the tag:
 
   ```bash
-  git checkout master && git pull; TAG4REL='v0.0.3'
+  git checkout master && git pull; TAG4REL='v0.0.4'
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
