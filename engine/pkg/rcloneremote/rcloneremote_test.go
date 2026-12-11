@@ -1,4 +1,4 @@
-// cspell:ignore fichier internxt rcloneremote webdav funknown
+// cspell:ignore fichier Funknown internxt rcloneremote webdav
 
 package rcloneremote
 
