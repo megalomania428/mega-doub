@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/secret"
@@ -104,6 +105,7 @@ func Test_run(t *testing.T) {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	rclone.Register()
 	// The env: references of example.yaml and of the log settings resolve to fake values.
 	loaded, err := config.Load(example)
 	if err != nil {
@@ -151,7 +153,7 @@ func Test_run(t *testing.T) {
 			want: 0,
 			show: example,
 			wantStderr: []string{
-				`level=INFO msg="secrets resolved" count=6$`,
+				`level=INFO msg="secrets resolved" count=8$`,
 				backup(true),
 				`level=INFO msg="dry run, nothing to do" command=backup$`,
 			},

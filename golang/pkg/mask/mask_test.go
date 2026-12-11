@@ -1,4 +1,4 @@
-// cspell:ignore abab abcd abcde xabcdex mytoken
+// cspell:ignore abab abcd abcde mytoken xabcdex
 
 package mask
 

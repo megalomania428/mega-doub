@@ -1,5 +1,6 @@
 ---
-# cspell:ignore basebackup dumpall pgdata postmaster psql tablespace tablespaces tblspc
+# cspell:ignore basebackup bwlimit dumpall pgdata postmaster psql tablespace tablespaces
+# cspell:ignore tblspc tpslimit
 # Example configuration of mega-doub, see the Configuration section of README.md.
 # Secrets are read from the environment variables of the env: references.
 # Templates hold anchors for reuse; a template is checked only where it is used.
@@ -109,6 +110,33 @@ targets:
         type: pg_dump
         run_as: postgres
         format: custom
+      # An rclone source copies path of a remote of rclone into
+      # <copy_dir>/<target>/<id> inside the mega-doub process. The remote exists
+      # only here: options hold its settings, secrets its secret options;
+      # rclone.conf is not read, and RCLONE_* variables do not change the source.
+      - id: reports
+        type: rclone
+        remote:
+          type: s3
+          options:
+            provider: AWS
+            region: eu-central-1
+          secrets:
+            access_key_id: 'env:MEGA_DOUB_EXAMPLE_S3_ACCESS_KEY_ID'
+            secret_access_key: 'env:MEGA_DOUB_EXAMPLE_S3_SECRET_KEY'
+        path: example-reports/daily
+        # Rules of rclone filtering in their order, the first match decides.
+        # filter_syntax: regexp takes regular expressions of Go instead:
+        #   filter_syntax: regexp
+        #   filters: ['- \.tmp$', '- ^cache/']
+        filters: ['- *.tmp', '- cache/**']
+        # Keep in the copy what the remote has deleted; true by default.
+        delete_removed: false
+        # Global options of rclone. bwlimit, tpslimit and tpslimit_burst limit
+        # the whole process: the smallest value of all rclone sources wins.
+        flags:
+          fast_list: 'true'
+          transfers: '8'
     # Hooks run around the collection: pre freezes the data, renew extends
     # the freeze while the sources read and post releases it. A command runs
     # without a shell, so a shell command goes through sh -c.

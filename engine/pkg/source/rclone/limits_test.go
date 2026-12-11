@@ -8,6 +8,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
 	"github.com/megalomania428/mega-doub/pkg/config"
 )
 
@@ -55,7 +56,7 @@ func TestProcessLimits(t *testing.T) {
 	tests := []struct {
 		name         string
 		c            *config.Config
-		want         Limits
+		want         rclonex.Limits
 		wantWarnings []config.Problem
 	}{
 		{
@@ -71,7 +72,7 @@ func TestProcessLimits(t *testing.T) {
 			name: "one source",
 			c: targets([]config.SourceConfig{flagged(map[string]string{
 				"bwlimit": "10M", "tpslimit": "5", "tpslimit_burst": "2"})}),
-			want: Limits{BwLimit: "10Mi", TPSLimit: "5", TPSLimitBurst: "2"},
+			want: rclonex.Limits{BwLimit: "10Mi", TPSLimit: "5", TPSLimitBurst: "2"},
 		},
 		{
 			name: "two targets with different values",
@@ -81,7 +82,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "1M", "tpslimit": "2.5", "tpslimit_burst": "8"})},
 			),
-			want: Limits{BwLimit: "1Mi", TPSLimit: "2.5", TPSLimitBurst: "4"},
+			want: rclonex.Limits{BwLimit: "1Mi", TPSLimit: "2.5", TPSLimitBurst: "4"},
 			wantWarnings: append(append(warned("1Mi", bw0, bw1),
 				warned("2.5", tps0, tps1)...), warned("4", burst0, burst1)...),
 		},
@@ -91,7 +92,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{"bwlimit": "1M"})},
 				[]config.SourceConfig{flagged(map[string]string{"bwlimit": "1024k"})},
 			),
-			want: Limits{BwLimit: "1Mi"},
+			want: rclonex.Limits{BwLimit: "1Mi"},
 		},
 		{
 			name: "same value in different forms",
@@ -101,7 +102,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "Mon-10:00,1M Fri-10:00,1M"})},
 			),
-			want: Limits{BwLimit: "1Mi"},
+			want: rclonex.Limits{BwLimit: "1Mi"},
 		},
 		{
 			name: "same timetable across the end of the week",
@@ -113,7 +114,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "Sun-00:00,1M Tue-10:00,2M Wed-10:00,1M"})},
 			),
-			want: Limits{BwLimit: "Tue-10:00,2Mi Wed-10:00,1Mi"},
+			want: rclonex.Limits{BwLimit: "Tue-10:00,2Mi Wed-10:00,1Mi"},
 		},
 		{
 			name: "off and zero",
@@ -123,7 +124,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "1M", "tpslimit": "3"})},
 			),
-			want:         Limits{BwLimit: "1Mi", TPSLimit: "3"},
+			want:         rclonex.Limits{BwLimit: "1Mi", TPSLimit: "3"},
 			wantWarnings: append(warned("1Mi", bw0, bw1), warned("3", tps0, tps1)...),
 		},
 		{
@@ -134,7 +135,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "1M", "tpslimit": "2"})},
 			),
-			want: Limits{BwLimit: "1Mi", TPSLimit: "2"},
+			want: rclonex.Limits{BwLimit: "1Mi", TPSLimit: "2"},
 		},
 		{
 			name: "empty value of a forbidden name",
@@ -142,7 +143,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"dry_run": "", "bwlimit": "1M"})},
 			),
-			want: Limits{BwLimit: "1Mi"},
+			want: rclonex.Limits{BwLimit: "1Mi"},
 		},
 		{
 			name: "all off",
@@ -159,7 +160,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{
 					"bwlimit": "Wed-12:00,4M:2M Sat-00:00,off"})},
 			),
-			want: Limits{BwLimit: "Mon-08:00,10Mi:1Mi Wed-12:00,4Mi:1Mi " +
+			want: rclonex.Limits{BwLimit: "Mon-08:00,10Mi:1Mi Wed-12:00,4Mi:1Mi " +
 				"Fri-18:00,4Mi:2Mi Sat-00:00,off"},
 			wantWarnings: warned("Mon-08:00,10Mi:1Mi Wed-12:00,4Mi:1Mi "+
 				"Fri-18:00,4Mi:2Mi Sat-00:00,off", bw0, bw1),
@@ -170,7 +171,7 @@ func TestProcessLimits(t *testing.T) {
 				[]config.SourceConfig{flagged(map[string]string{"bwlimit": "10M"})},
 				[]config.SourceConfig{flagged(map[string]string{"bwlimit": "Mon-10:00,1M"})},
 			),
-			want:         Limits{BwLimit: "1Mi"},
+			want:         rclonex.Limits{BwLimit: "1Mi"},
 			wantWarnings: warned("1Mi", bw0, bw1),
 		},
 		{
@@ -180,7 +181,7 @@ func TestProcessLimits(t *testing.T) {
 					"bwlimit": "1M", "dry_run": "true"})},
 				[]config.SourceConfig{flagged(map[string]string{"bwlimit": "10M"})},
 			),
-			want: Limits{BwLimit: "10Mi"},
+			want: rclonex.Limits{BwLimit: "10Mi"},
 		},
 		{
 			name: "two sources of one target",
@@ -189,7 +190,7 @@ func TestProcessLimits(t *testing.T) {
 				otherSource{SourceBase: config.SourceBase{Type: "other", ID: "x"}},
 				flagged(map[string]string{"tpslimit_burst": "1"}),
 			}),
-			want: Limits{TPSLimitBurst: "1"},
+			want: rclonex.Limits{TPSLimitBurst: "1"},
 			wantWarnings: warned("1", burst0,
 				"targets[0].sources[2].flags.tpslimit_burst"),
 		},

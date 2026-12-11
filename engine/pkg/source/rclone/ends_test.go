@@ -5,6 +5,7 @@ package rclone
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -46,6 +47,7 @@ const (
 	modePanicOpen     = "panic-open"     // the opening of endsTarget panics
 	modePanicRead     = "panic-read"     // a read of endsTarget panics
 	modePanicShutdown = "panic-shutdown" // Shutdown panics
+	modeCancelList    = "cancel-list"    // the listing of the root cancels the run
 	// every object fails to open and Shutdown panics
 	modeFailPanicShutdown = "fail-panic-shutdown"
 )
@@ -60,7 +62,8 @@ const (
 // endsOpens counts the Fs of the backend ends by root, endsShutdowns their shutdowns,
 // endsBlocked the reads that wait for their context or gate, endsHeld the reads of the
 // mode hold that wait for the gate after their context is done; endsGates are the gates
-// of the modes gate and hold by root.
+// of the modes gate and hold by root, endsCancels the cancels of the mode cancel-list by
+// root.
 var (
 	endsMu        sync.Mutex
 	endsOpens     = map[string]int{}
@@ -68,6 +71,7 @@ var (
 	endsBlocked   = map[string]int{}
 	endsHeld      = map[string]int{}
 	endsGates     = map[string]chan struct{}{}
+	endsCancels   = map[string]func(){}
 )
 
 // partName matches the temporary file of rclone for big.bin.
@@ -121,6 +125,32 @@ func endsGate(root string) chan struct{} {
 	return gate
 }
 
+// endsSetCancel sets the cancel that the listing of root calls in the mode cancel-list
+// until the end of the test.
+func endsSetCancel(t *testing.T, root string, cancel func()) {
+	t.Helper()
+	root = filepath.ToSlash(root)
+	endsMu.Lock()
+	defer endsMu.Unlock()
+	endsCancels[root] = cancel
+	t.Cleanup(func() {
+		endsMu.Lock()
+		defer endsMu.Unlock()
+		delete(endsCancels, root)
+	})
+}
+
+// endsCancel calls the cancel of root, if any.
+func endsCancel(root string) {
+	root = filepath.ToSlash(root)
+	endsMu.Lock()
+	cancel := endsCancels[root]
+	endsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // newEndsFs opens the local directory root as the backend ends.
 func newEndsFs(ctx context.Context, name, root string,
 	m configmap.Mapper) (fs.Fs, error) {
@@ -172,7 +202,7 @@ func (f *endsFs) Features() *fs.Features {
 }
 
 // List lists dir of local with its entries wrapped; the mode panic-list panics on the
-// root.
+// root, the mode cancel-list cancels the run after local has listed the root.
 func (f *endsFs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 	if f.mode == modePanicList && dir == "" {
 		panic("boom " + f.word)
@@ -185,6 +215,9 @@ func (f *endsFs) List(ctx context.Context, dir string) (fs.DirEntries, error) {
 		case fs.Directory:
 			entries[i] = &endsDir{Directory: e, f: f}
 		}
+	}
+	if f.mode == modeCancelList && dir == "" {
+		endsCancel(f.root)
 	}
 	return entries, err
 }
@@ -568,6 +601,32 @@ func TestSource_Run_cancelCopy(t *testing.T) {
 			waitGoroutines(t, before)
 		})
 	}
+}
+
+// A cancel after the listing of a root of 800 entries, more than the buffer of 100
+// entries of the listing of rclone: the run returns the error of the context without the
+// records of the end, the sections are closed and no goroutine of the listing stays.
+func TestSource_Run_cancelList(t *testing.T) {
+	warmUp(t)
+	before := runtime.NumGoroutine()
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	files := map[string]string{}
+	for i := range 800 {
+		files[fmt.Sprintf("f%04d.txt", i)] = "x"
+	}
+	putFiles(t, src, files)
+	mkdirs(t, dst)
+	s := testSource(Config{Remote: Remote{Type: endsBackend,
+		Options: map[string]string{"mode": modeCancelList}}, Path: src})
+	rec := &logRecorder{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	endsSetCancel(t, src, cancel)
+	done := runAsync(ctx, s, newRuntime(t, rec, nil), dst)
+	checkCanceled(t, waitDone(t, "the canceled run", done), rec)
+	checkClosed(t)
+	waitGoroutines(t, before)
 }
 
 // waitHeld waits until the run waits for its held transfer: a read of the root at the

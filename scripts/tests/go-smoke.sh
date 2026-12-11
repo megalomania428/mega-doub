@@ -70,6 +70,28 @@ expect 2 config validate -c testdata/invalid/storage-keys.yaml
     >"${pg_dir}/forbidden.yaml" || exit 1
   expect 2 config validate -c "${pg_dir}/forbidden.yaml"
 ) || exit 1
+# rclone: the remote alone is valid, a secret option of the backend in remote.options
+# and a flag that mega-doub manages are problems.
+rclone_head=('---' 'global:' "  copy_dir: '${dir}/rclone/copy'"
+  "  state_dir: '${dir}/rclone/state'" 'storage:' "  url: '${dir}/rclone/storage'"
+  '  snapshot_id: smoke' "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:'
+  '  - name: local' '    transport: local' '    sources:' '      - id: bucket'
+  '        type: rclone' '        remote:' '          type: s3')
+(
+  rclone_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${rclone_head[@]}" >"${rclone_dir}/valid.yaml" || exit 1
+  expect 0 config validate -c "${rclone_dir}/valid.yaml"
+  printf '%s\n' "${rclone_head[@]}" '          options:' \
+    "            secret_access_key: 'fake-secret'" >"${rclone_dir}/secret.yaml" ||
+    exit 1
+  expect 2 config validate -c "${rclone_dir}/secret.yaml"
+) || exit 1
+(
+  rclone_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${rclone_head[@]}" '        flags:' "          retries: '3'" \
+    >"${rclone_dir}/managed.yaml" || exit 1
+  expect 2 config validate -c "${rclone_dir}/managed.yaml"
+) || exit 1
 (
   freeze_dir="$(mktemp -d -p "${dir}")" || exit 1
   head=('---' 'global:' "  copy_dir: '${freeze_dir}/copy'"
