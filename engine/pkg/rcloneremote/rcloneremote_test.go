@@ -1,4 +1,4 @@
-// cspell:ignore fichier internxt rcloneremote webdav
+// cspell:ignore fichier internxt rcloneremote webdav funknown
 
 package rcloneremote
 
@@ -326,5 +326,97 @@ func TestRemote_MaskError(t *testing.T) {
 	}
 	if r.MaskError(nil) != nil {
 		t.Errorf("MaskError(nil) != nil")
+	}
+}
+
+// A token in the address of an error is masked: the fields of the token of the secret and
+// of the file, and any value of the parameters, also a refreshed token that is not among
+// the masks.
+func TestRemote_MaskError_addressToken(t *testing.T) {
+	const (
+		secretAccess  = "fake-secret-access"
+		secretRefresh = "fake-secret-refresh"
+		fileAccess    = "fake-file-access"
+		fileRefresh   = "fake-file-refresh"
+		unknown       = "fake-unknown-access"
+	)
+	secret := `{"access_token":"` + secretAccess + `","refresh_token":"` +
+		secretRefresh + `","token_type":"Bearer"}`
+	saved := `{"access_token":"` + fileAccess + `","refresh_token":"` + fileRefresh +
+		`","token_type":"Bearer"}`
+	path := filepath.Join(t.TempDir(), "token.json")
+	writeTokenFile(t, path, secret, saved)
+	withFile, err := New("memory", WithSecrets(map[string]string{"token": secret}),
+		WithTokenFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutFile, err := New("memory", WithSecrets(map[string]string{"token": secret}),
+		WithTokenFile(filepath.Join(t.TempDir(), "none.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := func(param, value string) string {
+		return "Get \"https://cloud.mail.ru/api/v2/x?" + param + "=" + value +
+			"&email=a%40b.invalid\": dial tcp: lookup failed"
+	}
+	tests := []struct {
+		name   string
+		remote *Remote
+		text   string
+		hidden []string
+	}{
+		{name: "access token of the secret", remote: withoutFile,
+			text: address("access_token", secretAccess), hidden: []string{secretAccess}},
+		{name: "refresh token of the secret", remote: withoutFile,
+			text:   address("refresh_token", secretRefresh),
+			hidden: []string{secretRefresh}},
+		{name: "access token of the file", remote: withFile,
+			text: address("access_token", fileAccess), hidden: []string{fileAccess}},
+		{name: "refresh token of the file", remote: withFile,
+			text: address("refresh_token", fileRefresh), hidden: []string{fileRefresh}},
+		{name: "access token of the secret beside the file", remote: withFile,
+			text: address("access_token", secretAccess), hidden: []string{secretAccess}},
+		{name: "unknown access token", remote: withFile,
+			text: address("access_token", unknown), hidden: []string{unknown}},
+		{name: "unknown token", remote: withoutFile,
+			text: address("token", unknown), hidden: []string{unknown}},
+		{name: "unknown refresh token at the end", remote: withoutFile,
+			text: "refresh failed: ?refresh_token=" + unknown, hidden: []string{unknown}},
+		{name: "unknown before a space", remote: withoutFile,
+			text: "url ?access_token=" + unknown + " failed", hidden: []string{unknown}},
+		{name: "unknown with percent encoding", remote: withoutFile,
+			text:   address("access_token", "fake%2Funknown%3D"),
+			hidden: []string{"fake%2Funknown"}},
+		{name: "access token of the file in plain text", remote: withFile,
+			text: "bad " + fileAccess, hidden: []string{fileAccess}},
+		{name: "refresh token of the file in plain text", remote: withFile,
+			text: "bad " + fileRefresh, hidden: []string{fileRefresh}},
+		{name: "unknown token with the mask token",
+			remote: &Remote{masks: []string{"token"}},
+			text:   address("access_token", unknown), hidden: []string{unknown}},
+		{name: "unknown token with the mask access",
+			remote: &Remote{masks: []string{"access"}},
+			text:   address("access_token", unknown), hidden: []string{unknown}},
+		{name: "plain secret in the text", remote: withoutFile,
+			text: "bad " + secretAccess, hidden: []string{secretAccess}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.remote.MaskError(errors.New(tt.text))
+			for _, value := range tt.hidden {
+				if strings.Contains(got.Error(), value) {
+					t.Errorf("MaskError() = %q has %q", got, value)
+				}
+				if inner := errors.Unwrap(got); inner != nil &&
+					strings.Contains(inner.Error(), value) {
+					t.Errorf("Unwrap() = %q has %q", inner, value)
+				}
+			}
+		})
+	}
+	got := withFile.MaskError(errors.New(address("access_token", unknown))).Error()
+	if !strings.Contains(got, "access_token=***&email=a%40b.invalid") {
+		t.Errorf("MaskError() = %q, want the name and the rest of the address", got)
 	}
 }

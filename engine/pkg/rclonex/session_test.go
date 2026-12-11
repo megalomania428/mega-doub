@@ -695,3 +695,104 @@ func Test_levelName(t *testing.T) {
 		})
 	}
 }
+
+// A record of rclone with the access token in an address is masked: a token of the masks
+// of the session and a token that is not among them.
+func TestSession_addressToken(t *testing.T) {
+	const known, unknown = "fake-known-access", "fake-unknown-access"
+	rec, logger := newRecorder(slog.LevelDebug)
+	s := openSession(t, WithSessionLogger(logger), WithMasks(known))
+	tests := []struct {
+		name   string
+		text   string
+		object string
+		want   string
+	}{
+		{
+			name: "known",
+			text: `Get "https://x.invalid/a?access_token=` + known + `&b=1": EOF`,
+			want: `Get "https://x.invalid/a?access_token=***&b=1": EOF`,
+		},
+		{
+			name: "unknown",
+			text: `Get "https://x.invalid/a?access_token=` + unknown + `&b=1": EOF`,
+			want: `Get "https://x.invalid/a?access_token=***&b=1": EOF`,
+		},
+		{
+			name: "refresh token at the end",
+			text: "url https://x.invalid/a?refresh_token=" + unknown,
+			want: "url https://x.invalid/a?refresh_token=***",
+		},
+		{
+			name: "token before a space",
+			text: "url https://x.invalid/a?token=" + unknown + " failed",
+			want: "url https://x.invalid/a?token=*** failed",
+		},
+		{
+			name:   "object",
+			text:   "with object",
+			object: "https://x.invalid/a?token=" + unknown + "&b=1",
+			want:   "with object",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := len(rec.records(msgOutput))
+			fs.ErrorfCtx(s.Context(), tt.object, "%s", tt.text)
+			all := rec.records(msgOutput)
+			if len(all) != before+1 {
+				t.Fatalf("records = %d, want %d", len(all), before+1)
+			}
+			got := all[before]
+			if got.attrs[keyText] != tt.want {
+				t.Errorf("text = %q, want %q", got.attrs[keyText], tt.want)
+			}
+			if tt.object != "" && got.attrs[keyObject] !=
+				"https://x.invalid/a?token=***&b=1" {
+				t.Errorf("object = %q, want the masked address", got.attrs[keyObject])
+			}
+		})
+	}
+}
+
+// The masks of a session that hold a part of the name of a parameter do not let the
+// value of the parameter through.
+func TestSession_addressTokenPartMasks(t *testing.T) {
+	const unknown = "fake-unknown-access"
+	for _, part := range []string{"token", "access", "_"} {
+		t.Run(part, func(t *testing.T) {
+			rec, logger := newRecorder(slog.LevelDebug)
+			s := openSession(t, WithSessionLogger(logger), WithMasks(part))
+			fs.ErrorfCtx(s.Context(), "", "Get ?access_token=%s&b=1: EOF", unknown)
+			all := rec.records(msgOutput)
+			if len(all) != 1 {
+				t.Fatalf("records = %d, want 1", len(all))
+			}
+			if text, _ := all[0].attrs[keyText].(string); strings.Contains(text,
+				unknown) {
+				t.Errorf("text = %q has %q", text, unknown)
+			}
+		})
+	}
+}
+
+// AddMasks hides the added value in the records of the session from then on.
+func TestSession_AddMasks(t *testing.T) {
+	const added = "fake-added-value"
+	rec, logger := newRecorder(slog.LevelDebug)
+	s := openSession(t, WithSessionLogger(logger))
+	fs.ErrorfCtx(s.Context(), "", "before %s", added)
+	s.AddMasks(added, "")
+	s.AddMasks(added)
+	fs.ErrorfCtx(s.Context(), "", "after %s", added)
+	all := rec.records(msgOutput)
+	if len(all) != 2 {
+		t.Fatalf("records = %d, want 2", len(all))
+	}
+	if got := all[0].attrs[keyText]; got != "before "+added {
+		t.Errorf("text before = %q, want it unmasked", got)
+	}
+	if got := all[1].attrs[keyText]; got != "after ***" {
+		t.Errorf("text after = %q, want %q", got, "after ***")
+	}
+}

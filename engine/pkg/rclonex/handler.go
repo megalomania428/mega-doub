@@ -43,7 +43,8 @@ func (handler) Enabled(context.Context, slog.Level) bool {
 // levels above it become error. The field rclone_level is the name of the level of rclone
 // in lower case, not level, which every handler writes for the level of the record;
 // object is the object of the record, left out when there is none or it is empty, and
-// text is the message; the masks are replaced in object and text. The other attributes
+// text is the message; the masks and the values of the address parameters access_token,
+// refresh_token and token are replaced in object and text. The other attributes
 // of rclone, such as objectType and fs, are not written.
 func (handler) Handle(ctx context.Context, r slog.Record) error {
 	var object, fsName string
@@ -62,12 +63,15 @@ func (handler) Handle(ctx context.Context, r slog.Record) error {
 	if !logger.Enabled(out, level) {
 		return nil
 	}
+	hide := func(s string) string {
+		return mask.Apply(mask.ApplyParams(s), masks)
+	}
 	attrs := make([]slog.Attr, 0, 3)
 	attrs = append(attrs, slog.String(keyRcloneLevel, levelName(r.Level)))
 	if object != "" {
-		attrs = append(attrs, slog.String(keyObject, mask.Apply(object, masks)))
+		attrs = append(attrs, slog.String(keyObject, hide(object)))
 	}
-	attrs = append(attrs, slog.String(keyText, mask.Apply(r.Message, masks)))
+	attrs = append(attrs, slog.String(keyText, hide(r.Message)))
 	logger.LogAttrs(out, level, msgOutput, attrs...)
 	return nil
 }

@@ -747,6 +747,51 @@ func TestSource_Run_token(t *testing.T) {
 	}
 }
 
+// The token that the first attempt refreshed and saved is masked in the records of rclone
+// of the next attempts, also in plain text.
+func TestSource_Run_refreshedTokenMasked(t *testing.T) {
+	const tokenRef = "plain:token"
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	putFiles(t, src, map[string]string{"a.txt": "a"})
+	mkdirs(t, dst)
+	rec := &logRecorder{}
+	rt := newRuntime(t, rec, map[secret.Ref]string{
+		tokenRef: `{"access_token":"initial","token_type":"Bearer"}`})
+	s := testSource(Config{Remote: Remote{Type: flakyBackend,
+		Options: map[string]string{"mode": modeAlways, "refresh": "true",
+			"word": "refreshed"},
+		Secrets: map[string]secret.Ref{"token": tokenRef}}, Path: src,
+		Flags: map[string]string{"low_level_retries": "1"}})
+	if _, err := s.Run(context.Background(), rt, dst); err == nil {
+		t.Fatal("Source.Run() error = nil, want a failed run")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	failed, seen := -1, 0
+	for i, r := range rec.kept {
+		if failed < 0 && r.msg == msgAttemptFailed {
+			failed = i
+		}
+		if failed < 0 || r.msg != "rclone output" {
+			continue
+		}
+		text, _ := r.attrs["text"].(string)
+		if !strings.Contains(text, "boom") {
+			continue
+		}
+		seen++
+		if strings.Contains(text, "refreshed") {
+			t.Errorf("record rclone output after the first failed attempt = %v, "+
+				"want the refreshed token masked", r.attrs)
+		}
+	}
+	if failed < 0 || seen == 0 {
+		t.Errorf("first failure at %d, records with the error after it = %d, want some",
+			failed, seen)
+	}
+}
+
 // Register registers the builder of the type in the registry of the sources.
 func TestRegister_builder(t *testing.T) {
 	tests := []struct {

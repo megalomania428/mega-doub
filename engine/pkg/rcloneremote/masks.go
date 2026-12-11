@@ -5,6 +5,7 @@ package rcloneremote
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
@@ -27,6 +28,9 @@ func secretMasks(info *fs.RegInfo, name, value string) []string {
 		return nil
 	}
 	masks := []string{value}
+	if name == keyToken {
+		masks = append(masks, tokenMasks(value)...)
+	}
 	if opt := info.Options.Get(name); opt != nil {
 		switch opt.Default.(type) {
 		case fs.CommaSepList:
@@ -37,6 +41,25 @@ func secretMasks(info *fs.RegInfo, name, value string) []string {
 	}
 	if strings.Contains(value, "@") {
 		masks = append(masks, passwordMasks(value)...)
+	}
+	return masks
+}
+
+// tokenMasks returns the values of the fields access_token and refresh_token of the OAuth
+// token in JSON, plain and as a query value; a value that is not such a token has none.
+func tokenMasks(value string) []string {
+	var fields struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if json.Unmarshal([]byte(value), &fields) != nil {
+		return nil
+	}
+	var masks []string
+	for _, v := range []string{fields.AccessToken, fields.RefreshToken} {
+		if v != "" {
+			masks = append(masks, v, url.QueryEscape(v))
+		}
 	}
 	return masks
 }
@@ -125,7 +148,7 @@ func maskError(err error, masks []string) error {
 	if err == nil {
 		return nil
 	}
-	masked := &maskedError{text: mask.Apply(err.Error(), masks)}
+	masked := &maskedError{text: mask.Apply(mask.ApplyParams(err.Error()), masks)}
 	for _, kind := range kinds {
 		if errors.Is(err, kind) {
 			masked.matches = append(masked.matches, kind)

@@ -235,6 +235,25 @@ func applyFlags(ci *fs.ConfigInfo, flags map[string]string) error {
 	return nil
 }
 
+// AddMasks adds strings that the session replaces with *** in the records of rclone from
+// now on, such as the values of a token that an attempt read; an empty string masks
+// nothing. It is safe to call while rclone runs, and Close keeps the masks in the
+// process registry.
+func (s *Session) AddMasks(values ...string) {
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	masks := slices.Clone(s.masks)
+	for _, m := range values {
+		if m != "" && !slices.Contains(masks, m) {
+			masks = append(masks, m)
+		}
+		if m != "" && !slices.Contains(registry.masks, m) {
+			registry.masks = append(registry.masks, m)
+		}
+	}
+	s.masks = masks
+}
+
 // Name is the name of the session: the name of its section of the config of rclone, which
 // is in memory, and of its stats group.
 func (s *Session) Name() string {

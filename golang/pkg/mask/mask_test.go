@@ -1,4 +1,4 @@
-// cspell:ignore abab abcd abcde xabcdex
+// cspell:ignore abab abcd abcde xabcdex mytoken
 
 package mask
 
@@ -78,6 +78,66 @@ func TestApply(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := Apply(tt.args.s, tt.args.masks); got != tt.want {
 				t.Errorf("Apply() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestApplyParams(t *testing.T) {
+	tests := []struct {
+		name string
+		s    string
+		want string
+	}{
+		{name: "none", s: "no secrets here", want: "no secrets here"},
+		{
+			name: "access token before &",
+			s:    "GET https://x.invalid/a?access_token=fake-a&b=1",
+			want: "GET https://x.invalid/a?access_token=***&b=1",
+		},
+		{
+			name: "refresh token",
+			s:    "https://x.invalid/a?b=1&refresh_token=fake-r&c=2",
+			want: "https://x.invalid/a?b=1&refresh_token=***&c=2",
+		},
+		{name: "token at the end", s: "url?token=fake-t", want: "url?token=***"},
+		{
+			name: "before a space",
+			s:    "url?token=fake-t failed",
+			want: "url?token=*** failed",
+		},
+		{
+			name: "before a double quote",
+			s:    `Get "https://x.invalid/?token=fake-t": dial`,
+			want: `Get "https://x.invalid/?token=***": dial`,
+		},
+		{
+			name: "before a single quote",
+			s:    "'https://x.invalid/?token=fake-t' failed",
+			want: "'https://x.invalid/?token=***' failed",
+		},
+		{
+			name: "encoded value",
+			s:    "?access_token=fake%2Fa%3D%3D&x=1",
+			want: "?access_token=***&x=1",
+		},
+		{
+			name: "several",
+			s:    "?access_token=fake-a&refresh_token=fake-r&token=fake-t",
+			want: "?access_token=***&refresh_token=***&token=***",
+		},
+		{
+			name: "address in the middle",
+			s:    "error: Post https://x.invalid/t?access_token=fake-a EOF",
+			want: "error: Post https://x.invalid/t?access_token=*** EOF",
+		},
+		{name: "empty value", s: "?token=&x=1", want: "?token=&x=1"},
+		{name: "other name", s: "?mytoken=fake-m", want: "?mytoken=fake-m"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ApplyParams(tt.s); got != tt.want {
+				t.Errorf("ApplyParams() = %q, want %q", got, tt.want)
 			}
 		})
 	}

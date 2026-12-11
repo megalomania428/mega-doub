@@ -185,3 +185,35 @@ func Test_secretMasks(t *testing.T) {
 		})
 	}
 }
+
+func Test_tokenMasks(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{name: "not JSON", value: "fake-plain"},
+		{name: "JSON without tokens", value: `{"token_type":"Bearer"}`},
+		{name: "empty tokens", value: `{"access_token":"","refresh_token":""}`},
+		{
+			name:  "both",
+			value: `{"access_token":"fake-a","refresh_token":"fake-r"}`,
+			want:  []string{"fake-a", "fake-r"},
+		},
+		{
+			name:  "access only",
+			value: `{"access_token":"fake a/b=="}`,
+			want:  []string{"fake a/b==", "fake+a%2Fb%3D%3D"},
+		},
+		{name: "wrong type", value: `{"access_token":1}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tokenMasks(tt.value)
+			checkMasks(t, got, tt.want...)
+			if tt.want == nil && got != nil {
+				t.Errorf("tokenMasks() = %q, want none", got)
+			}
+		})
+	}
+}

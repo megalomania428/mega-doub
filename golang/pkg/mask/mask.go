@@ -5,6 +5,7 @@ package mask
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -51,4 +52,16 @@ func Apply(s string, masks []string) string {
 	b.WriteString(Masked)
 	b.WriteString(s[cur.end:])
 	return b.String()
+}
+
+// addressToken matches the parameter access_token, refresh_token or token of the query of
+// an address with its non-empty value, which ends before &, a space, a quote or the end.
+var addressToken = regexp.MustCompile(
+	`(?i)\b((?:access_token|refresh_token|token)=)[^&\s"']+`)
+
+// ApplyParams replaces the value of every parameter access_token, refresh_token and
+// token of the form name=value in s with ***, whatever the masks are. The value ends
+// before &, a white space, " or ', or at the end of s; the name stays.
+func ApplyParams(s string) string {
+	return addressToken.ReplaceAllString(s, "${1}"+Masked)
 }

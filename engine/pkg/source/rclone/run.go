@@ -1,4 +1,4 @@
-// cspell:ignore fdst fsrc iofs rclonefilter rclonesync rclonex rcloneremote sctx
+// cspell:ignore actx fdst fsrc iofs rclonefilter rclonesync rclonex rcloneremote
 
 // Package rclone is documented in rclone.go.
 package rclone
@@ -36,9 +36,11 @@ import (
 
 // The records of a run of the source.
 const (
-	msgAttemptFailed = "rclone attempt failed"
-	msgCompleted     = "rclone completed"
-	msgTokenSaved    = "rclone token saved"
+	msgAttemptFailed   = "rclone attempt failed"
+	msgCompleted       = "rclone completed"
+	msgTokenSaved      = "rclone token saved"
+	msgTokenSaveFailed = "rclone token save failed"
+	msgWarning         = "rclone warning"
 )
 
 // The fields of the records; the counters are named as in the record rclone stats.
@@ -50,6 +52,7 @@ const (
 	keyErrors           = "errors"
 	keyDuration         = "duration_ms"
 	keyError            = "error"
+	keyWarning          = "warning"
 )
 
 // partSuffix ends the names of the temporary files of rclone in the copy: rclonex sets
@@ -101,7 +104,7 @@ func (s *Source) ID() string {
 // without it. The attempts go by global.retry; an empty root with files in dst fails the
 // attempt and keeps the copy.
 func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
-	*source.Report, error) {
+	report *source.Report, err error) {
 	start := time.Now()
 	if rt == nil {
 		return nil, errNoRuntime
@@ -125,10 +128,26 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	}
 	r := &runState{src: s, rt: rt, dst: filepath.Clean(dst), logger: rt.Logger(),
 		secrets: secrets}
+	// The outermost defer: a failed run logs the warnings that no report carries.
+	defer func() {
+		if err != nil {
+			r.logWarnings()
+		}
+	}()
 	first, err := r.newRemote()
 	if err != nil {
 		return nil, err
 	}
+	for _, w := range first.Warnings() {
+		r.warn(w)
+	}
+	// A panic of rclone in this goroutine outside an attempt fails the run after the
+	// session is closed.
+	defer func() {
+		if v := recover(); v != nil {
+			report, err = nil, first.MaskError(panicError(v))
+		}
+	}()
 	session, err := rclonex.Open(ctx, rclonex.WithSessionLogger(r.logger),
 		rclonex.WithMasks(first.Masks()...), rclonex.WithFlags(mainFlags),
 		rclonex.WithFilter(f))
@@ -140,7 +159,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if r.fdst, err = fs.NewFs(session.Context(), r.dst); err != nil {
 		return nil, fmt.Errorf("open the copy: %w", err)
 	}
-	if err := r.retry(ctx, first); err != nil {
+	if err = r.retry(ctx, first); err != nil {
 		return nil, err
 	}
 	return r.report(ctx, start)
@@ -240,6 +259,7 @@ type runState struct {
 	session  *rclonex.Session
 	fdst     fs.Fs
 	warnings []string
+	logged   []string // the warnings that a record already carries
 }
 
 // attemptFailure is a failed attempt whose record waits for the decision of ci.Retry.
@@ -267,11 +287,16 @@ func (r *runState) newRemote() (*rcloneremote.Remote, error) {
 	return storage, nil
 }
 
+// name returns the name of the run in its errors: rclone <target>/<source>.
+func (r *runState) name() string {
+	return "rclone " + r.rt.Target.Name + "/" + r.src.id
+}
+
 // retry runs the attempts by global.retry, each later one with a new remote storage after
 // the reset of the session errors. A failed attempt is logged as warn before the next
 // one, as error after the last.
 func (r *runState) retry(ctx context.Context, first *rcloneremote.Remote) error {
-	name := "rclone " + r.rt.Target.Name + "/" + r.src.id
+	name := r.name()
 	opts := r.rt.Retry.CI(name)
 	opts.Stderr = io.Discard
 	var (
@@ -301,6 +326,10 @@ func (r *runState) retry(ctx context.Context, first *rcloneremote.Remote) error 
 		return err
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		if pending != nil {
+			// The cancel, not the budget, ended the run after this failed attempt.
+			r.logFailure(slog.LevelWarn, pending)
+		}
 		return fmt.Errorf("%s: %w", name, ctxErr)
 	}
 	if err != nil && pending != nil {
@@ -317,11 +346,36 @@ func (r *runState) logFailure(level slog.Level, f *attemptFailure) {
 }
 
 // attempt opens the remote storage in the session and copies its path into the copy.
-// The remote storage is closed and its token saved on any outcome.
-func (r *runState) attempt(ctx context.Context, storage *rcloneremote.Remote) error {
-	defer r.finish(ctx, storage)
-	sctx := r.session.Context()
-	fsrc, err := storage.Open(sctx, r.session.Name(), r.src.path)
+// The remote storage is closed and its token saved on any outcome. A panic of rclone in
+// this goroutine or in a call of the backend of the source fails the attempt.
+func (r *runState) attempt(ctx context.Context, storage *rcloneremote.Remote) (
+	err error) {
+	// The first defer runs last: a panic in finish fails after finish.
+	defer func() {
+		if v := recover(); v != nil {
+			err = storage.MaskError(panicError(v))
+		}
+	}()
+	actx, stop := context.WithCancel(r.session.Context())
+	// The backend may use the context of NewFs in Shutdown: stop runs after finish,
+	// except after a panic in this goroutine: its deferred recover calls stop first.
+	defer stop()
+	defer func() {
+		if closeErr := r.finish(ctx, storage); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
+	// A panic in this goroutine, also one of rclone during the copy, stops the workers
+	// of rclone before finish closes the remote storage; rclone does not wait for them
+	// then.
+	defer func() {
+		if v := recover(); v != nil {
+			stop()
+			err = storage.MaskError(panicError(v))
+		}
+	}()
+	r.session.AddMasks(storage.Masks()...)
+	opened, err := storage.Open(actx, r.session.Name(), r.src.path)
 	if errors.Is(err, fs.ErrorDirNotFound) {
 		// Some backends check the path in NewFs: the root is then missing.
 		return errPathNotFound
@@ -329,8 +383,20 @@ func (r *runState) attempt(ctx context.Context, storage *rcloneremote.Remote) er
 	if err != nil {
 		return err
 	}
+	fsrc := newShield(opened, stop)
+	err = r.transfer(ctx, actx, storage, fsrc)
+	if p := fsrc.panicked(); p != nil && ctx.Err() == nil {
+		return storage.MaskError(p)
+	}
+	return err
+}
+
+// transfer copies fsrc into the copy in the context actx of the attempt and returns the
+// outcome.
+func (r *runState) transfer(ctx, actx context.Context, storage *rcloneremote.Remote,
+	fsrc fs.Fs) error {
 	if !r.src.deleteRemoved {
-		err = rclonesync.CopyDir(sctx, r.fdst, fsrc, false)
+		err := rclonesync.CopyDir(actx, r.fdst, fsrc, false)
 		return r.outcome(ctx, storage, fsrc, nil, nil, err)
 	}
 	found, err := hasFiles(r.dst)
@@ -338,12 +404,12 @@ func (r *runState) attempt(ctx context.Context, storage *rcloneremote.Remote) er
 		return fmt.Errorf("check the copy: %w", err)
 	}
 	if !found {
-		err = rclonesync.Sync(sctx, r.fdst, fsrc, false)
+		err = rclonesync.Sync(actx, r.fdst, fsrc, false)
 		return r.outcome(ctx, storage, fsrc, nil, nil, err)
 	}
 	g := newGuard(fsrc, func() bool { return r.session.Stats().Errors > 0 })
 	w := newWatch(r.fdst)
-	err = rclonesync.Sync(sctx, w, g, false)
+	err = rclonesync.Sync(actx, w, g, false)
 	return r.outcome(ctx, storage, fsrc, g, w, err)
 }
 
@@ -382,23 +448,58 @@ func (r *runState) outcome(ctx context.Context, storage *rcloneremote.Remote, fs
 	return fmt.Errorf("rclone finished with %d errors: %w", n, masked)
 }
 
-// finish closes the remote storage of an attempt and saves its token: a saved token
-// writes rclone token saved, the errors of both and the warnings of the remote storage
-// go to the warnings of the report.
-func (r *runState) finish(ctx context.Context, storage *rcloneremote.Remote) {
+// finish saves the token of the section, closes the remote storage of an attempt and
+// saves the token again, now with its refresh by Shutdown: a saved token writes rclone
+// token saved, each error of the saving rclone token save failed. The errors of both and
+// the warnings of the remote storage go to the warnings of the report. A panic in Close
+// is also a warning and is returned without the second saving: the remote storage keeps
+// no token then, and the file keeps the token of the first saving.
+func (r *runState) finish(ctx context.Context, storage *rcloneremote.Remote) error {
 	ctx = context.WithoutCancel(ctx)
-	if err := storage.Close(ctx); err != nil {
+	r.saveToken(storage)
+	closed, err := closeRemote(ctx, storage)
+	if err != nil {
 		r.warn("close remote: " + storage.MaskError(err).Error())
 	}
-	saved, err := storage.SaveToken()
-	if err != nil {
-		r.warn("save token: " + storage.MaskError(err).Error())
-	}
-	if saved {
-		r.logger.Info(msgTokenSaved)
+	if closed {
+		r.saveToken(storage)
 	}
 	for _, w := range storage.Warnings() {
 		r.warn(w)
+	}
+	if !closed {
+		return storage.MaskError(err)
+	}
+	return nil
+}
+
+// closeRemote closes storage; a panic in Close is returned as its error with closed
+// false.
+func closeRemote(ctx context.Context, storage *rcloneremote.Remote) (closed bool,
+	err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			closed, err = false, panicError(v)
+		}
+	}()
+	return true, storage.Close(ctx)
+}
+
+// saveToken saves the token of the remote storage: rclone token saved after
+// a write, rclone token save failed with the masked error and a warning after an error.
+func (r *runState) saveToken(storage *rcloneremote.Remote) {
+	saved, err := storage.SaveToken()
+	if err != nil {
+		text := storage.MaskError(err).Error()
+		warning := "save token: " + text
+		r.warn(warning)
+		if !slices.Contains(r.logged, warning) {
+			r.logged = append(r.logged, warning)
+		}
+		r.logger.Warn(msgTokenSaveFailed, keyError, text)
+	}
+	if saved {
+		r.logger.Info(msgTokenSaved)
 	}
 }
 
@@ -409,9 +510,23 @@ func (r *runState) warn(text string) {
 	}
 }
 
+// logWarnings writes rclone warning for each warning that no record carries yet.
+func (r *runState) logWarnings() {
+	for _, w := range r.warnings {
+		if !slices.Contains(r.logged, w) {
+			r.logger.Warn(msgWarning, keyWarning, w)
+			r.logged = append(r.logged, w)
+		}
+	}
+}
+
 // report counts the copy and writes rclone completed with the counters of the session.
+// A cancel that ends the count is the error of the context; the copy is done before it.
 func (r *runState) report(ctx context.Context, start time.Time) (*source.Report, error) {
 	files, size, err := countTree(ctx, r.dst)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, fmt.Errorf("%s: %w", r.name(), ctxErr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("count the copy: %w", err)
 	}
@@ -454,6 +569,9 @@ func hasFiles(dir string) (bool, error) {
 	return found, err
 }
 
+// countWalked is called when the walk of countTree ends; the tests cancel in it.
+var countWalked = func() {}
+
 // countTree returns the number and the size of the regular files of dir without the
 // temporary files of rclone.
 func countTree(ctx context.Context, dir string) (int64, int64, error) {
@@ -480,6 +598,7 @@ func countTree(ctx context.Context, dir string) (int64, int64, error) {
 		size += info.Size()
 		return nil
 	})
+	countWalked()
 	return files, size, err
 }
 

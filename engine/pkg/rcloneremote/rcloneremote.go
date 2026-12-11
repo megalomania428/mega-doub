@@ -153,6 +153,7 @@ func New(typ string, opts ...Option) (*Remote, error) {
 		r.token = r.read(o.tokenFile, secret)
 		if r.token.saved != "" {
 			r.masks = append(r.masks, r.token.saved)
+			r.masks = append(r.masks, tokenMasks(r.token.saved)...)
 		}
 		r.values[keyToken] = r.token.chosen()
 	}
