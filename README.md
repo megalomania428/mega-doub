@@ -208,14 +208,19 @@ Like `TestFiles`, the test needs the patched CLI, `ssh-keygen` and `sshd`, see `
   - The first part of the name must be a registry, that is, have a `.` or a `:` or be `localhost`.
   - With a short name such as `postgres` the test fails before it starts a container, since podman would search its registries, Docker Hub among them.
 - `MEGA_DOUB_IT_PG_RUN` – an optional label of the containers of a run, up to 63 letters, digits, `.`, `_` and `-`. Give every run its own value.
-- `MEGA_DOUB_IT_PG_BIN` – the directory of the client programs on the host; without it the tests take the newest `/usr/lib/postgresql/<version>/bin` with `pg_dump`. The client must be at least as new as every server.
-- Without podman or any of the client programs `pg_dump`, `pg_dumpall`, `pg_basebackup`, `pg_restore`, `pg_verifybackup`, `psql` and `pg_isready` the tests are skipped, and they fail in GitHub Actions.
+- The client programs `pg_dump`, `pg_dumpall`, `pg_basebackup`, `pg_restore`, `pg_verifybackup`, `psql` and `pg_isready` run in the server container: the first of its version in its `PATH`; the host needs no client.
+- Every cluster has a directory of wrappers, one per program, that run it with `podman exec -i` and pass stdin, stdout, stderr and the exit code; the sources of the tests get it as `bin_dir`.
+- A wrapper passes the variables `PG*` of its caller by name, so no value is in an argv; the variables `PG*` of the container, such as `PGDATA` and `PGPORT`, reach a program only when the caller sets them.
+- A killed wrapper leaves its program running in the container: the program ends by itself or with the removal of the container at the end of the test.
+- `TMPDIR` is mounted into every container under the same path for the sockets, dumps and tunnels of the tests. Without `integration.sh` the containers read and change all files of `TMPDIR`, such as `/tmp`, with user rights.
+- The published port of the host is not reachable inside the container: the programs use TCP on `127.0.0.1:5432` there, and the test checks the published port from the host.
+- Without podman or `awk` the tests are skipped, and they fail in GitHub Actions.
 - A socket path is limited to 103 bytes, so `TMPDIR` must have at most 61 bytes for the tunnel of `loop/tunnel` and 76 for a server. `integration.sh` sets `TMPDIR` 24 bytes below `RUNNER_TEMP`: at most 37 bytes.
 - The superuser of a server has the name of the user of the OS. The user cannot be `root` or have a name that starts with `pg_`: the test fails before it starts a container.
 
-The client programs of PostgreSQL 18 come from PGDG. In CI the step `sudo scripts/tests/podman.sh` of the job `checks (postgres)` updates podman from the repository of alvistack and installs `postgresql-client-18`; locally, install the client by hand.
+In CI the step `sudo scripts/tests/podman.sh` of the job `checks (postgres)` updates podman from the repository of alvistack; it installs no client of PostgreSQL.
 
-The summary of `integration.sh` has the line `postgres client <N>: pg15 <podman run> + <ready>, …`. For each version it shows the time of `podman run` of the new cluster with the longest run, which includes the pull of the image, and the time until that server is ready. Copies of clusters are not counted.
+The summary of `integration.sh` has the line `postgres servers: pg15 <server version> <podman run> + <ready>, …`. For each version it shows the version of the server of the new cluster with the longest `podman run`, the time of that run, which includes the pull of the image, and the time until that server is ready, or `-` without a ready cluster. Copies of clusters are not counted.
 
 Every container is named `mega-doub-it-pg<version>-<random>` and has these labels:
 
@@ -1192,4 +1197,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd alvistack askpass basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags lipa mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
+<!-- cspell:ignore acd alvistack askpass awk basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags lipa mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->

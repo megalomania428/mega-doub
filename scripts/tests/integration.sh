@@ -6,8 +6,8 @@ set -euo pipefail
 # scenario of the only argument; the tests of the helpers run with every scenario.
 #   local, rustfs, gdrive: a backup into that storage;
 #   files: a collection with the files source over the local sshd of the test;
-#   postgres: the stand of PostgreSQL servers in rootless podman, used with the client
-#     programs of PostgreSQL on the host;
+#   postgres: the stand of PostgreSQL servers in rootless podman, whose client programs
+#     run in the container of the server of the same version;
 #   all, the default: the five scenarios above.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then

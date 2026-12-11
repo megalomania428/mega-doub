@@ -12,7 +12,7 @@ package integration
 // cspell:ignore pgservice pgservicefile pgsslcert pgsslcompression pgsslcrl pgsslcrldir
 // cspell:ignore pgsslkey pgsslmaxprotocolversion pgsslminprotocolversion pgsslmode
 // cspell:ignore pgsslrootcert pgsslsni pgsysconfdir pgtargetsessionattrs pgtest pgtz
-// cspell:ignore pguser rmfail rmfailed dotenv DOTENV envdir ENVDIR fakedir FAKEDIR
+// cspell:ignore pguser rmfail rmfailed dotenv DOTENV envdir ENVDIR fakedir FAKEDIR pgdata
 
 import (
 	"bytes"
@@ -61,8 +61,9 @@ var pgLibpqVars = []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUS
 	"PGCLIENTENCODING", "PGTARGETSESSIONATTRS", "PGLOADBALANCEHOSTS", "PGOAUTHCAFILE",
 	"PGSYSCONFDIR", "PGLOCALEDIR", "PGDATESTYLE", "PGTZ", "PGGEQO"}
 
-// TestPostgresStand runs a cluster of every version of the stand in parallel: logins
-// by peer over the socket and by password over TCP, a database with rows, the archive
+// TestPostgresStand runs a cluster of every version of the stand in parallel: the
+// wrappers of the client programs, logins by peer over the socket and by password over
+// TCP in the container, the published port, a database with rows, the archive
 // of WAL, a second container from a copy of the data directory of the stopped cluster
 // and the removal of both containers. Clusters of the newest version run with
 // superusers of other names of the OS. The times of the slowest podman run of a new
@@ -74,7 +75,7 @@ func TestPostgresStand(t *testing.T) {
 	summary := os.Getenv("MEGA_DOUB_IT_SUMMARY")
 	// A cleanup of the test runs after its parallel subtests have ended.
 	t.Cleanup(func() {
-		writePgSummary(t, summary, pgSummaryLine(s.client, s.versions, s.timings.times()))
+		writePgSummary(t, summary, pgSummaryLine(s.versions, s.timings.times()))
 	})
 	for _, version := range s.versions {
 		t.Run(fmt.Sprintf("pg%d", version), func(t *testing.T) {
@@ -321,6 +322,7 @@ func testPostgresStand(t *testing.T, s *pgStand, version int) {
 		t.Errorf("user over the socket = %q, want %q", got, s.user)
 	}
 	requirePeer(t, c)
+	t.Run("wrapper", func(t *testing.T) { testPgWrapper(t, c) })
 	requireNoRolePassword(t, c)
 	got, err := c.tcp(c.rolePassword, "SELECT current_user;\n", "dbname=postgres")
 	if err != nil || got != s.role {
@@ -332,6 +334,9 @@ func testPostgresStand(t *testing.T, s *pgStand, version int) {
 	_, err = c.tcp(c.rolePassword, "IDENTIFY_SYSTEM;\n", "replication=true")
 	if err != nil {
 		t.Errorf("replication over TCP: %v", err)
+	}
+	if err := c.probePublished(); err != nil {
+		t.Error(err)
 	}
 	c.createDatabase(t, pgStandDatabase, 2, 1000)
 	c.sql(t, pgStandDatabase, `CREATE SCHEMA "a.b";
@@ -397,6 +402,9 @@ line"."t""q" SELECT generate_series(1, 7);
 	got, err = copied.tcp(c.rolePassword, "SELECT current_user;\n", "dbname=postgres")
 	if err != nil || got != s.role {
 		t.Errorf("user over TCP of the copy = %q, %v, want %q", got, err, s.role)
+	}
+	if err := copied.probePublished(); err != nil {
+		t.Error(err)
 	}
 	for _, cluster := range []*pgCluster{copied, c} {
 		cluster.remove(t)
@@ -512,105 +520,6 @@ func Test_parsePgVersions(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parsePgVersions() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_newestPgBin(t *testing.T) {
-	root := t.TempDir()
-	for _, dir := range []string{"9.6", "15", "17", "18", "main"} {
-		must(t, os.MkdirAll(filepath.Join(root, dir, "bin"), 0o755))
-	}
-	for _, dir := range []string{"9.6", "15", "17", "main"} {
-		must(t, os.WriteFile(filepath.Join(root, dir, "bin", "pg_dump"), nil, 0o755))
-	}
-	// 18 has pg_dump as a directory, not as a program.
-	must(t, os.Mkdir(filepath.Join(root, "18", "bin", "pg_dump"), 0o755))
-	type args struct {
-		root string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    string
-		wantErr bool
-	}{
-		{
-			name: "newest with pg_dump",
-			args: args{root: root},
-			want: filepath.Join(root, "17", "bin"),
-		},
-		{
-			name:    "no versions",
-			args:    args{root: t.TempDir()},
-			wantErr: true,
-		},
-		{
-			name:    "no root",
-			args:    args{root: filepath.Join(root, "absent")},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := newestPgBin(tt.args.root)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("newestPgBin() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if got != tt.want {
-				t.Errorf("newestPgBin() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_parsePgVersion(t *testing.T) {
-	type args struct {
-		out string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    int
-		wantErr bool
-	}{
-		{
-			name: "Debian",
-			args: args{out: "pg_dump (PostgreSQL) 17.11 (Debian 17.11-1.pgdg13+1)\n"},
-			want: 17,
-		},
-		{
-			name: "plain",
-			args: args{out: "pg_dump (PostgreSQL) 18.1"},
-			want: 18,
-		},
-		{
-			name: "development",
-			args: args{out: "pg_dump (PostgreSQL) 19devel"},
-			want: 19,
-		},
-		{
-			name:    "not PostgreSQL",
-			args:    args{out: "pg_dump 17.11"},
-			wantErr: true,
-		},
-		{
-			name:    "no number",
-			args:    args{out: "pg_dump (PostgreSQL) devel"},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parsePgVersion(tt.args.out)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("parsePgVersion() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if got != tt.want {
-				t.Errorf("parsePgVersion() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -884,7 +793,6 @@ func Test_lastLines(t *testing.T) {
 
 func Test_pgSummaryLine(t *testing.T) {
 	type args struct {
-		client   int
 		versions []int
 		times    map[int]pgTiming
 	}
@@ -895,31 +803,31 @@ func Test_pgSummaryLine(t *testing.T) {
 	}{
 		{
 			name: "every version",
-			args: args{client: 18, versions: []int{15, 18}, times: map[int]pgTiming{
-				15: {run: 1234567890 * time.Nanosecond, ready: 2 * time.Second},
-				18: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+			args: args{versions: []int{15, 18}, times: map[int]pgTiming{
+				15: {server: "15.20", run: 1234567890 * time.Nanosecond, ready: 2 * time.Second},
+				18: {server: "18.7", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
 			}},
-			want: "postgres client 18: pg15 1.235s + 2s, pg18 500ms + 1.5s",
+			want: "postgres servers: pg15 15.20 1.235s + 2s, pg18 18.7 500ms + 1.5s",
 		},
 		{
 			name: "version without a cluster",
-			args: args{client: 17, versions: []int{15, 16}, times: map[int]pgTiming{
-				15: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+			args: args{versions: []int{15, 16}, times: map[int]pgTiming{
+				15: {server: "15.20", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
 			}},
-			want: "postgres client 17: pg15 500ms + 1.5s, pg16 -",
+			want: "postgres servers: pg15 15.20 500ms + 1.5s, pg16 -",
 		},
 		{
 			name: "order of the versions",
-			args: args{client: 18, versions: []int{18, 15}, times: map[int]pgTiming{
-				15: {run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
-				18: {run: 2 * time.Second, ready: 3 * time.Second},
+			args: args{versions: []int{18, 15}, times: map[int]pgTiming{
+				15: {server: "15.20", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
+				18: {server: "18.7", run: 2 * time.Second, ready: 3 * time.Second},
 			}},
-			want: "postgres client 18: pg18 2s + 3s, pg15 500ms + 1.5s",
+			want: "postgres servers: pg18 18.7 2s + 3s, pg15 15.20 500ms + 1.5s",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := pgSummaryLine(tt.args.client, tt.args.versions, tt.args.times)
+			got := pgSummaryLine(tt.args.versions, tt.args.times)
 			if got != tt.want {
 				t.Errorf("pgSummaryLine() = %v, want %v", got, tt.want)
 			}
@@ -1070,21 +978,15 @@ func Test_pgCluster_clientEnv(t *testing.T) {
 	t.Setenv("MEGA_DOUB_IT_ENVDIR", dir)
 	dump := `dir=${MEGA_DOUB_IT_ENVDIR:?}; env -0 > "$dir/$(basename "$0").env"`
 	fakeProgram(t, dir, "psql", dump+"\necho ok")
-	fakeProgram(t, dir, "pg_dump", dump+"\necho 'pg_dump (PostgreSQL) 18.1'")
 	fakeProgram(t, dir, "pg_isready", dump)
-	s := &pgStand{bin: dir, user: "u", role: pgRole, ready: time.Second}
-	c := &pgCluster{stand: s, socket: dir, port: 1}
+	s := &pgStand{user: "u", role: pgRole, ready: time.Second}
+	c := &pgCluster{stand: s, bin: dir, socket: dir, port: 1}
 	tests := []struct {
 		name string
 		prog string
 		call func() error
 		want string
 	}{
-		{
-			name: "version",
-			prog: "pg_dump",
-			call: func() error { _, err := s.clientVersion(); return err },
-		},
 		{
 			name: "script over the socket",
 			prog: "psql",
@@ -1378,9 +1280,9 @@ logs) echo 'the log of the server';; esac`, ready: time.Second},
 			t.Parallel()
 			dir := t.TempDir()
 			fakeProgram(t, dir, "pg_isready", tt.args.isready)
-			s := &pgStand{podman: fakeProgram(t, dir, "podman", tt.args.podman), bin: dir,
-				user: "u", ready: tt.args.ready}
-			c := &pgCluster{stand: s, name: "c", socket: dir}
+			s := &pgStand{podman: fakeProgram(t, dir, "podman", tt.args.podman), user: "u",
+				ready: tt.args.ready}
+			c := &pgCluster{stand: s, name: "c", bin: dir, socket: dir}
 			begin := time.Now()
 			err := c.waitReady()
 			limit := tt.args.ready + pgLogsTimeout + 2*pgWaitDelay + 2*time.Second
@@ -1459,12 +1361,22 @@ func Test_pgCluster_copyCluster(t *testing.T) {
 			if tt.args.rmFail {
 				must(t, os.WriteFile(filepath.Join(dir, "rmfail"), nil, 0o600))
 			}
-			fakeProgram(t, bin, "pg_isready", "exit 0")
-			fakeProgram(t, bin, "psql", "echo 170002")
 			t.Setenv("MEGA_DOUB_IT_FAKEDIR", dir)
+			// The wrappers of a copy run pg_isready and psql through podman exec -i, and
+			// psql gets server_version_num; the search of the clients gets their paths.
 			podman := fakeProgram(t, bin, "podman", `dir=${MEGA_DOUB_IT_FAKEDIR:?}
 case $1 in
 run) echo "$*" >> "$dir/runs"; echo id;;
+inspect) printf '%s\n' '["PGDATA=/data","PGX=a\nPGPASSWORD: s3cr3t","LANG=C"]';;
+exec)
+	if [ "$2" = -i ]; then
+		cat > /dev/null; echo 170002
+	else
+		[ "$3 $4 $5 $6 $7 $8 $9" = "env -u PGDATA -u PGX sh -c" ] || exit 97
+		for name in `+strings.Join(pgPrograms, " ")+`; do
+			echo "/usr/lib/postgresql/17/bin/$name"
+		done
+	fi;;
 port) sed -n "$(wc -l < "$dir/runs")p" "$dir/ports";;
 rm)
 	if [ -e "$dir/rmfail" ] && [ ! -e "$dir/rmfailed" ]; then
@@ -1472,7 +1384,8 @@ rm)
 	fi
 	echo "$*" >> "$dir/rms";;
 esac`)
-			s := &pgStand{podman: podman, bin: bin, user: "u", ready: 5 * time.Second}
+			s := &pgStand{podman: podman, awk: requireProgram(t, "awk"), user: "u",
+				ready: 5 * time.Second}
 			c := &pgCluster{stand: s, version: 17, name: "original", port: avoid}
 			var copied *pgCluster
 			var err error
@@ -1622,12 +1535,7 @@ func Test_openPgStand(t *testing.T) {
 	type args struct {
 		key   string
 		value string
-		// pgDump is the body of pg_dump in a directory of fake client programs, which
-		// MEGA_DOUB_IT_PG_BIN gets, or its value when the key is another one; "" for
-		// no directory.
-		pgDump string
 	}
-	const version = "echo 'pg_dump (PostgreSQL) 18.0'"
 	tests := []struct {
 		name    string
 		args    args
@@ -1674,19 +1582,14 @@ func Test_openPgStand(t *testing.T) {
 			wantErr: "MEGA_DOUB_IT_PG_VERSIONS: no versions",
 		},
 		{
-			name:    "client fails",
-			args:    args{key: "MEGA_DOUB_IT_PG_BIN", pgDump: "exit 1"},
-			wantErr: "MEGA_DOUB_IT_PG_BIN: pg_dump --version",
-		},
-		{
 			name:    "run with a space",
-			args:    args{key: "MEGA_DOUB_IT_PG_RUN", value: "s3cr3t val", pgDump: version},
+			args:    args{key: "MEGA_DOUB_IT_PG_RUN", value: "s3cr3t val"},
 			wantErr: "MEGA_DOUB_IT_PG_RUN: want up to",
 		},
 		{
 			name: "run is too long",
-			args: args{key: "MEGA_DOUB_IT_PG_RUN", value: strings.Repeat("s", pgRunMax+1),
-				pgDump: version},
+			args: args{key: "MEGA_DOUB_IT_PG_RUN",
+				value: strings.Repeat("s", pgRunMax+1)},
 			wantErr: "MEGA_DOUB_IT_PG_RUN: want up to",
 		},
 	}
@@ -1695,21 +1598,10 @@ func Test_openPgStand(t *testing.T) {
 			podman, calls := fakePodmanCalls(t)
 			t.Setenv("PATH", filepath.Dir(podman))
 			for _, key := range []string{"MEGA_DOUB_IT_PG_IMAGE",
-				"MEGA_DOUB_IT_PG_VERSIONS", "MEGA_DOUB_IT_PG_BIN", "MEGA_DOUB_IT_PG_RUN"} {
+				"MEGA_DOUB_IT_PG_VERSIONS", "MEGA_DOUB_IT_PG_RUN"} {
 				t.Setenv(key, "")
 			}
 			value := tt.args.value
-			if tt.args.pgDump != "" {
-				bin := t.TempDir()
-				for _, name := range pgPrograms {
-					fakeProgram(t, bin, name, "exit 0")
-				}
-				fakeProgram(t, bin, "pg_dump", tt.args.pgDump)
-				t.Setenv("MEGA_DOUB_IT_PG_BIN", bin)
-				if tt.args.key == "MEGA_DOUB_IT_PG_BIN" {
-					value = bin
-				}
-			}
 			t.Setenv(tt.args.key, value)
 			_, err := openPgStand(t)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
@@ -1758,17 +1650,12 @@ func Test_pgStand_startCluster(t *testing.T) {
 			args:    args{user: "root", uid: 0, version: 17},
 			wantErr: "does not run as root",
 		},
-		{
-			name:    "server newer than the client",
-			args:    args{user: "coder", uid: 1000, version: 19},
-			wantErr: "is newer than the client",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			podman, calls := fakePodmanCalls(t)
-			s := &pgStand{podman: podman, bin: t.TempDir(), user: tt.args.user,
-				uid: tt.args.uid, gid: 1000, client: 18, ready: time.Second}
+			s := &pgStand{podman: podman, user: tt.args.user, uid: tt.args.uid, gid: 1000,
+				ready: time.Second}
 			_, err := s.startCluster(t, tt.args.version, false)
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("startCluster() error = %v, want %q", err, tt.wantErr)
@@ -1797,8 +1684,8 @@ func runRefusal(t *testing.T, name string, env []string, calls string) (string,
 	exe, err := os.Executable()
 	must(t, err)
 	cmd := exec.Command(exe, "-test.run", "^"+name+"$")
-	cmd.Env = append(os.Environ(), "MEGA_DOUB_IT_PG_VERSIONS=", "MEGA_DOUB_IT_PG_BIN=",
-		"MEGA_DOUB_IT_PG_RUN=", "MEGA_DOUB_IT_PG_IMAGE=", pgRefuseEnv+"=1")
+	cmd.Env = append(os.Environ(), "MEGA_DOUB_IT_PG_VERSIONS=", "MEGA_DOUB_IT_PG_RUN=",
+		"MEGA_DOUB_IT_PG_IMAGE=", pgRefuseEnv+"=1")
 	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), fileLines(t, calls), err
@@ -1833,7 +1720,6 @@ func Test_newPgStand(t *testing.T) {
 	}
 	type args struct {
 		image string
-		bin   string
 	}
 	tests := []struct {
 		name    string
@@ -1856,19 +1742,13 @@ func Test_newPgStand(t *testing.T) {
 			args:    args{image: "/postgres"},
 			wantErr: "has no registry",
 		},
-		{
-			name:    "directory of the client without its programs",
-			args:    args{bin: "/s3cr3t-bin/dir"},
-			wantErr: "MEGA_DOUB_IT_PG_BIN",
-			secret:  "s3cr3t-bin",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			podman, calls := fakePodmanCalls(t)
 			out, got, err := runRefusal(t, "Test_newPgStand", []string{
 				"PATH=" + filepath.Dir(podman), "MEGA_DOUB_IT_PG_IMAGE=" + tt.args.image,
-				"MEGA_DOUB_IT_PG_BIN=" + tt.args.bin, "GITHUB_ACTIONS=true",
+				"GITHUB_ACTIONS=true",
 			}, calls)
 			requireRefusal(t, out, got, err, tt.wantErr, tt.secret)
 		})
@@ -1881,9 +1761,8 @@ func Test_pgStand_start(t *testing.T) {
 		must(t, err)
 		version, err := strconv.Atoi(os.Getenv(pgRefuseEnv + "_VERSION"))
 		must(t, err)
-		s := &pgStand{podman: os.Getenv(pgRefuseEnv + "_PODMAN"), bin: t.TempDir(),
-			user: os.Getenv(pgRefuseEnv + "_USER"), uid: uid, gid: 1000, client: 18,
-			ready: time.Second}
+		s := &pgStand{podman: os.Getenv(pgRefuseEnv + "_PODMAN"),
+			user: os.Getenv(pgRefuseEnv + "_USER"), uid: uid, gid: 1000, ready: time.Second}
 		s.start(t, version, false)
 		return
 	}
@@ -1906,11 +1785,6 @@ func Test_pgStand_start(t *testing.T) {
 			name:    "user with ID 0",
 			args:    args{user: "coder", uid: 0, version: 17},
 			wantErr: "does not run as root",
-		},
-		{
-			name:    "server newer than the client",
-			args:    args{user: "coder", uid: 1000, version: 19},
-			wantErr: "is newer than the client",
 		},
 	}
 	for _, tt := range tests {

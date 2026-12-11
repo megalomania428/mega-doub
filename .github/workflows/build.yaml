@@ -46,7 +46,7 @@ jobs:
           - check: files
             timeout: 11
           - check: postgres
-            timeout: 56
+            timeout: 30
           - check: gdrive
             timeout: 29
     steps:

@@ -168,20 +168,21 @@ func parseCalls(log string) []dumpsCall {
 	return calls
 }
 
-// spyBin creates under work a directory with a wrapper for every program of the clients
-// of the stand, which logs each call, and returns it. The log of the wrappers is the
-// directory with the suffix .log.
+// spyBin creates under work a directory with a wrapper for every wrapper of the client
+// programs of the source cluster, which logs each call on the host, and returns it. The
+// log of the wrappers is the directory with the suffix .log.
 func (s *dumpsScenario) spyBin(t *testing.T, work, id string) string {
 	t.Helper()
 	dir := filepath.Join(work, "spy-"+id)
 	must(t, os.Mkdir(dir, 0o700))
-	entries, err := os.ReadDir(s.stand.bin)
+	entries, err := os.ReadDir(s.src.bin)
 	must(t, err)
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
 		}
-		script := spyScript(s.stand.program(entry.Name()), dir+".log", entry.Name())
+		script := spyScript(filepath.Join(s.src.bin, entry.Name()), dir+".log",
+			entry.Name())
 		must(t, os.WriteFile(filepath.Join(dir, entry.Name()), []byte(script), 0o700))
 	}
 	return dir
@@ -454,7 +455,9 @@ func (s *dumpsScenario) yaml() string {
 	fmt.Fprintf(&b, "    known_hosts: %s\n", strconv.Quote(s.sshd.knownHosts))
 	b.WriteString("    sources:\n")
 	b.WriteString("      - id: plain\n        type: pg_dump\n")
-	s.connection(&b, "plain", loopback, strconv.Itoa(s.src.port), s.stand.role)
+	// The programs run in the container of the source cluster, where the server listens
+	// on the loopback: the published port of the host is not reachable there.
+	s.connection(&b, "plain", loopback, pgPort, s.stand.role)
 	fmt.Fprintf(&b, "        password: %s\n", strconv.Quote("env:"+dumpsPasswordVariable))
 	b.WriteString("        sslmode: disable\n        format: plain\n")
 	b.WriteString("        globals: false\n")
@@ -474,7 +477,7 @@ func (s *dumpsScenario) yaml() string {
 
 // connection writes the fields bin_dir, host, port and user of the source id.
 func (s *dumpsScenario) connection(b *strings.Builder, id, host, port, user string) {
-	bin := s.stand.bin
+	bin := s.src.bin
 	if dir, ok := s.spies[id]; ok {
 		bin = dir
 	}
@@ -739,14 +742,9 @@ func (s *dumpsScenario) loadDatabase(t *testing.T, dir string, src dumpsSource,
 	case ".dir":
 		args = slices.Concat([]string{"--exit-on-error", "-j", "2"}, conn, []string{path})
 	}
-	if s.src.version < dumpsTransactionTimeoutVersion {
-		program, args = "psql", slices.Concat(
-			[]string{"-X", "-q", "-v", "ON_ERROR_STOP=1"}, conn,
-			[]string{"-f", s.oldServerScript(t, src.form, path)})
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), pgCommandTimeout)
 	defer cancel()
-	if out, err := s.stand.clientCmd(ctx, program, args...).CombinedOutput(); err != nil {
+	if out, err := s.src.clientCmd(ctx, program, args...).CombinedOutput(); err != nil {
 		t.Errorf("%s of %s into %q: %v: %s", program, path, load, err,
 			bytes.TrimSpace(out))
 		return
@@ -754,43 +752,6 @@ func (s *dumpsScenario) loadDatabase(t *testing.T, dir string, src dumpsSource,
 	if got := s.src.rowCounts(t, load); !maps.Equal(got, s.counts[db]) {
 		t.Errorf("rows of %q loaded from %s: %v, want %v", load, path, got, s.counts[db])
 	}
-}
-
-// dumpsTransactionTimeoutVersion is the first major version of a server that knows
-// transaction_timeout.
-const dumpsTransactionTimeoutVersion = 17
-
-// oldServerScript returns a SQL script made from the artifact at path for a server older
-// than 17, which rejects the SET transaction_timeout = 0 that clients 17+ write. Archives
-// go through pg_restore -f -.
-func (s *dumpsScenario) oldServerScript(t *testing.T, form, path string) string {
-	t.Helper()
-	var script []byte
-	if form == ".sql" {
-		var err error
-		script, err = os.ReadFile(path)
-		must(t, err)
-	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), pgCommandTimeout)
-		defer cancel()
-		cmd := s.stand.clientCmd(ctx, "pg_restore", "-f", "-", path)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("pg_restore -f - %s: %v: %s", path, err, stderr.Bytes())
-		}
-		script = out
-	}
-	var kept bytes.Buffer
-	for line := range bytes.Lines(script) {
-		if string(bytes.TrimRight(line, "\r\n")) != "SET transaction_timeout = 0;" {
-			kept.Write(line)
-		}
-	}
-	out := filepath.Join(t.TempDir(), "script.sql")
-	must(t, os.WriteFile(out, kept.Bytes(), 0o600))
-	return out
 }
 
 // loadCluster loads _globals.sql of tar and cluster.sql of all from dir into the
@@ -837,14 +798,11 @@ func createsDatabase(script, name string) bool {
 // scripts recreate roles that the cluster already has, and these errors are allowed.
 func (s *dumpsScenario) loadScript(t *testing.T, path string) {
 	t.Helper()
-	if s.dst.version < dumpsTransactionTimeoutVersion {
-		path = s.oldServerScript(t, ".sql", path)
-	}
 	roles := strings.Split(s.dst.sql(t, "postgres", "SELECT rolname FROM pg_roles;\n"),
 		"\n")
 	ctx, cancel := context.WithTimeout(context.Background(), pgCommandTimeout)
 	defer cancel()
-	cmd := s.stand.clientCmd(ctx, "psql", "-X", "-q", "-h", s.dst.socket, "-p", pgPort,
+	cmd := s.dst.clientCmd(ctx, "psql", "-X", "-q", "-h", s.dst.socket, "-p", pgPort,
 		"-U", s.stand.user, "-d", "postgres", "-f", path)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -109,8 +109,8 @@ type dumpsConfigTarget struct {
 }
 
 func Test_dumpsScenario_yaml(t *testing.T) {
-	stand := &pgStand{bin: "/opt/pg/bin", user: "coder", role: "mega_doub"}
-	src := &pgCluster{socket: "/tmp/pg 1", port: 40001}
+	stand := &pgStand{user: "coder", role: "mega_doub"}
+	src := &pgCluster{bin: "/opt/pg/bin", socket: "/tmp/pg 1", port: 40001}
 	sshd := &sshServer{port: 40002, user: "coder", clientKey: "/tmp/ssh/id",
 		knownHosts: "/tmp/ssh/known_hosts"}
 	exclude := []string{"postgres", "it_skip"}
@@ -122,7 +122,7 @@ func Test_dumpsScenario_yaml(t *testing.T) {
 	here := socket("dump", "pg_dump")
 	here.RunAs, here.Format, here.Exclude = "coder", "custom", exclude
 	plain := dumpsConfigSource{ID: "plain", Type: "pg_dump", BinDir: "/opt/pg/bin",
-		Host: "127.0.0.1", Port: 40001, User: "mega_doub",
+		Host: "127.0.0.1", Port: 5432, User: "mega_doub",
 		Password: "env:MEGA_DOUB_IT_PG_ROLE_PASSWORD", SSLMode: "disable",
 		Format: "plain", Globals: &noGlobals, Exclude: exclude}
 	tar := socket("tar", "pg_dump")
