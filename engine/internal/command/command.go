@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
@@ -48,6 +49,7 @@ func New(deps Deps) cli.Handler {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	rclone.Register()
 	if deps.NewResolver == nil {
 		deps.NewResolver = secret.New
 	}

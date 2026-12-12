@@ -36,19 +36,21 @@ jobs:
       matrix:
         include:
           - check: go
-            timeout: 16
+            timeout: 15
           - check: smoke
-            timeout: 10
+            timeout: 17
           - check: local
-            timeout: 12
+            timeout: 21
           - check: rustfs
-            timeout: 11
+            timeout: 21
+          - check: rclone
+            timeout: 10
           - check: files
-            timeout: 11
+            timeout: 20
           - check: postgres
-            timeout: 34
+            timeout: 15
           - check: gdrive
-            timeout: 29
+            timeout: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -141,7 +143,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]')) }}
-    timeout-minutes: 17
+    timeout-minutes: 31
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -152,15 +154,15 @@ jobs:
         # a group here. The groups take about the same time.
         include:
           - group: 1
-            platforms: freebsd/amd64 freebsd/arm64 linux/386 linux/mips linux/ppc64
+            platforms: darwin/amd64 darwin/arm64 linux/amd64 linux/riscv64
           - group: 2
-            platforms: darwin/arm64 freebsd/arm linux/loong64
+            platforms: android/arm64 freebsd/arm linux/loong64 linux/mips
           - group: 3
-            platforms: freebsd/386 linux/amd64 linux/arm64 linux/s390x
+            platforms: linux/386 linux/arm linux/arm64 linux/ppc64le
           - group: 4
-            platforms: darwin/amd64 linux/mips64le linux/mipsle linux/ppc64le
+            platforms: freebsd/amd64 linux/mips64 linux/mips64le linux/ppc64
           - group: 5
-            platforms: android/arm64 linux/arm linux/mips64 linux/riscv64
+            platforms: freebsd/386 freebsd/arm64 linux/mipsle linux/s390x
     steps:
       # The steps that prepare Go and its caches and save the build cache repeat those of
       # checks: the jobs of two matrices cannot share steps without a composite action.

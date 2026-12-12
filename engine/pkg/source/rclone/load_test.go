@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
 	"github.com/megalomania428/mega-doub/pkg/config"
 )
 
@@ -111,7 +112,7 @@ func TestRegister(t *testing.T) {
 		}
 	}
 	limits, _ := ProcessLimits(loaded.Config)
-	if want := (Limits{BwLimit: "1Mi", TPSLimit: "2"}); limits != want {
+	if want := (rclonex.Limits{BwLimit: "1Mi", TPSLimit: "2"}); limits != want {
 		t.Errorf("ProcessLimits() = %+v, want %+v", limits, want)
 	}
 	docs, ok := loaded.Config.Targets[1].Sources[0].(Config)

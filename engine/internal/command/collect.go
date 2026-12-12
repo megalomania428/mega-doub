@@ -10,8 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
+	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
+	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/guards"
 	"github.com/megalomania428/mega-doub/pkg/hook"
@@ -137,6 +140,12 @@ func (cl *collection) prepare(ctx context.Context) int {
 		guards.WithOptions(hook.WithLogger(sr.logger), hook.WithRetry(sr.loaded.Retry)),
 		guards.WithLogger(sr.logger), guards.WithSecrets(sr.resolver),
 		guards.WithLocalTransport(local), guards.WithBlocked(cl.markers.left...))
+	// rclone is set up once for the process with the limits of all the rclone sources. A
+	// failed setup fails only the rclone sources: their rclonex.Open returns its error.
+	if hasRclone(c) {
+		limits, _ := rclone.ProcessLimits(c)
+		_ = rclonex.Configure(rclonex.WithLogger(sr.logger), rclonex.WithLimits(limits))
+	}
 	summary, err := run.Collect(ctx, run.WithConfig(&cfg),
 		run.WithTransportFactory(sr.transportFactory()), run.WithLogger(sr.logger),
 		run.WithSecrets(sr.resolver), run.WithRetry(sr.loaded.Retry),
@@ -153,6 +162,15 @@ func (cl *collection) prepare(ctx context.Context) int {
 	cl.failed = summary.Failed()
 	// The removal of the .part files takes those of the sources of this run too.
 	return sr.prepareCopy(ctx)
+}
+
+// hasRclone reports whether a target of c has a source of the type rclone.
+func hasRclone(c *config.Config) bool {
+	return slices.ContainsFunc(c.Targets, func(t config.Target) bool {
+		return slices.ContainsFunc(t.Sources, func(s config.SourceConfig) bool {
+			return s.SourceType() == rclone.Type
+		})
+	})
 }
 
 // backup turns the exit code 0 into 1 after a failed source or target or with a marker

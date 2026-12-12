@@ -80,7 +80,7 @@ func defaults(targets ...config.Target) *config.Config {
 
 func exampleConfig() *config.Config {
 	postgres, runLocal, replicator, custom := "postgres", "local", "replicator", "custom"
-	backup := "backup"
+	backup, keepRemoved := "backup", false
 	cfg := defaults(
 		config.Target{
 			TargetSettings: config.TargetSettings{
@@ -134,6 +134,20 @@ func exampleConfig() *config.Config {
 		SourceBase: config.SourceBase{Type: pgdump.Type, ID: "databases"},
 		Config:     pgconn.Config{RunAs: &postgres},
 		Format:     &custom,
+	}, rcloneStub{
+		SourceBase: config.SourceBase{Type: rcloneType, ID: "reports"},
+		Remote: rcloneRemote{
+			Type:    "s3",
+			Options: map[string]string{"provider": "AWS", "region": "eu-central-1"},
+			Secrets: map[string]secret.Ref{
+				"access_key_id":     "env:MEGA_DOUB_EXAMPLE_S3_ACCESS_KEY_ID",
+				"secret_access_key": "env:MEGA_DOUB_EXAMPLE_S3_SECRET_KEY",
+			},
+		},
+		Path:          "example-reports/daily",
+		Filters:       []string{"- *.tmp", "- cache/**"},
+		DeleteRemoved: &keepRemoved,
+		Flags:         map[string]string{"fast_list": "true", "transfers": "8"},
 	}}
 	cfg.Targets[1].Hooks = exampleHooks()
 	cfg.Storage.URL = "b2://example-bucket/mega-doub"

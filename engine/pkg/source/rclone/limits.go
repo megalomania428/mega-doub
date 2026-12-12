@@ -13,6 +13,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
 	"github.com/megalomania428/mega-doub/pkg/config"
 )
 
@@ -33,14 +34,6 @@ const unlimited = "off"
 // week is a Sunday midnight: a moment of a timetable is a time of this week.
 var week = time.Date(2000, time.January, 2, 0, 0, 0, 0, time.UTC)
 
-// Limits are the limits of rclone that all the sources of the process share, in the
-// format of rclone; an empty value is not set.
-type Limits struct {
-	BwLimit       string
-	TPSLimit      string
-	TPSLimitBurst string
-}
-
 // setting is a value of a limit that a source sets.
 type setting struct {
 	// path is the absolute path of the flag.
@@ -51,8 +44,8 @@ type setting struct {
 
 // ProcessLimits returns the smallest positive tpslimit, tpslimit_burst and bwlimit of
 // all rclone sources. off, zero, an empty value and a source with flag problems take no
-// part. Differing values get a warning at each flag.
-func ProcessLimits(c *config.Config) (Limits, []config.Problem) {
+// part. Differing values get a warning at each flag. The limits go to rclonex.Configure.
+func ProcessLimits(c *config.Config) (rclonex.Limits, []config.Problem) {
 	var (
 		bwSettings, tpsSettings, burstSettings []setting
 		tables                                 []fs.BwTimetable
@@ -94,7 +87,7 @@ func ProcessLimits(c *config.Config) (Limits, []config.Problem) {
 			}
 		}
 	}
-	var l Limits
+	var l rclonex.Limits
 	if len(tables) > 0 {
 		l.BwLimit = exactTimetable(smallestTimetable(tables))
 	}

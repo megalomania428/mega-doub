@@ -7,15 +7,15 @@ set -euo pipefail
 # An empty list or an unknown check ends the script with code 2 before the build.
 if [[ $# -eq 0 ]]; then
   echo 'binary-checks.sh: no checks; give one or more of' \
-    'smoke, local, rustfs, gdrive, files, postgres, all' >&2
+    'smoke, local, rustfs, rclone, gdrive, files, postgres, all' >&2
   exit 2
 fi
 for check in "$@"; do
   case "${check}" in
-  smoke | local | rustfs | gdrive | files | postgres | all) ;;
+  smoke | local | rustfs | rclone | gdrive | files | postgres | all) ;;
   *)
     echo "binary-checks.sh: [${check}] is not one of" \
-      'smoke, local, rustfs, gdrive, files, postgres, all' >&2
+      'smoke, local, rustfs, rclone, gdrive, files, postgres, all' >&2
     exit 2
     ;;
   esac

@@ -4,20 +4,28 @@ Backup utility written in Go.
 
 ## Build
 
-Building and testing need the module `duplicacy.invalid/v3` from a file-based Go module proxy in a release archive, so `GOPROXY` and `GONOSUMDB` must be set for it; `duplicacy.invalid` must not be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` prints both variables as `NAME=value` lines.
+Building and testing need two modules from the update-graves releases: `duplicacy.invalid/v3` and `rclone.invalid`. The latter replaces `github.com/rclone/rclone` from the release `rclone-v1.76.0p003`, and the code imports `github.com/rclone/rclone/…`.
 
-`scripts/module-proxy.sh` downloads and unpacks the archive into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and a proxy that lost the archive of the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`.
+Each module comes from a file-based Go module proxy in a release archive, so `GOPROXY` lists both directories as `file://` and `GONOSUMDB` is `duplicacy.invalid,rclone.invalid`. Neither module may be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` prints both variables as `NAME=value` lines.
+
+`scripts/module-proxy.sh` downloads and unpacks the archive of each module into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and a proxy that lost the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`.
 
 `scripts/module-proxy.sh` refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
 
-The Go code lives in two modules. `golang/` holds the packages without duplicacy and keeps its `go.mod` and `go.sum` in git. `engine/` holds the code that needs duplicacy: `cmd/mega-doub`, `internal/command`, `pkg/dup` and the integration tests, which use the packages of `golang/` through a `replace` line.
+The Go code lives in two modules. `golang/` holds the packages without duplicacy and rclone and keeps its `go.mod` and `go.sum` in git. `engine/` holds the code that needs duplicacy or rclone: `cmd/mega-doub`, `internal/command`, `pkg/dup`, `pkg/rclonex`, `pkg/source/rclone` and the integration tests, which use the packages of `golang/` through a `replace` line.
 
-`engine/go.mod` and `engine/go.sum` are not in git, so the scanners of the repository check only the dependencies of `golang/`. `scripts/engine-mod.sh` generates both files with `go mod tidy` from a template in the script, which requires `duplicacy.invalid/v3` and the module of `golang/`. After it the usual `go` commands work in `engine/`:
+`engine/` depends on rclone v1.76.0 with all its backends. rclone raised the versions of modules that it shares with duplicacy, among them `google.golang.org/api` to v0.304.0 and `github.com/pkg/sftp` to v1.13.11. The binary for `linux/amd64` with the type `rclone` grew from 54931618 to 106389666 bytes, and its modules in `go version -m` from 110 to 250.
+
+Importing the module does not create the config directory of rclone, and an invalid value of `RCLONE_<OPTION>` does not end the process: rclone logs the error. For `RCLONE_TRANSFERS=abc` it logs `Failed to load "main" default values`, and the options of the `main` block take their defaults.
+
+`engine/go.mod` and `engine/go.sum` are not in git, so the scanners of the repository check only the dependencies of `golang/`. `scripts/engine-mod.sh` generates both files with `go mod tidy` from a template in the script.
+
+The template requires `duplicacy.invalid/v3`, `github.com/rclone/rclone` and the module of `golang/`. After it the usual `go` commands work in `engine/`:
 
 - `scripts/engine-mod.sh` runs again after a change of `golang/go.mod` or of the imports of `engine/`;
 - a dependency of `engine/` is a `require` line with an exact version in the template of `scripts/engine-mod.sh`, while `go get` in `engine/` changes only the generated file;
-- `scripts/engine-mod.sh` checks the integrity of `duplicacy.invalid/v3` with the two lines of `go.sum` it keeps, and a new version of the module changes them together with `scripts/module-proxy.sh`;
-- before MegaLinter runs on a working copy, `engine/go.mod` and `engine/go.sum` are removed, otherwise its scanners find the dependencies of duplicacy.
+- `scripts/engine-mod.sh` checks the integrity of both modules with the pinned lines of `go.sum`, and a new version of a module changes them together with `scripts/module-proxy.sh`;
+- before MegaLinter runs on a working copy, `engine/go.mod` and `engine/go.sum` are removed, otherwise its scanners find the dependencies of duplicacy and rclone.
 
 ```bash
 proxy="$(scripts/module-proxy.sh)" && export ${proxy}
@@ -33,7 +41,7 @@ The workflow `.github/workflows/build.yaml` runs the checks and the build throug
 
 [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` in `${RUNNER_TEMP:-/tmp}` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`.
 
-[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`.
+[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, `github.com/rclone/rclone` or `rclone.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`.
 
 Then it runs [scripts/tests/engine-mod-test.sh](scripts/tests/engine-mod-test.sh), the tests of the generator, and last [scripts/tests/build-test.sh](scripts/tests/build-test.sh), the tests of the build scripts.
 
@@ -79,7 +87,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 - to release a version, tag `master` and push the tag:
 
   ```bash
-  git checkout master && git pull; TAG4REL='v0.0.3'
+  git checkout master && git pull; TAG4REL='v0.0.4'
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
@@ -87,8 +95,9 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 The workflow `build` has two stages: `checks`, then `build`.
 
-- `checks` runs seven jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
+- `checks` runs eight jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
   - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` runs `sudo scripts/tests/podman.sh` first.
+  - Each job has its own `timeout-minutes`; `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
 - `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
   - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
   - A scheduled run builds without publishing.
@@ -96,7 +105,7 @@ The workflow `build` has two stages: `checks`, then `build`.
 #### CI scripts
 
 - `scripts/tests/binary-checks.sh <check>…` builds the platform of `go env GOOS` and `GOARCH` with `build.sh --no-archive`, then runs the checks in the given order and stops at the first failure.
-  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
+  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
   - An empty list or an unknown check ends with the code `2` before the build.
   - The Google Drive key is not passed to the build and to `smoke`.
 - `scripts/build.sh [--no-archive] [<os>/<arch>…]` builds the given platforms of its list, or all of them without arguments. With `--no-archive` it prints the paths of the binaries and makes no archives.
@@ -120,7 +129,7 @@ A platform added to `scripts/build.sh` must be added to one of the five groups o
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files` and `postgres`; `all` and a run without an argument run all five. The workflow runs a job per scenario, see [CI](#ci).
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres` and `rclone`; `all` and a run without an argument run all six. The workflow runs a job per scenario, see [CI](#ci).
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -150,7 +159,7 @@ duplicacy ignores a failed search of the shared drive and goes on with its name,
 
 The workflow runs the tests once a week by `schedule` as well: the key is used, so the key of a service account does not look unused to Google, and the key and its rights are checked; the runs do not extend the refresh token of an OAuth key. In a public repository GitHub disables `schedule` after 60 days without activity in the repository; it is enabled again on the tab Actions.
 
-For `rustfs` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
+For `rustfs`, `rclone` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
 
 The script waits up to 60 s for `/health/ready` of rustfs, without a proxy. On a normal end, an error, `HUP`, `INT`, `TERM` and `q` at a pause it stops rustfs and removes its data directory; after `SIGKILL` rustfs and the directory `mega-doub-it.*` in `${RUNNER_TEMP:-/tmp}` stay. The end of the log of rustfs is printed when rustfs does not start or stops during the tests.
 
@@ -158,7 +167,19 @@ Both kinds of prune are checked: a prune of mega-doub that finds nothing to dele
 
 The test `TestFiles`, run by `files` on Linux only, collects a tree of about 14 MB with the `files` sources of a `local` target and of an `ssh` target, backs it up into a storage in a local directory and restores the revisions with the patched CLI only. It checks the order of the hooks, the renewal, the fail-closed ends of the freeze window, the recovery of the markers after `SIGKILL` and an extra entry of the copy directory.
 
-The `ssh` target reaches an `sshd` of the current user that the test starts with new keys in its temporary directory on a free port of `127.0.0.1`. The test stops it at its end, and the exit of the test binary, also after `-timeout`, kills it. The program is `MEGA_DOUB_IT_SSHD`, `/usr/sbin/sshd` by default. Without it, `rsync`, `ssh` or `ssh-keygen` the test is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
+The `ssh` target reaches an `sshd` of the current user that the test starts with new keys in its temporary directory on a free port of `127.0.0.1`; it also serves the subsystem `sftp` with `internal-sftp`, which `TestRclone` uses. The test stops it at its end, and the exit of the test binary, also after `-timeout`, kills it.
+
+The program of `sshd` is `MEGA_DOUB_IT_SSHD`, `/usr/sbin/sshd` by default. Without it, `rsync`, `ssh` or `ssh-keygen` the test `TestFiles` is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
+
+The test `TestRclone`, run by `rclone` on Linux only, backs up `rclone` sources of a `local` target into a storage in a local directory and restores the revisions with the patched CLI only. The S3 remote is a new bucket of the rustfs of the script with `provider: Other`; the `sftp` remote is a directory behind the `sshd` of the test.
+
+The key of the `sftp` remote is a new ECDSA key in PEM with a passphrase, in `remote.secrets` as `key_pem` and `key_file_pass`. The subtests check a second backup that transfers nothing, a changed object copied again and a removed one gone from the next revision, nested keys, a key with a space and Unicode, the filters of both syntaxes and `sftp`; their revisions are restored and compared with the objects.
+
+Two sources slowed by `bwlimit_file` run in parallel with `log_level: debug`: their copies run at the same time, so partial files of both are in the copy at one moment; their records `rclone output` with a source carry their own `target`, `source` and objects, no record holds a secret of the other source, also obscured, and the test logs the share of records without a source.
+
+A remote on a closed port fails after the attempts of a short `global.retry` while the other source is collected, with the code `1`. `SIGINT` during a copy slowed by `bwlimit` gives the code `4` and the record `interrupted`, and the hook `post` of the source runs.
+
+Without `ssh-keygen`, `sshd` or the variables of the script `TestRclone` is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
 
 The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh`, the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
 
@@ -166,7 +187,7 @@ The output goes through gotestsum in the format `testdox`, or `github-actions` w
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored.
 
-With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
+With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
 The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
@@ -191,6 +212,7 @@ MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)" \
   scripts/tests/integration.sh gdrive
 scripts/tests/integration.sh postgres
+scripts/tests/integration.sh rclone
 ```
 
 ### PostgreSQL stand
@@ -316,7 +338,7 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
 - Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too.
 - A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
-- The source types are [`files`](#files-source) and, see [PostgreSQL sources](#postgresql-sources), [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup).
+- The source types are [`files`](#files-source), [`rclone`](#rclone-source) and, see [PostgreSQL sources](#postgresql-sources), [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup).
 - The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
 
@@ -757,6 +779,245 @@ The role needs `REPLICATION`, `CONNECT` on the database `postgres` and a line of
 - `level=INFO msg="source item removed"` with `item` and the absolute `path` of an artifact that the cleanup removed.
 - `level=WARN msg="tunnel connection failed"` with `network`, `address` and `error` when dialing the target fails: the accepted connection is closed and accepting continues. It is not written after the close.
 - `level=WARN msg="tunnel accept failed"` with `error` when accepting fails other than by the close; it is retried after a pause from 5 ms doubling up to 1 s, and only the first failure of a series is logged.
+
+## rclone source
+
+The source type `rclone` copies the `path` of a remote storage of rclone into `<copy_dir>/<target>/<source>`. rclone runs inside the mega-doub process: its remote exists only in the configuration, `rclone.conf` is not read, and the `RCLONE_*` variables do not change the work of the sources, see [rclone in the process](#rclone-in-the-process). The commented [example](golang/testdata/example.yaml) has a source `reports`.
+
+### rclone fields
+
+The fields are `remote` (required), `path`, `filter_syntax`, `filters`, `delete_removed` and `flags`.
+
+- `remote.type` is the rclone backend, such as `s3` or `sftp`; `remote.options` holds its options as strings and `remote.secrets` holds secret references.
+- `path` is the path inside the remote and defaults to its root; it must not contain NUL or a line break (`\n`, `\r`).
+- `filter_syntax` is `rclone` (default) or `regexp`, and `filters` is the ordered list of rules, `[]` by default, see [rclone filters](#rclone-filters).
+- `delete_removed` defaults to `true`: the copy loses what the remote no longer has or the filters exclude. `flags` defaults to `{}`.
+- A missing key and `null` mean the default.
+- `config show` prints the five effective values `path`, `filter_syntax`, `filters`, `delete_removed` and `flags`, prints `remote` as written and the secrets as references.
+
+### rclone remote options
+
+An unknown backend or option is a problem. Options that need a secret are checked by their names and values.
+
+- An option that rclone marks as a password or as sensitive goes only into `remote.secrets`; any other option may be there too, and a `plain:` reference is allowed.
+  - For example, `host` and `user` of `sftp` or `access_key_id` of `s3` may go into `remote.secrets`.
+- The same name in `options` and in `secrets` is a problem unless the reference in `secrets` is empty; `null` and `''` in `secrets` set nothing.
+- The option `headers` of any backend and the options `s3.ibm_api_key`, `oracleobjectstorage.sse_customer_key`, `linkbox.web_token`, `shade.token`, `mega.2fa` and `protondrive.2fa` go only into `secrets`.
+- `http.url`, `webdav.url` and `http_proxy` of `ftp` and `sftp` go into `secrets` when the value has a colon before the last `@` after the optional scheme, as in `user:pass@host`; `/`, `?` and `#` do not end the check.
+- The value of `socks_proxy` of `ftp` and `sftp` goes into `secrets` when it has a colon before the first `@`, as rclone reads it.
+- An address without such a colon stays in `options`. A value that only looks like a password, such as `@` in a path after `host:port`, has to go into `secrets` as well.
+- `netstorage` requires a non-empty `secret` in `remote.secrets`, as rclone ends the process without it.
+
+These backends and options are forbidden:
+
+- The wrapper backends `alias`, `archive`, `cache`, `chunker`, `combine`, `compress`, `crypt`, `hasher` and `union` are not supported as a source.
+- The options that read the terminal, run a program, log requests of the SDK, turn symbolic links into `.rclonelink` files, take credentials from the environment or skip the check of certificates:
+  - `azureblob.env_auth`, `azureblob.use_az`, `azurefiles.env_auth`, `azurefiles.use_az`, `ftp.ask_password`, `mega.debug`, `s3.sdk_log_mode` and `local.links`;
+  - `sftp.ask_password`, `sftp.ssh`, `webdav.bearer_token_command` and `no_check_certificate` of any backend.
+
+### rclone flags
+
+`flags` takes the names of the global rclone options of the blocks `main` and `filter`. A value is checked by the option type of rclone, and an unknown name or an invalid value is a problem.
+
+- An empty value of any key means it is not set: it is not checked and it is not passed to rclone.
+- Filter options such as `min_size` and `max_age` work through the filter of the source.
+- `track_renames` is allowed, its strategy `track_renames_strategy` is not.
+- Global options whose names start with `rc_` or `metadata_` are forbidden.
+
+These global options are forbidden in `flags`, as mega-doub manages them or they change the destination or the output, reveal secrets, run a program or read the terminal; some of the names are not options of `main` and `filter`:
+
+- Files and operation of mega-doub:
+  - `config`, `cache_dir`, `temp_dir`, `partial_suffix`, `inplace`, `dry_run`, `interactive`, `delete_excluded`;
+  - `delete_mode`, `backup_dir`, `suffix`, `compare_dest`, `copy_dest`, `links` and `ignore_errors`.
+- Log, statistics and progress:
+  - `log_level`, `stats_log_level`, `use_json_log`, `stats_unit`, `stats_file_name_length`, `stats_one_line`;
+  - `stats_one_line_date`, `stats_one_line_date_format`, `progress`, `progress_terminal_title` and `max_stats_groups`.
+- Secrets, terminal and remote control: `password_command`, `ask_password`, `dump`, `rc`, `client_pass`, `http_proxy`, `no_check_certificate` and `allow_https_downgrade`.
+- Rules of the filter, which come from `filters`: `filter_rule`, `filter`, `filter_from`, `include`, `include_from`, `exclude`, `exclude_from`, `files_from`, `files_from_raw` and `files_from0`.
+- Retries of the whole operation, which `global.retry` sets: `retries` and `retries_sleep`.
+- External programs: `metadata_mapper` and `name_transform`.
+
+### rclone warnings and limits
+
+- A source in an `ssh` target gets a warning about the transport, a source in a `local` target with `sudo` a warning about `sudo`: rclone runs inside the process.
+- `bwlimit`, `tpslimit` and `tpslimit_burst` are limits of the whole process: the smaller positive value of all sources wins, and the `bwlimit` schedules are merged by time of day. `off` and `0` do not take part.
+- When sources set different values, `config validate` warns at the position of each flag.
+- Schedules are compared by their action over a week, so equal schedules written differently do not warn. Sizes are compared by their exact byte values.
+
+### rclone filters
+
+`filters` is a list of rules, and `filter_syntax` is the syntax of their patterns: `rclone` (the default) or `regexp`. A rule is `+ <pattern>` to take, `- <pattern>` to skip or `!` to drop all the rules before it. Exactly one space follows the sign, and the pattern is not empty.
+
+The rules are checked in their order against the path of each file relative to `path`, and the first rule that matches decides. A file that no rule matches is taken, unless rclone skips its directory with the syntax `rclone`. No rules take everything. A wrong rule is a problem with the index of the rule, counted from 0.
+
+#### Syntax rclone
+
+The pattern is a filter glob of rclone as it is, `{{regexp}}` included. A pattern that starts with `/` is anchored at the root of `path`, otherwise it matches the end of the path. rclone also skips a whole directory that its rules exclude, with every file in it, even a file no rule matches. See the filtering docs of rclone.
+
+```yaml
+filter_syntax: rclone
+filters:
+  - "+ /releases/**"
+  - "- *.tmp"
+  - '- {{\d+}}'
+```
+
+#### Syntax regexp
+
+The pattern is a regular expression of Go searched anywhere in the path: `^releases/` matches the paths that start with `releases/`, `\.tmp$` the paths that end with `.tmp`, `/cache/` a directory `cache` at any depth but the top. A wrong expression is a problem that quotes the error of Go.
+
+The separator is `/`, the path has no leading `/`, and `.` does not match a newline without `(?s)`. The rules never exclude a directory, so rclone walks the whole tree of `path`.
+
+```yaml
+filter_syntax: regexp
+filters:
+  - '+ \.tmp$'
+  - "- ^releases/"
+  - "- /cache/"
+```
+
+Here `releases/notes.tmp` is taken by the first rule, `releases/v1/app.tar` and `x/cache/a.bin` are skipped.
+
+### rclone secrets
+
+- The secret options of the backend are set in `remote.secrets`. Their values go to rclone inside the process and never to argv or the environment.
+- The only secret value that reaches the disk is `remote.secrets.token`, saved to the token file when it has changed during a run, see below.
+  - This holds for OAuth tokens and for other backends with a `token` option, such as filefabric and shade.
+- `remote.secrets` holds plain values, not the obscured ones of `rclone.conf`: use the password in clear text, not the `pass` line, as the package obscures it itself and an obscured value would be obscured twice.
+- Options that the backend reveals reach rclone obscured, and options that it sends as they are stay as they are: `fichier.file_password` and `fichier.folder_password` go as they are, `internxt.mnemonic` goes obscured.
+- Log and error texts hide only the forms that the package lists. A value that rclone prints in another form is not hidden.
+  - The forms are the value of every secret, its obscured form, its Go-quoted form (`%q`), the secret token and the saved one.
+- The masks cover the tokens known at the start of the run; a token that rclone refreshes during the run is not in the masks.
+- Lists get more forms: the CSV form of the whole list as rclone prints it, every item and its CSV form, the values of the `headers` pairs.
+  - This holds for lists separated by commas and by spaces, such as `hdfs.namenode` and `sftp.set_env`.
+- The password of an address like `https://user:pass@host/` is hidden in three forms: as written, decoded and as `url.URL` prints it. For `https://user:ab%2fcd@host/` these are `ab%2fcd`, `ab/cd` and `ab%2Fcd`.
+- The password of a value like `user:pass@host` is hidden too.
+
+#### rclone token file
+
+- At the start rclone gets the token from the token file if its fingerprint matches the secret `remote.secrets.token`, otherwise the value of the secret. For an OAuth backend it is the JSON of `rclone authorize <backend>`.
+  - The reference is of any kind: `plain:`, `env:`, `file:` or `vault:`, see [Secrets](#secrets).
+- rclone refreshes an expired token in memory when it makes a request, and some backends also do it in the background.
+- Refreshes that finish before the backend is stopped are saved. A refresh that the backend still runs at the stop, such as internxt does, may be lost.
+- A `token` value that has changed during a run is saved to `<state_dir>/rclone/<target>/<source>.token.json` with the mode `0600`, together with the SHA-256 of the value that the reference of the secret resolves to.
+- The package creates missing directories on the way with the mode `0700`; existing directories keep their mode.
+- The state directory must be writable only by the user of the product: a process that can write there can replace the path between the check and the delete or the write of the file, and the package cannot prevent it.
+- While the value of the secret stays the same, the next runs take the token from the file at their start. A new value of the secret makes the file unused, and rclone gets the token of the secret at the start.
+- Every save checks the path first. A link and any other path that is not a regular file are never removed or replaced: the package gives a warning once, and the next run starts with the token of the secret.
+- A path that cannot be checked gives a warning once, the same for the start and for a path that changes during the run. The path is not touched; at the start rclone gets the token of the secret.
+- A path that becomes a link or other file during the run does not change the token of this run: rclone keeps the token it has, the one chosen at the start or refreshed since. Only the save and the next run see the new path.
+- The package compares the token with the one that the next run takes: the last one that the package wrote, before the first write the token of the matching file taken at the start, else the one of the secret.
+  - The file that holds the first two is the file of this run.
+- A token that has not changed is not saved. If the file of this run is gone, the package writes it again, both for a file it wrote and for a matching file taken at the start.
+- A token that has changed to a non-empty value is saved. A missing file is created, and an unreadable, broken or other regular file is replaced.
+- A token that has changed, an empty one included, is the error `rclone token file is not a regular file` or `rclone token file cannot be checked` if the path is not a regular file or cannot be checked. Nothing is changed.
+- If the token has not changed and the next run takes it from the file of this run, the same two errors apply to such a path. The next run does not read it and takes the token of the secret, so the token would be lost.
+- If the token has not changed and the next run takes the token of the secret, a path that is not a regular file is no error, only the warning.
+- A token that has changed to an empty value, as filefabric does, removes the file of this run: the one taken at the start or written by the package, if it still holds that token and the fingerprint of the secret.
+  - The file must still be a regular file. Without such a file nothing is removed; another, broken, unreadable or other-token file stays. After the removal the next run takes the token of the secret.
+- An empty token removes nothing else, not even with an empty secret: another or broken file stays. If a removal fails, the state does not change and the next save tries again.
+- A regular file with a broken content (invalid or larger than the limit) gives a warning, and a regular file of another value of the secret gives none; in both cases rclone gets the token of the secret at the start.
+  - If the token has not changed during the run and is not empty, the package removes such a file after the run, unless the path holds another file by then.
+- A regular file that cannot be read gives a warning, and rclone gets the token of the secret at the start. If the token has not changed, the package does not remove the file.
+- A token that has changed to a non-empty value replaces a broken, foreign or unreadable regular file.
+
+### rclone path
+
+- A `path` that points at a file is the error `path is not a directory`.
+- For the backend `http` end the address of a directory with `/`: without it rclone sends `HEAD`, and an unreachable server gives `path is not a directory` too.
+- A `path` that does not exist is the error `path not found` where the backend reports a missing directory, for example `local`, `sftp` or a missing bucket.
+- Storages with prefixes, such as s3, do not tell a missing prefix from an empty one: see [rclone run](#rclone-run).
+
+### rclone run
+
+- Only regular files are copied, with their sizes and the tree. Empty directories are not copied.
+- A file named `*.part` in the copy that rclone left from an unfinished transfer is neither counted nor reported.
+- Storage objects named `*.part` are copied but are not in the counts of files and bytes or in the revision; `backup` removes them before the revision, so every run of `backup` downloads them again.
+- Objects whose keys differ only in Unicode normalization (NFC and NFD) are copied as one: rclone compares the normalized names.
+- `flags` are split into the main ones and the filter ones. The rules of `filters` and `filter_syntax` select what is copied.
+- With `delete_removed: true` the run synchronizes the copy with the storage: files that vanished from it or are now excluded by the filters are deleted.
+- With `delete_removed: false` the run only copies and deletes nothing.
+- Old `*.part` files in the copy are deleted only with `delete_removed: true`; with `false` they stay until the cleanup of the command `backup`.
+- With `delete_removed: true` an empty source while the copy holds files is the error `path is empty, the copy is kept`; it guards only an empty root, such as a typo in the name of a missing prefix.
+- With `delete_removed: true`, a typo in `path` that points to another existing non-empty directory synchronizes the copy with it and deletes the extra files; so does a directory with only empty subdirectories.
+- With `delete_removed: false` an empty source is a success.
+- "Empty" means the root of the storage has no object and no directory before the filters. A root with only empty directories is not empty: the run synchronizes it and deletes the files of the copy.
+- If the copy has no files (it is empty, holds only empty directories or only `*.part`), an empty source is a success.
+- With `delete_removed: true`, filters that exclude every object of a non-empty storage delete the files of the copy without an error.
+- If the filters exclude everything and the root holds excluded broken entries, such as broken links with `copy_links`, their listing errors fail the run and the copy is kept.
+- With `delete_removed: true`, a file that appears between the listings of the root is kept if the repeated listing with the filters returns it and it passes the filters.
+- A file excluded by the filters is not copied, and a storage that answers inconsistently may give an empty list again and the deletion.
+- With `fast_list`, an `exclude_if_present` marker in the root excludes the whole tree: the error `directory not found`, the copy is kept, no synchronization with deletion.
+- To remove a source, remove it from the configuration: an emptied storage is no safe way, as empty directories or filters that exclude everything still delete the files of the copy.
+- With `delete_removed: true` and files in the copy, a missing prefix of a storage with prefixes is `path is empty, the copy is kept`, otherwise a success that copies nothing.
+- A `local` source whose `path` holds the copy or lies in it is the error `path overlaps the copy` before any copying: nothing is changed or retried.
+  - The check follows the file system: links count, also above a missing part of the copy path, and on a case-insensitive file system so does a path in another letter case.
+- The run retries by `global.retry`. A failed attempt is logged as `rclone attempt failed` with `attempt` and `error` (no secrets): `warn` before the next attempt, `error` after the last.
+- A cancelled run is not retried.
+- A successful run logs `rclone completed` at `info`: `transferred_files`, `transferred_bytes`, `checks`, `deletes` (summed over the attempts), `errors` (of the last attempt) and `duration_ms`.
+- A refreshed and saved token of the remote is logged as `rclone token saved` at `info`. A failed save or close of the remote is only a warning in the report.
+- The result is one tree artifact: the directory of the source.
+
+### rclone interruptions
+
+- Synchronization deletes files only in the copy and only after a transfer without errors (the default delete mode); the run does not allow `delete_before` and `delete_during`.
+- An interrupted attempt (cancellation, the end of the hooks window, an error, a panic) leaves the copy in an intermediate state of the synchronization.
+- Flags that change the copy during the transfer change this state too: `track_renames` moves the files of the copy while the transfer runs.
+- A later attempt of the same run synchronizes the copy with the current source; what an earlier finished synchronization deleted does not come back.
+- rclone usually removes its own `<file>.<8 hex>.part` itself; it stays after a crash of the process or a failed removal.
+  - The cleanup of `*.part` of `backup` removes it at the next collection that reaches the cleanup; an interrupted collection does not.
+- The end of the hooks window cancels the context of the run and acts like a cancellation.
+- A cancellation is the context error `rclone <target>/<source>: <error>` without retries; during the reading of secrets, before the rclone session, it is the error `resolve secret <name>: <error>` instead.
+- The cancelled attempt has no record `rclone attempt failed` and the run has no record `rclone completed`; the records of earlier failed attempts stay, also when the cancellation comes in the pause after the last of them.
+- A cancellation that interrupts the count of the copy after a successful transfer is the same error; a cancellation after the count is a success.
+- A panic in a call of the source backend is an attempt error `panic in rclone: <value>` without a stack, with the setting secret values and the token known at the start masked; `global.retry` retries the attempt.
+  - The calls are the methods of its Fs, files and directories, the reading and the listing, also from the worker goroutines of rclone; `NewFs` and `Shutdown` of the backend; the rclone code in the goroutine that copies.
+- The shield stands on the source backend only: a panic of the backend of the local copy in a worker goroutine of rclone is not caught and crashes the process.
+- A panic of rclone when opening the session or the local copy (the destination of the collection, not the copying) is a source error without retries.
+- A panic in the own goroutines of a backend and in the rclone code in its worker goroutines outside a backend call is not caught: the process crashes.
+- After a panic in the rclone code in the goroutine that copies, the worker goroutines of rclone of this attempt are stopped by the cancellation but not waited for: the next attempt can start before they exit.
+- An error of `Shutdown` without a panic is the warning `close remote: …`; it does not fail the attempt and causes no retry. Only a panic of `Shutdown` fails an attempt that was successful before.
+  - If the attempt already failed, its error stays that error and the panic of `Shutdown` is visible only in the warning `close remote: …`.
+  - With a panic in `Shutdown` the token file keeps the token saved before `Shutdown`: a token refresh inside `Shutdown` itself is lost.
+- The token is saved after an error, a cancellation and a panic of an attempt. A failed save is a warning of the report and a record `rclone token save failed` (`warn`, field `error`).
+- On a failed run every other warning is a record `rclone warning` (`warn`, field `warning`).
+- The masks are the whole value of each secret.
+  - For the OAuth token (JSON) they also include the non-empty values of its `access_token` and `refresh_token`, for the token of the secrets and the one of the token file.
+  - The token that an attempt reads from the file is added to the masks of the records of rclone from that attempt on.
+- The parameters `access_token`, `refresh_token` and `token` of an address are always hidden: the value of the form `<name>=<value>` is replaced with `***` whatever the masks are.
+  - The value ends before `&`, a space, a quote or the end of the text; the replacement applies to the error texts and to the records `rclone output` before the masks apply.
+  - This includes the token that a backend refreshed during the run.
+- Limits:
+  - Idle HTTP connections of backends live up to 60 s.
+  - The background OAuth refresh of some backends after `Shutdown` is not waited for.
+  - A token that a backend refreshed during an attempt is not masked outside the parameters of an address in the records of rclone and in the error texts of this attempt.
+    - The masks of its fields are added from the next attempt that reads the token file.
+
+### rclone in the process
+
+`backup` sets rclone up once before the collection, only when the configuration has a source of the type `rclone`. A failed setup is the error of every `rclone` source of the run, and the other sources are collected. `config validate`, `--dry-run` and the other commands do not set rclone up. The setup:
+
+- keeps the config of rclone only in memory: `~/.config/rclone` is neither read nor written;
+- notes that rclone reads `RCLONE_*` in its own init, before mega-doub can remove them: a wrong value gives a line in the standard error, and `RCLONE_FILTER_FROM=-` makes rclone read the standard input;
+- removes every `RCLONE_*` from the environment of mega-doub and loads all the global options of rclone again with their defaults, so the work of the sources does not depend on these variables;
+  - The record `rclone environment removed` at the level `debug` has the field `variables` with their names, without the values.
+- puts the cache of the backend `iclouddrive` at its default place into the directory `mega-doub-rclone-<random>` in `TMPDIR`;
+  - It is made only when the backend needs it, used only by this run and left in `TMPDIR` when mega-doub ends.
+- leaves SIGINT and SIGTERM to mega-doub: rclone does not end the process on them; on Unix the accounting of rclone catches SIGUSR2 and switches `bwlimit` off and on, so SIGUSR2 does not end mega-doub either;
+- shares the limits `bwlimit`, `tpslimit` and `tpslimit_burst` between all the sources of the process;
+  - The record `rclone limits` at the level `info` has them as rclone prints and applies them: `1M` is `1Mi`, and `tpslimit_burst` is at least 1 while `tpslimit` is above 0.
+
+The level of rclone follows `log_level` of mega-doub: `debug` shows all the output of rclone, including its verbose output such as a line for every copied file; `info` shows its notices, warnings and errors, `warn` its warnings and errors, `error` its errors only.
+
+Every source of the type `rclone` runs in a session of its own, in parallel with the other sources. The flags of a source do not change `log_level`, `max_stats_groups`, `partial_suffix` (always `.part`), `inplace` (always off) and the limits, which mega-doub sets itself; `retries`, `low_level_retries`, `transfers` and `checkers` below 1 become 1.
+
+A line of rclone becomes the record `rclone output` with the fields `target` and `source` of its source and `rclone_level`, the level of rclone: `debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert` or `emergency`. The field `level` is the level of the record itself.
+
+The record has `object`, the file or the storage of the line, when the line has one, and `text`. Its level is `debug` for `debug`, `info` for `info` and `notice`, `warn` for `warning` and `error` for the rest. The secrets of the source are replaced with `***` in `object` and `text`.
+
+A line that belongs to no running source, such as one of a background job, gets `target` and `source` of the only running source, a late line of a finished source included. With none or several running sources it has neither field. The secrets of all the sources of the run are replaced in it.
+
+While a source runs, the record `rclone stats` at the level `info` comes once a minute with the fields `transferred_files`, `transferred_bytes`, `checks`, `deletes` and `errors`.
 
 ## Hooks
 
@@ -1205,4 +1466,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd alvistack askpass awk basebackup bashopts cdpath chown cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy gotestsum groupmap gssencmode hubic inplace isready keepalive keygen ldflags lipa mapfile minio minios mktemp msgs2stderr noexec nopasswd odb passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus publickey receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
+<!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv subtests sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
@@ -353,6 +354,7 @@ func Test_handle_resolveExample(t *testing.T) {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	rclone.Register()
 	loaded, err := config.Load(example)
 	if err != nil {
 		t.Fatal(err)
@@ -372,8 +374,8 @@ func Test_handle_resolveExample(t *testing.T) {
 			if got != 0 {
 				t.Errorf("cli.Execute() = %v, want 0: %s", got, stderr)
 			}
-			if !strings.Contains(stderr, `msg="secrets resolved" count=6`) {
-				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=6", stderr)
+			if !strings.Contains(stderr, `msg="secrets resolved" count=8`) {
+				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=8", stderr)
 			}
 		})
 	}
