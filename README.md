@@ -95,8 +95,9 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 The workflow `build` has two stages: `checks`, then `build`.
 
-- `checks` runs seven jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
+- `checks` runs eight jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
   - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` runs `sudo scripts/tests/podman.sh` first.
+  - Each job has its own `timeout-minutes`; `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
 - `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
   - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
   - A scheduled run builds without publishing.
@@ -104,7 +105,7 @@ The workflow `build` has two stages: `checks`, then `build`.
 #### CI scripts
 
 - `scripts/tests/binary-checks.sh <check>…` builds the platform of `go env GOOS` and `GOARCH` with `build.sh --no-archive`, then runs the checks in the given order and stops at the first failure.
-  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
+  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
   - An empty list or an unknown check ends with the code `2` before the build.
   - The Google Drive key is not passed to the build and to `smoke`.
 - `scripts/build.sh [--no-archive] [<os>/<arch>…]` builds the given platforms of its list, or all of them without arguments. With `--no-archive` it prints the paths of the binaries and makes no archives.
@@ -128,7 +129,7 @@ A platform added to `scripts/build.sh` must be added to one of the five groups o
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files` and `postgres`; `all` and a run without an argument run all five. The workflow runs a job per scenario, see [CI](#ci).
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres` and `rclone`; `all` and a run without an argument run all six. The workflow runs a job per scenario, see [CI](#ci).
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -158,7 +159,7 @@ duplicacy ignores a failed search of the shared drive and goes on with its name,
 
 The workflow runs the tests once a week by `schedule` as well: the key is used, so the key of a service account does not look unused to Google, and the key and its rights are checked; the runs do not extend the refresh token of an OAuth key. In a public repository GitHub disables `schedule` after 60 days without activity in the repository; it is enabled again on the tab Actions.
 
-For `rustfs` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
+For `rustfs`, `rclone` and `all` the script starts rustfs in the background with one data directory in its temporary directory, on a random free port of `127.0.0.1`, with fake keys new at every run and the console off.
 
 The script waits up to 60 s for `/health/ready` of rustfs, without a proxy. On a normal end, an error, `HUP`, `INT`, `TERM` and `q` at a pause it stops rustfs and removes its data directory; after `SIGKILL` rustfs and the directory `mega-doub-it.*` in `${RUNNER_TEMP:-/tmp}` stay. The end of the log of rustfs is printed when rustfs does not start or stops during the tests.
 
@@ -166,7 +167,19 @@ Both kinds of prune are checked: a prune of mega-doub that finds nothing to dele
 
 The test `TestFiles`, run by `files` on Linux only, collects a tree of about 14 MB with the `files` sources of a `local` target and of an `ssh` target, backs it up into a storage in a local directory and restores the revisions with the patched CLI only. It checks the order of the hooks, the renewal, the fail-closed ends of the freeze window, the recovery of the markers after `SIGKILL` and an extra entry of the copy directory.
 
-The `ssh` target reaches an `sshd` of the current user that the test starts with new keys in its temporary directory on a free port of `127.0.0.1`. The test stops it at its end, and the exit of the test binary, also after `-timeout`, kills it. The program is `MEGA_DOUB_IT_SSHD`, `/usr/sbin/sshd` by default. Without it, `rsync`, `ssh` or `ssh-keygen` the test is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
+The `ssh` target reaches an `sshd` of the current user that the test starts with new keys in its temporary directory on a free port of `127.0.0.1`; it also serves the subsystem `sftp` with `internal-sftp`, which `TestRclone` uses. The test stops it at its end, and the exit of the test binary, also after `-timeout`, kills it.
+
+The program of `sshd` is `MEGA_DOUB_IT_SSHD`, `/usr/sbin/sshd` by default. Without it, `rsync`, `ssh` or `ssh-keygen` the test `TestFiles` is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
+
+The test `TestRclone`, run by `rclone` on Linux only, backs up `rclone` sources of a `local` target into a storage in a local directory and restores the revisions with the patched CLI only. The S3 remote is a new bucket of the rustfs of the script with `provider: Other`; the `sftp` remote is a directory behind the `sshd` of the test.
+
+The key of the `sftp` remote is a new ECDSA key in PEM with a passphrase, in `remote.secrets` as `key_pem` and `key_file_pass`. The subtests check a second backup that transfers nothing, a changed object copied again and a removed one gone from the next revision, nested keys, a key with a space and Unicode, the filters of both syntaxes and `sftp`; their revisions are restored and compared with the objects.
+
+Two sources slowed by `bwlimit_file` run in parallel with `log_level: debug`: their copies run at the same time, so partial files of both are in the copy at one moment; their records `rclone output` with a source carry their own `target`, `source` and objects, no record holds a secret of the other source, also obscured, and the test logs the share of records without a source.
+
+A remote on a closed port fails after the attempts of a short `global.retry` while the other source is collected, with the code `1`. `SIGINT` during a copy slowed by `bwlimit` gives the code `4` and the record `interrupted`, and the hook `post` of the source runs.
+
+Without `ssh-keygen`, `sshd` or the variables of the script `TestRclone` is skipped, with `GITHUB_ACTIONS=true` it fails. It has no demo output or stops.
 
 The binary comes from `MEGA_DOUB_BIN`, an absolute path, or the test builds it. The script takes `GOPROXY` and `GONOSUMDB` from `scripts/module-proxy.sh`, the CLIs and rustfs from `scripts/tests/integration-tools.sh`, which downloads them once into `${RUNNER_TEMP:-/tmp}/mega-doub-it-tools` and checks their SHA256 at every run.
 
@@ -174,7 +187,7 @@ The output goes through gotestsum in the format `testdox`, or `github-actions` w
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored.
 
-With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
+With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
 The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
@@ -199,6 +212,7 @@ MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)" \
   scripts/tests/integration.sh gdrive
 scripts/tests/integration.sh postgres
+scripts/tests/integration.sh rclone
 ```
 
 ### PostgreSQL stand
@@ -1452,4 +1466,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
-<!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
+<!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv subtests sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
