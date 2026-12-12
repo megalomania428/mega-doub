@@ -36,19 +36,21 @@ jobs:
       matrix:
         include:
           - check: go
-            timeout: 26
+            timeout: 15
           - check: smoke
             timeout: 17
           - check: local
             timeout: 21
           - check: rustfs
             timeout: 21
+          - check: rclone
+            timeout: 10
           - check: files
             timeout: 20
           - check: postgres
-            timeout: 44
+            timeout: 15
           - check: gdrive
-            timeout: 38
+            timeout: 25
     steps:
       - uses: actions/checkout@v7
         with:

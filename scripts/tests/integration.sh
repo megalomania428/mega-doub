@@ -8,11 +8,13 @@ set -euo pipefail
 #   files: a collection with the files source over the local sshd of the test;
 #   postgres: the stand of PostgreSQL servers in rootless podman, whose client programs
 #     run in the container of the server of the same version;
-#   all, the default: the five scenarios above.
+#   rclone: the rclone sources on the rustfs of the script and on the sftp of the local
+#     sshd of the test;
+#   all, the default: the six scenarios above.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then
   echo 'integration.sh: at most one argument:' \
-    'local, rustfs, gdrive, files, postgres or all' >&2
+    'local, rustfs, rclone, gdrive, files, postgres or all' >&2
   exit 2
 fi
 storage="all"
@@ -26,6 +28,9 @@ local)
 rustfs)
   tests='^(Test_.*|TestRustfs)$'
   ;;
+rclone)
+  tests='^(Test_.*|TestRclone.*)$'
+  ;;
 files)
   tests='^(Test_.*|TestFiles)$'
   ;;
@@ -33,14 +38,15 @@ postgres)
   tests='^(Test_.*|TestPostgres.*)$'
   ;;
 all)
-  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles|TestPostgres.*)$'
+  tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles|TestPostgres.*'
+  tests+='|TestRclone.*)$'
   ;;
 gdrive)
   tests='^(Test_.*|TestGoogleDrive)$'
   ;;
 *)
   echo "integration.sh: unknown scenario [${storage}]," \
-    'want local, rustfs, gdrive, files, postgres or all' >&2
+    'want local, rustfs, rclone, gdrive, files, postgres or all' >&2
   exit 2
   ;;
 esac
@@ -225,7 +231,7 @@ start_rustfs() {
   rustfs_tail 'rustfs did not start in three attempts'
   exit 1
 }
-if [[ "${storage}" == 'rustfs' || "${storage}" == 'all' ]]; then
+if [[ "${storage}" =~ ^(rustfs|rclone|all)$ ]]; then
   # The keys are fake and new at every run; rustfs wants at least 3 and 8 bytes.
   rustfs_id="fake-${RANDOM}${RANDOM}"
   rustfs_secret="fake-${RANDOM}${RANDOM}${RANDOM}${RANDOM}"
@@ -264,11 +270,11 @@ if [[ "${GITHUB_ACTIONS:-}" == 'true' ]]; then
 fi
 # MEGA_DOUB_IT_DEMO=1 also shows the output of mega-doub on the terminal.
 # MEGA_DOUB_IT_PAUSE=1 also stops the tests of the storages at five points until next
-# and Enter, so they run without a timeout; files and postgres have no pauses and keep
-# the timeout.
+# and Enter, so they run without a timeout; files, postgres and rclone have no pauses
+# and keep the timeout.
 test_timeout='30m'
 case "${storage}" in
-files | postgres) ;;
+files | postgres | rclone) ;;
 *)
   if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' ]]; then
     test_timeout='0'

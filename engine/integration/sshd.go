@@ -3,7 +3,7 @@
 // Package integration is documented in manifest.go.
 package integration
 
-// cspell:ignore keygen pdeathsig pgid pgrp ppid procs setpgid sshd
+// cspell:ignore keygen pdeathsig pgid pgrp ppid procs setpgid sftp sshd
 
 import (
 	"errors"
@@ -158,6 +158,8 @@ func (s *sshServer) start(sshd, dir, hostKey, authorized string) error {
 		"StrictModes no",
 		"PasswordAuthentication no",
 		"LogLevel DEBUG1",
+		// sshd serves sftp itself, so the sftp remote of TestRclone needs no program.
+		"Subsystem sftp internal-sftp",
 	}, "\n") + "\n"
 	if err := os.WriteFile(config, []byte(text), 0o600); err != nil {
 		return err
