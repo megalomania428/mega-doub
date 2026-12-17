@@ -3,8 +3,8 @@
 // Package integration is documented in manifest.go.
 package integration
 
-// cspell:ignore bwlimit doub duplicacy ecdsa keygen rclone rustfs sftp sshd subtests
-// cspell:ignore пробел пробелом юникод файл
+// cspell:ignore bwlimit doub duplicacy ecdsa keygen nolint rclone rustfs sftp sshd
+// cspell:ignore subtests пробел пробелом юникод файл
 
 import (
 	"bytes"
@@ -27,9 +27,17 @@ import (
 	"testing"
 	"time"
 
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws/session"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/rclone/rclone/fs/config/obscure"
 )

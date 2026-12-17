@@ -2,7 +2,7 @@
 
 package integration
 
-// cspell:ignore doub duplicacy rustfs
+// cspell:ignore doub duplicacy nolint rustfs
 
 import (
 	"fmt"
@@ -10,9 +10,17 @@ import (
 	"testing"
 	"time"
 
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws/credentials"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws/session"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/service/s3"
 )
 
