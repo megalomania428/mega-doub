@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # cspell:ignore aardvark alvistack containernetworking downloadcontent fsSLm graphroot
 # cspell:ignore keyrings netavark noninteractive opensuse passt buildah uidmap xUbuntu
-# Prepares a runner of GitHub Actions for the PostgreSQL stand of integration.sh and
-# runs as root: podman from the repository of alvistack, as podman.sh of the repository
-# container-images does. The client programs of PostgreSQL run in the containers of the
-# stand, so none is installed.
+# Prepares a runner of GitHub Actions for the PostgreSQL and MongoDB stands of
+# integration.sh and runs as root: podman from the repository of alvistack, as podman.sh
+# of the repository container-images does. The client programs of PostgreSQL and MongoDB
+# run in the containers of the stands, so none is installed.
 set -euo pipefail
 if [[ "${EUID}" -ne 0 ]]; then
   echo 'podman.sh: run it as root, such as with sudo' >&2
