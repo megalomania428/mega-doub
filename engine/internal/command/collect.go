@@ -100,18 +100,30 @@ type collection struct {
 // prepare runs the steps of backup between the run lock and the session of the backup
 // and returns the exit code, 0 lets the backup go on.
 func (cl *collection) prepare(ctx context.Context) int {
-	// The post hooks of the previous runs go before anything that may fail here, so that
-	// no target stays frozen.
-	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
-		return code
-	}
 	sr := cl.sr
 	c := sr.loaded.Config
 	dir, err := filepath.Abs(c.Global.CopyDir)
-	if err == nil {
-		err = os.MkdirAll(dir, 0o700)
-	}
 	if err != nil {
+		return sr.failed(ctx, stepFailure{operation: operationBackup,
+			err: fmt.Errorf("prepare copy directory: %w", err)})
+	}
+	// The recovery of the freezes, the runner and its scan see the copy directory as the
+	// preparation and duplicacy do: absolute and cleaned.
+	cfg := *c
+	cfg.Global.CopyDir = dir
+	// One local transport serves the recovery of the freezes and the sources and the
+	// freezers of the collection.
+	local := transport.NewLocal()
+	// The freezes and then the post hooks of the previous runs go before anything else
+	// that may fail here, as Thaw goes before post, so that no source and no target stays
+	// frozen.
+	if code := cl.markers.recoverFreezes(ctx, &cfg, local); code != model.ExitOK {
+		return code
+	}
+	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
+		return code
+	}
+	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return sr.failed(ctx, stepFailure{operation: operationBackup,
 			err: fmt.Errorf("prepare copy directory: %w", err)})
 	}
@@ -128,18 +140,13 @@ func (cl *collection) prepare(ctx context.Context) int {
 	probe.Close()
 	// The masks of the session stay after Close.
 	mask := func(s string) string { return probe.ErrorText(errors.New(s)) }
-	// The runner and its scan see the copy directory as the preparation and duplicacy
-	// do: absolute and cleaned.
-	cfg := *c
-	cfg.Global.CopyDir = dir
-	// One local transport serves the sources and the freezers of the collection. The
-	// freezers get the logger of the command without target and source: the wrapper
+	// The freezers get the logger of the command without target and source: the wrapper
 	// adds both fields itself.
-	local := transport.NewLocal()
 	wrap := guards.Wrapper(&cfg,
 		guards.WithOptions(hook.WithLogger(sr.logger), hook.WithRetry(sr.loaded.Retry)),
 		guards.WithLogger(sr.logger), guards.WithSecrets(sr.resolver),
-		guards.WithLocalTransport(local), guards.WithBlocked(cl.markers.left...))
+		guards.WithLocalTransport(local), guards.WithBlocked(cl.markers.left...),
+		guards.WithFrozen(cl.markers.frozen...))
 	// rclone is set up once for the process with the limits of all the rclone sources. A
 	// failed setup fails only the rclone sources: their rclonex.Open returns its error.
 	if hasRclone(c) {

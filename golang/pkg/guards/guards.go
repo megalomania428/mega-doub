@@ -1,7 +1,8 @@
 // Package guards connects the hooks of the configuration to the runner: Wrapper runs
 // the scopes of the targets and the sources between their hooks with the guards of
 // package hook and freezes the sources with the freezers of their hooks.freeze,
-// RecoveryFactory gives hook.Recover the transports of the targets.
+// RecoveryFactory gives hook.Recover the transports of the targets and FreezerFactory
+// gives hook.RecoverFreezes the freezers of the sources.
 package guards
 
 import (
@@ -24,9 +25,19 @@ import (
 // ErrNotRecovered fails a target with a marker that the recovery has left.
 var ErrNotRecovered = errors.New("post of a previous run is not recovered")
 
-// ErrUnknownTarget is the error of RecoveryFactory for a target that the configuration
-// does not have.
+// ErrUnknownTarget is the error of RecoveryFactory and FreezerFactory for a target that
+// the configuration does not have.
 var ErrUnknownTarget = errors.New("unknown target")
+
+// ErrUnknownSource is the error of FreezerFactory for a source that its target in the
+// configuration does not have.
+var ErrUnknownSource = errors.New("unknown source")
+
+// ErrNoFreeze is the error of FreezerFactory for a source without hooks.freeze.
+var ErrNoFreeze = errors.New("freezer is not configured")
+
+// ErrFreezeNotRecovered fails a source with a freeze marker that the recovery has left.
+var ErrFreezeNotRecovered = errors.New("freeze of a previous run is not recovered")
 
 var (
 	// errNoFreezerConfig is the cause of the failure of a hooks.freeze without the
@@ -54,6 +65,7 @@ type Option func(*options)
 type options struct {
 	guard   []hook.Option
 	blocked []string
+	frozen  []hook.Scope
 	logger  *slog.Logger
 	secrets secret.Resolver
 	local   transport.Transport
@@ -73,6 +85,14 @@ func WithOptions(opts ...hook.Option) Option {
 func WithBlocked(targets ...string) Option {
 	return func(o *options) {
 		o.blocked = append(o.blocked, targets...)
+	}
+}
+
+// WithFrozen adds the scopes of the sources whose freeze markers the recovery has left:
+// Wrapper fails them with ErrFreezeNotRecovered before their hooks and their work.
+func WithFrozen(scopes ...hook.Scope) Option {
+	return func(o *options) {
+		o.frozen = append(o.frozen, scopes...)
 	}
 }
 
@@ -106,20 +126,28 @@ func WithLocalTransport(tr transport.Transport) Option {
 // the guards of its sources take the variables and the masks of.
 type targetKey struct{}
 
+// frozenKey names a source with a freeze marker that the recovery has left.
+type frozenKey struct {
+	target string
+	source string
+}
+
 // wrapper builds the guards of the scopes of the configuration cfg.
 type wrapper struct {
 	cfg     *config.Config
 	opts    options
 	blocked map[string]bool
+	frozen  map[frozenKey]bool
 }
 
 // Wrapper returns the wrapper of the runner for the configuration c. A blocked target
-// fails with ErrNotRecovered. A scope with hooks runs its work inside a guard with the
-// markers in MarkerDir; the guard of a source starts with the variables and the masks
-// that the hooks of its target have set by then. The guard of a source with
-// hooks.freeze freezes it with the freezer of the provider of hooks.freeze; a freezer
-// that cannot be built fails the source before its hooks and its work. A scope without
-// pre, renew, post and freeze runs its work directly, without a release function.
+// fails with ErrNotRecovered, a frozen source with ErrFreezeNotRecovered. A scope with
+// hooks runs its work inside a guard with the markers in MarkerDir; the guard of a source
+// starts with the variables and the masks that the hooks of its target have set by
+// then. The guard of a source with hooks.freeze freezes it with the freezer of the
+// provider of hooks.freeze; a freezer that cannot be built fails the source before its
+// hooks and its work. A scope without pre, renew, post and freeze runs its work
+// directly, without a release function.
 func Wrapper(c *config.Config, opts ...Option) run.Wrapper {
 	var o options
 	for _, opt := range opts {
@@ -127,9 +155,13 @@ func Wrapper(c *config.Config, opts ...Option) run.Wrapper {
 			opt(&o)
 		}
 	}
-	w := &wrapper{cfg: c, opts: o, blocked: map[string]bool{}}
+	w := &wrapper{cfg: c, opts: o, blocked: map[string]bool{},
+		frozen: map[frozenKey]bool{}}
 	for _, name := range o.blocked {
 		w.blocked[name] = true
+	}
+	for _, s := range o.frozen {
+		w.frozen[frozenKey{target: s.Target, source: s.Source}] = true
 	}
 	return w.wrap
 }
@@ -163,15 +195,13 @@ func (w *wrapper) target(ctx context.Context, scope run.Scope, work run.Work) er
 
 // source runs the work of the source of scope inside its guard.
 func (w *wrapper) source(ctx context.Context, scope run.Scope, work run.Work) error {
+	if w.frozen[frozenKey{target: scope.Target, source: scope.Source}] {
+		return ErrFreezeNotRecovered
+	}
 	t := w.find(scope.Target)
 	var hooks *config.Hooks
 	if t != nil {
-		for _, s := range t.Sources {
-			if s.SourceID() == scope.Source {
-				hooks = s.SourceHooks()
-				break
-			}
-		}
+		hooks, _ = sourceHooks(t, scope.Source)
 	}
 	if !hooks.Active() {
 		return work(ctx, nil)
@@ -199,26 +229,9 @@ func (w *wrapper) source(ctx context.Context, scope run.Scope, work run.Work) er
 // built returns buildError and, with the logger of WithLogger, writes freezer failed
 // with the phase freeze.
 func (w *wrapper) freezer(scope run.Scope, fc *config.Freeze) (hook.Freezer, error) {
-	var logger *slog.Logger
-	if w.opts.logger != nil {
-		logger = w.opts.logger.With(logging.KeyTarget, scope.Target,
-			logging.KeySource, scope.Source)
-	}
-	var name string
-	var f hook.Freezer
-	err := errNoFreezerConfig
-	if fc.Config != nil {
-		name = fc.Config.FreezerProvider()
-		f, err = hook.BuildFreezer(name, hook.WithFreezerConfig(fc.Config),
-			hook.WithFreezerDir(scope.Dir), hook.WithFreezerTransport(scope.Transport),
-			hook.WithFreezerLogger(logger),
-			hook.WithFreezerLabel(label(w.cfg.Global.Instance, scope.RunID)),
-			hook.WithFreezerResolver(w.opts.secrets),
-			hook.WithFreezerLocalTransport(w.opts.local))
-		if err == nil && isNil(f) {
-			err = errNoFreezer
-		}
-	}
+	logger := w.opts.scopeLogger(scope.Target, scope.Source)
+	name, f, err := w.opts.buildFreezer(fc, scope,
+		label(w.cfg.Global.Instance, scope.RunID), logger)
 	if err == nil {
 		return f, nil
 	}
@@ -227,6 +240,34 @@ func (w *wrapper) freezer(scope run.Scope, fc *config.Freeze) (hook.Freezer, err
 			err.Error())
 	}
 	return nil, &buildError{name: name, err: err}
+}
+
+// scopeLogger returns the logger of WithLogger with the fields target and source, nil
+// without it.
+func (o options) scopeLogger(target, source string) *slog.Logger {
+	if o.logger == nil {
+		return nil
+	}
+	return o.logger.With(logging.KeyTarget, target, logging.KeySource, source)
+}
+
+// buildFreezer builds the freezer of fc for the source of scope with the label and the
+// logger and returns the name of its provider, empty without the configuration of the
+// provider. A provider that builds no freezer and no error gives errNoFreezer.
+func (o options) buildFreezer(fc *config.Freeze, scope run.Scope, freezeLabel string,
+	logger *slog.Logger) (string, hook.Freezer, error) {
+	if fc.Config == nil {
+		return "", nil, errNoFreezerConfig
+	}
+	name := fc.Config.FreezerProvider()
+	f, err := hook.BuildFreezer(name, hook.WithFreezerConfig(fc.Config),
+		hook.WithFreezerDir(scope.Dir), hook.WithFreezerTransport(scope.Transport),
+		hook.WithFreezerLogger(logger), hook.WithFreezerLabel(freezeLabel),
+		hook.WithFreezerResolver(o.secrets), hook.WithFreezerLocalTransport(o.local))
+	if err == nil && isNil(f) {
+		err = errNoFreezer
+	}
+	return name, f, err
 }
 
 // isNil reports whether f is nil or holds a nil value of a nilable type.
@@ -274,12 +315,28 @@ func (e *buildError) Is(target error) bool {
 
 // find returns the target named name, nil when the configuration does not have it.
 func (w *wrapper) find(name string) *config.Target {
-	for i := range w.cfg.Targets {
-		if w.cfg.Targets[i].Name == name {
-			return &w.cfg.Targets[i]
+	return findTarget(w.cfg, name)
+}
+
+// findTarget returns the target of c named name, nil when c does not have it.
+func findTarget(c *config.Config, name string) *config.Target {
+	for i := range c.Targets {
+		if c.Targets[i].Name == name {
+			return &c.Targets[i]
 		}
 	}
 	return nil
+}
+
+// sourceHooks returns the hooks of the source of t with the id id and whether t has
+// such a source; the hooks are nil for a source without them.
+func sourceHooks(t *config.Target, id string) (*config.Hooks, bool) {
+	for _, s := range t.Sources {
+		if s.SourceID() == id {
+			return s.SourceHooks(), true
+		}
+	}
+	return nil, false
 }
 
 // guardOptions returns the options of the guard of scope with the hooks h of a scope
@@ -324,11 +381,60 @@ func runtimeHook(h *config.Hook, every *config.Duration) hook.Hook {
 // target that c does not have gets ErrUnknownTarget.
 func RecoveryFactory(c *config.Config, build run.TransportFactory) hook.TransportFactory {
 	return func(ctx context.Context, target string) (transport.Transport, error) {
-		for i := range c.Targets {
-			if c.Targets[i].Name == target {
-				return build(ctx, c.Targets[i].TargetSettings)
-			}
+		if t := findTarget(c, target); t != nil {
+			return build(ctx, t.TargetSettings)
 		}
 		return nil, ErrUnknownTarget
+	}
+}
+
+// FreezerFactory returns the freezer factory of hook.RecoverFreezes for the
+// configuration c, whose copy_dir is absolute. The source of a freeze marker is looked
+// up by the name of its target and its id in c; its freezer is built from its
+// hooks.freeze as Wrapper builds it, with the directory <copy_dir>/<target>/<source>, the
+// transport of the target from build, the options WithLogger, WithSecrets and
+// WithLocalTransport and the label of the run that wrote the marker. A target, a source
+// and a hooks.freeze that c does not have give ErrUnknownTarget, ErrUnknownSource and
+// ErrNoFreeze. The function that the factory returns with a freezer closes the
+// transport.
+func FreezerFactory(c *config.Config, build run.TransportFactory,
+	opts ...Option) hook.FreezerFactory {
+	var o options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	return func(ctx context.Context, s hook.Scope) (hook.Freezer, func(), error) {
+		t := findTarget(c, s.Target)
+		if t == nil {
+			return nil, nil, ErrUnknownTarget
+		}
+		hooks, ok := sourceHooks(t, s.Source)
+		if !ok {
+			return nil, nil, ErrUnknownSource
+		}
+		if hooks == nil || hooks.Freeze == nil {
+			return nil, nil, ErrNoFreeze
+		}
+		tr, err := build(ctx, t.TargetSettings)
+		if err != nil {
+			return nil, nil, err
+		}
+		if tr == nil {
+			return nil, nil, errors.New("transport factory returned no transport")
+		}
+		closeTransport := func() {
+			_ = tr.Close()
+		}
+		scope := run.Scope{RunID: s.RunID, Target: s.Target, Source: s.Source,
+			Dir: filepath.Join(c.Global.CopyDir, s.Target, s.Source), Transport: tr}
+		_, f, err := o.buildFreezer(hooks.Freeze, scope, label(s.Instance, s.RunID),
+			o.scopeLogger(s.Target, s.Source))
+		if err != nil {
+			closeTransport()
+			return nil, nil, err
+		}
+		return f, closeTransport, nil
 	}
 }

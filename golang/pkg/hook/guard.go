@@ -74,7 +74,8 @@ func WithPost(h Hook) Option {
 
 // WithMarkerDir sets the directory of the markers. A guard with the pre and the post hook
 // keeps the marker of its scope there from before pre until a successful post; without
-// the option or one of the two hooks there is no marker. The directory must be on a file
+// the option or one of the two hooks there is no such marker. A Recoverer freezer keeps
+// its freeze marker there too. The directory must be on a file
 // system with hard links: the first publication of a marker is os.Link, so without them
 // every Do with a marker fails on the first write. A marker stores the set and mask
 // values of the hooks as plain text in a file with the mode 0600, so the directory
@@ -193,6 +194,11 @@ type Guard struct {
 
 	// marker is nil without a marker.
 	marker *marker
+
+	// freezeMarker is the path of the freeze marker, empty without it.
+	freezeMarker string
+	// freezeWritten is when Do wrote the freeze marker.
+	freezeWritten time.Time
 }
 
 // NewGuard returns a guard with opts. A problem of a hook is an error.
@@ -248,6 +254,10 @@ func NewGuard(opts ...Option) (*Guard, error) {
 		}
 		mark = &marker{path: markerPath(o.markerDir, o.scope.Target, o.scope.Source)}
 	}
+	freezeMark, err := freezeMarkerOf(o)
+	if err != nil {
+		return nil, err
+	}
 	if o.local == nil {
 		o.local = transport.NewLocal()
 	}
@@ -263,7 +273,8 @@ func NewGuard(opts ...Option) (*Guard, error) {
 		return m == ""
 	})
 	return &Guard{opts: o, logger: logger, holdLimit: defaultHoldLimit,
-		vars: map[string]string{}, masks: masks, marker: mark}, nil
+		vars: map[string]string{}, masks: masks, marker: mark,
+		freezeMarker: freezeMark}, nil
 }
 
 // Vars returns a copy of the variables that the hooks of the scope set.
@@ -310,6 +321,14 @@ type Work func(ctx context.Context, release func(context.Context) error) error
 // With a marker Do first writes it; an existing marker or a failed write ends Do without
 // pre and post. A successful post removes the marker, a failed one leaves it.
 //
+// With the directory of the markers and a freezer that is a Recoverer, Do starts with
+// Recover for a freeze marker that an earlier run left: a success removes the marker and
+// writes freezer recovered, a failure writes freezer recovery failed, keeps the marker
+// and ends Do before the marker of the hooks, pre and post. Right before Freeze Do
+// writes the freeze marker, and a failed write fails as Freeze does. A successful Thaw
+// removes the freeze marker, a failed Thaw leaves it, and a failed Freeze runs Recover
+// at once: a success removes the marker, a failure leaves it.
+//
 // After pre the interval of renew is renew-every of pre, otherwise Every of the renew
 // hook. Freeze runs after the update of the marker and the checks of pre.
 //
@@ -355,6 +374,10 @@ func (g *Guard) Do(ctx context.Context, work Work) error {
 	if used {
 		return errors.New("guard is already used")
 	}
+	// A freeze that an earlier run left goes before the marker and pre of this one.
+	if err := g.recoverLeftFreeze(ctx); err != nil {
+		return err
+	}
 	if err := g.publishMarker(); err != nil {
 		return err
 	}
@@ -382,8 +405,16 @@ func (g *Guard) Do(ctx context.Context, work Work) error {
 		}
 	}
 	if f := g.opts.freezer; f != nil {
-		if err := f.Freeze(ctx); err != nil {
+		if err := g.writeFreezeMarker(); err != nil {
 			return g.result(g.freezerFailed(ctx, freezePhase, err), g.post(ctx))
+		}
+		if err := f.Freeze(ctx); err != nil {
+			err = g.freezerFailed(ctx, freezePhase, err)
+			// A failed Freeze may leave a freeze that outlives its connection.
+			if g.freezeMarker != "" {
+				err = errors.Join(err, g.recoverFailedFreeze(ctx))
+			}
+			return g.result(err, g.post(ctx))
 		}
 		// The window opens at the end of Freeze, before its record.
 		start = time.Now()
@@ -445,7 +476,7 @@ const (
 )
 
 // thaw runs Thaw of the freezer, if there is one, under ctx and writes its record; the
-// window opened at start.
+// window opened at start. A successful Thaw removes the freeze marker.
 func (g *Guard) thaw(ctx context.Context, start time.Time) error {
 	f := g.opts.freezer
 	if f == nil {
@@ -457,7 +488,7 @@ func (g *Guard) thaw(ctx context.Context, start time.Time) error {
 	}
 	g.logger.Info("freezer thawed", "provider", f.Name(), "freeze_ms",
 		frozenFor.Milliseconds())
-	return nil
+	return g.removeFreezeMarker()
 }
 
 // freezerFailed returns the error of the freezer in phase with the masks in force
