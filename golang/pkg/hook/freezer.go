@@ -30,6 +30,22 @@ type Freezer interface {
 	Thaw(ctx context.Context) error
 }
 
+// Recoverer is implemented by a Freezer whose freeze outlives the connection that took
+// it, such as a lock that a server keeps until it is released. Recover releases a
+// freeze that Freeze of the provider may have left, in another process or after a
+// failed Freeze in this one, without a Freeze before it. It releases only what Freeze of
+// the provider takes, does nothing and returns nil without such a freeze, and its errors
+// hold no secrets. It finds the freeze by the resource of the source, not by the label:
+// the freeze of an earlier run has its label, the freezer of a guard has the label of the
+// current run.
+//
+// With the directory of the markers a guard keeps the freeze marker of such a freezer
+// from before Freeze until a successful Thaw; RecoverFreezes and the next Do of the
+// source call Recover for a marker that stays.
+type Recoverer interface {
+	Recover(ctx context.Context) error
+}
+
 // FreezerParams holds what a freezer is built with. The parts of the providers add their
 // own fields and options. No field has a default: a provider checks the fields that it
 // requires.
