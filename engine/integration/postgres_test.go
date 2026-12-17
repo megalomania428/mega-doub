@@ -71,11 +71,11 @@ var pgLibpqVars = []string{"PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUS
 // integration.sh; copies of clusters are left out.
 func TestPostgresStand(t *testing.T) {
 	s := newPgStand(t)
-	s.timings = &pgTimings{slowest: map[int]pgTiming{}}
+	s.timings = &serverTimings[int]{slowest: map[int]serverTiming{}}
 	summary := os.Getenv("MEGA_DOUB_IT_SUMMARY")
 	// A cleanup of the test runs after its parallel subtests have ended.
 	t.Cleanup(func() {
-		writePgSummary(t, summary, pgSummaryLine(s.versions, s.timings.times()))
+		writeSummary(t, summary, pgSummaryLine(s.versions, s.timings.times()))
 	})
 	for _, version := range s.versions {
 		t.Run(fmt.Sprintf("pg%d", version), func(t *testing.T) {
@@ -132,7 +132,7 @@ func requireGone(t *testing.T, s *pgStand, name string) {
 }
 
 // podmanLog returns the whole log of the container of c and whether podman ended in
-// the timeout: a hung podman cannot hold the test for more than timeout and pgWaitDelay.
+// the timeout: a hung podman cannot hold the test for more than timeout and waitDelay.
 func podmanLog(t *testing.T, c *pgCluster, timeout time.Duration) (string, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -151,14 +151,14 @@ func podmanLog(t *testing.T, c *pgCluster, timeout time.Duration) (string, bool)
 }
 
 // waitLog reads the log of the container of c until it has the line with want, which
-// a server can write after the client got its answer, for up to wait and pgWaitDelay
+// a server can write after the client got its answer, for up to wait and waitDelay
 // of a hung podman. It returns the last log and whether it has want.
 func waitLog(t *testing.T, c *pgCluster, want string, wait time.Duration) (string, bool) {
 	t.Helper()
 	deadline := time.Now().Add(wait)
 	var log string
 	for {
-		timeout := min(pgLogsTimeout, time.Until(deadline))
+		timeout := min(logsTimeout, time.Until(deadline))
 		if out, ok := podmanLog(t, c, timeout); ok {
 			if log = out; strings.Contains(log, want) {
 				return log, true
@@ -263,7 +263,7 @@ func requireNoRolePassword(t *testing.T, c *pgCluster) {
 						t.Fatal("CREATE ROLE succeeds in a read-only transaction")
 					}
 					if msg := err.Error(); strings.Contains(msg, c.rolePassword) ||
-						strings.Contains(msg, pgSecretMask) || strings.Contains(msg, "LINE 1") {
+						strings.Contains(msg, secretMask) || strings.Contains(msg, "LINE 1") {
 						t.Errorf("error of CREATE ROLE has the password or its statement: %s",
 							c.redact(msg))
 					}
@@ -276,12 +276,12 @@ func requireNoRolePassword(t *testing.T, c *pgCluster) {
 				log, ok := waitLog(t, c, marker, pgLogWait)
 				if !ok {
 					t.Fatalf("no end marker in the log of %s:\n%s", c.name,
-						c.redact(lastLines(log, pgLogLines)))
+						c.redact(lastLines(log, logLines)))
 				}
 				_, current, _ := strings.Cut(log, begin)
 				if fail && !strings.Contains(current, "read-only transaction") {
 					t.Errorf("no failure of CREATE ROLE in the log of %s:\n%s", c.name,
-						c.redact(lastLines(log, pgLogLines)))
+						c.redact(lastLines(log, logLines)))
 				}
 				if strings.Contains(log, c.rolePassword) {
 					t.Errorf("the log of %s has the password of a role", c.name)
@@ -306,9 +306,9 @@ func randomPgRole(user string) string {
 func testPostgresStand(t *testing.T, s *pgStand, version int) {
 	c := s.start(t, version, true)
 	label := `{{index .Config.Labels "%s"}}`
-	ctx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	owner := text(t, s.podmanCmd(ctx, "inspect", "--format",
-		fmt.Sprintf(label+" "+label+" "+label, pgLabelPID, pgLabelStart, pgLabelRun),
+		fmt.Sprintf(label+" "+label+" "+label, standLabelPID, standLabelStart, pgLabelRun),
 		c.name))
 	cancel()
 	// text trims the space before an empty label of the run.
@@ -316,7 +316,7 @@ func testPostgresStand(t *testing.T, s *pgStand, version int) {
 		s.run))
 	if owner != wantOwner {
 		t.Errorf("labels %s, %s and %s of %s differ from the process and the run of "+
-			"the test", pgLabelPID, pgLabelStart, pgLabelRun, c.name)
+			"the test", standLabelPID, standLabelStart, pgLabelRun, c.name)
 	}
 	if got := c.sql(t, "postgres", "SELECT current_user;\n"); got != s.user {
 		t.Errorf("user over the socket = %q, want %q", got, s.user)
@@ -462,7 +462,7 @@ func Test_waitLog(t *testing.T) {
 			if ok != tt.wantOK {
 				t.Errorf("waitLog() = %v, want %v", ok, tt.wantOK)
 			}
-			if limit := tt.args.wait + pgWaitDelay + 4*time.Second; time.Since(start) > limit {
+			if limit := tt.args.wait + waitDelay + 4*time.Second; time.Since(start) > limit {
 				t.Errorf("waitLog() took %s, want not more than %s", time.Since(start),
 					limit)
 			}
@@ -794,7 +794,7 @@ func Test_lastLines(t *testing.T) {
 func Test_pgSummaryLine(t *testing.T) {
 	type args struct {
 		versions []int
-		times    map[int]pgTiming
+		times    map[int]serverTiming
 	}
 	tests := []struct {
 		name string
@@ -803,7 +803,7 @@ func Test_pgSummaryLine(t *testing.T) {
 	}{
 		{
 			name: "every version",
-			args: args{versions: []int{15, 18}, times: map[int]pgTiming{
+			args: args{versions: []int{15, 18}, times: map[int]serverTiming{
 				15: {server: "15.20", run: 1234567890 * time.Nanosecond, ready: 2 * time.Second},
 				18: {server: "18.7", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
 			}},
@@ -811,14 +811,14 @@ func Test_pgSummaryLine(t *testing.T) {
 		},
 		{
 			name: "version without a cluster",
-			args: args{versions: []int{15, 16}, times: map[int]pgTiming{
+			args: args{versions: []int{15, 16}, times: map[int]serverTiming{
 				15: {server: "15.20", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
 			}},
 			want: "postgres servers: pg15 15.20 500ms + 1.5s, pg16 -",
 		},
 		{
 			name: "order of the versions",
-			args: args{versions: []int{18, 15}, times: map[int]pgTiming{
+			args: args{versions: []int{18, 15}, times: map[int]serverTiming{
 				15: {server: "15.20", run: 500 * time.Millisecond, ready: 1500 * time.Millisecond},
 				18: {server: "18.7", run: 2 * time.Second, ready: 3 * time.Second},
 			}},
@@ -835,42 +835,42 @@ func Test_pgSummaryLine(t *testing.T) {
 	}
 }
 
-func Test_pgTimings_note(t *testing.T) {
+func Test_serverTimings_note(t *testing.T) {
 	type noted struct {
 		version int
-		timing  pgTiming
+		timing  serverTiming
 	}
-	short := pgTiming{run: time.Second, ready: 2 * time.Second}
-	long := pgTiming{run: 5 * time.Second, ready: 3 * time.Second}
+	short := serverTiming{run: time.Second, ready: 2 * time.Second}
+	long := serverTiming{run: 5 * time.Second, ready: 3 * time.Second}
 	tests := []struct {
 		name  string
 		notes []noted
-		want  map[int]pgTiming
+		want  map[int]serverTiming
 	}{
 		{
 			name:  "short run after a long one",
 			notes: []noted{{18, long}, {18, short}},
-			want:  map[int]pgTiming{18: long},
+			want:  map[int]serverTiming{18: long},
 		},
 		{
 			name:  "long run after a short one",
 			notes: []noted{{18, short}, {18, long}},
-			want:  map[int]pgTiming{18: long},
+			want:  map[int]serverTiming{18: long},
 		},
 		{
 			name:  "versions do not affect each other",
 			notes: []noted{{15, long}, {18, short}},
-			want:  map[int]pgTiming{15: long, 18: short},
+			want:  map[int]serverTiming{15: long, 18: short},
 		},
 		{
 			name:  "no notes",
 			notes: nil,
-			want:  map[int]pgTiming{},
+			want:  map[int]serverTiming{},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := &pgTimings{slowest: map[int]pgTiming{}}
+			p := &serverTimings[int]{slowest: map[int]serverTiming{}}
 			for _, n := range tt.notes {
 				p.note(n.version, n.timing)
 			}
@@ -881,14 +881,14 @@ func Test_pgTimings_note(t *testing.T) {
 	}
 }
 
-func Test_pgTimings_times(t *testing.T) {
-	p := &pgTimings{slowest: map[int]pgTiming{}}
-	kept := pgTiming{run: time.Second, ready: 2 * time.Second}
+func Test_serverTimings_times(t *testing.T) {
+	p := &serverTimings[int]{slowest: map[int]serverTiming{}}
+	kept := serverTiming{run: time.Second, ready: 2 * time.Second}
 	p.note(18, kept)
 	got := p.times()
-	got[18] = pgTiming{run: time.Hour}
-	got[15] = pgTiming{run: time.Hour}
-	want := map[int]pgTiming{18: kept}
+	got[18] = serverTiming{run: time.Hour}
+	got[15] = serverTiming{run: time.Hour}
+	want := map[int]serverTiming{18: kept}
 	if again := p.times(); !maps.Equal(again, want) {
 		t.Errorf("times() after a change of the copy = %v, want %v", again, want)
 	}
@@ -1136,7 +1136,7 @@ func Test_checkPgImage(t *testing.T) {
 	}
 }
 
-func Test_pgRedact(t *testing.T) {
+func Test_redactSecrets(t *testing.T) {
 	type args struct {
 		s       string
 		secrets []string
@@ -1149,12 +1149,12 @@ func Test_pgRedact(t *testing.T) {
 		{
 			name: "statement of the error",
 			args: args{s: "LINE 1: CREATE ROLE r PASSWORD 'ABC'", secrets: []string{"ABC"}},
-			want: "LINE 1: CREATE ROLE r PASSWORD '" + pgSecretMask + "'",
+			want: "LINE 1: CREATE ROLE r PASSWORD '" + secretMask + "'",
 		},
 		{
 			name: "two passwords, one of them twice",
 			args: args{s: "a B a", secrets: []string{"a", "B"}},
-			want: pgSecretMask + " " + pgSecretMask + " " + pgSecretMask,
+			want: secretMask + " " + secretMask + " " + secretMask,
 		},
 		{
 			name: "empty password",
@@ -1164,8 +1164,8 @@ func Test_pgRedact(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := pgRedact(tt.args.s, tt.args.secrets...); got != tt.want {
-				t.Errorf("pgRedact() = %v, want %v", got, tt.want)
+			if got := redactSecrets(tt.args.s, tt.args.secrets...); got != tt.want {
+				t.Errorf("redactSecrets() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1285,7 +1285,7 @@ logs) echo 'the log of the server';; esac`, ready: time.Second},
 			c := &pgCluster{stand: s, name: "c", bin: dir, socket: dir}
 			begin := time.Now()
 			err := c.waitReady()
-			limit := tt.args.ready + pgLogsTimeout + 2*pgWaitDelay + 2*time.Second
+			limit := tt.args.ready + logsTimeout + 2*waitDelay + 2*time.Second
 			if took := time.Since(begin); took > limit {
 				t.Errorf("waitReady() took %s, want up to %s", took, limit)
 			}
