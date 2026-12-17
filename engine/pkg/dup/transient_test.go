@@ -1,4 +1,4 @@
-// cspell:ignore awserr duplicacy econnrefused econnreset gilbertchen goamz
+// cspell:ignore awserr duplicacy econnrefused econnreset gilbertchen goamz nolint
 // cspell:ignore googleapi hubic ncw
 
 package dup
@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	duplicacy "duplicacy.invalid/v3/src"
+	//nolint:staticcheck // S3 backend of duplicacy returns aws-sdk-go v1 errors,
+	// and mongo-tools raises the module to v1.55.8 where it is deprecated
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	azure "github.com/gilbertchen/azure-sdk-for-go/storage"
 	dropbox "github.com/gilbertchen/go-dropbox"
