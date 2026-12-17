@@ -432,7 +432,7 @@ func testPgWrapper(t *testing.T, c *pgCluster) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, tt.program, tt.args...)
 			cmd.Env = pgClientEnv(os.Environ(), tt.env...)
-			cmd.WaitDelay = pgWaitDelay
+			cmd.WaitDelay = waitDelay
 			cmd.Stdin = bytes.NewReader(tt.stdin)
 			var stdout, stderr bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -10,13 +10,11 @@ package integration
 // cspell:ignore subtests awk
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -25,7 +23,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
@@ -45,8 +42,6 @@ const (
 	// it initializes a new cluster, so that the server is not ready on pgPort before
 	// the initialization ends.
 	pgInitPort = "5433"
-	// pgLabel marks every container of the stand.
-	pgLabel = "mega-doub-it"
 	// pgRole is the role with a password and REPLICATION of a new cluster, unless the
 	// user of the OS, the superuser of the cluster, has this name: pgRoleSuffix then
 	// makes another name.
@@ -58,36 +53,16 @@ const (
 	pgCopyAttempts = 5
 	// pgReadyTimeout is how long a server has to become ready after podman run returns.
 	pgReadyTimeout = 120 * time.Second
-	// pgCallTimeout is how long one call of a program that probes a server or a
-	// container, or prints a version, may take.
-	pgCallTimeout = 10 * time.Second
 	// pgCommandTimeout is how long one script of psql may take.
 	pgCommandTimeout = 5 * time.Minute
-	// pgRemoveTimeout is how long podman rm of a container may take.
-	pgRemoveTimeout = 2 * time.Minute
-	// pgLogsTimeout is how long podman logs of a container may take.
-	pgLogsTimeout = 5 * time.Second
-	// pgWaitDelay is how long a killed program may keep the test waiting: descendants
-	// of a hung program can hold its pipes open.
-	pgWaitDelay = 2 * time.Second
 	// pgSocketMax is the longest path of a socket file that the tests of mega-doub
 	// allow, below the 107 bytes of sun_path of Linux without its terminating zero.
 	pgSocketMax = 103
-	// pgLogLines is how many last lines of the log of a container a failure prints.
-	pgLogLines = 40
-	// pgLabelPID and pgLabelStart label every container with the process ID of the
-	// test binary and its start time in clock ticks after the boot, field 22 of
-	// /proc/<pid>/stat: a container whose process is gone, or has another start time,
-	// belongs to a killed test.
-	pgLabelPID   = pgLabel + ".pid"
-	pgLabelStart = pgLabel + ".start"
 	// pgLabelRun labels every container with MEGA_DOUB_IT_PG_RUN when it is set, so
 	// that the caller knows the label of its containers before the test starts.
-	pgLabelRun = pgLabel + ".run"
+	pgLabelRun = standLabel + ".run"
 	// pgRunMax is the longest MEGA_DOUB_IT_PG_RUN.
 	pgRunMax = 63
-	// pgSecretMask replaces a password in a message of the test.
-	pgSecretMask = "***"
 )
 
 // pgLocalRegistry is the name of a registry on the host, which has no '.' or ':'.
@@ -122,21 +97,21 @@ host replication all all scram-sha-256
 // pgStand runs clusters of PostgreSQL in containers of rootless podman; the client
 // programs of a cluster run in its container.
 type pgStand struct {
-	podman     string        // the program podman
-	awk        string        // the program awk of the wrappers
-	runtimeDir string        // XDG_RUNTIME_DIR of the test
-	runtimeSet bool          // the test has XDG_RUNTIME_DIR
-	image      string        // image without the tag
-	versions   []int         // major versions of the servers
-	user       string        // the user of the OS, the superuser of every cluster
-	uid        int           // the ID of the user of the OS
-	gid        int           // the group ID of the user of the OS
-	role       string        // the role with REPLICATION of every cluster, not user
-	pid        int           // process ID of the test binary
-	startTime  uint64        // start time of the test binary in clock ticks after the boot
-	run        string        // MEGA_DOUB_IT_PG_RUN, "" without it
-	ready      time.Duration // how long a server has to become ready
-	timings    *pgTimings    // times of the new clusters for the summary, or nil
+	podman     string              // the program podman
+	awk        string              // the program awk of the wrappers
+	runtimeDir string              // XDG_RUNTIME_DIR of the test
+	runtimeSet bool                // the test has XDG_RUNTIME_DIR
+	image      string              // image without the tag
+	versions   []int               // major versions of the servers
+	user       string              // the user of the OS, the superuser of every cluster
+	uid        int                 // the ID of the user of the OS
+	gid        int                 // the group ID of the user of the OS
+	role       string              // the role with REPLICATION of every cluster, not user
+	pid        int                 // process ID of the test binary
+	startTime  uint64              // start time of the test binary in ticks after boot
+	run        string              // MEGA_DOUB_IT_PG_RUN, "" without it
+	ready      time.Duration       // how long a server has to become ready
+	timings    *serverTimings[int] // times of the new clusters for the summary, or nil
 }
 
 // pgCluster is a server of PostgreSQL in a container: its data directory, socket
@@ -226,34 +201,19 @@ func (c *pgCluster) clientCmd(ctx context.Context, name string,
 	args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, filepath.Join(c.bin, name), args...)
 	cmd.Env = pgClientEnv(os.Environ())
-	cmd.WaitDelay = pgWaitDelay
+	cmd.WaitDelay = waitDelay
 	return cmd
 }
 
 // podmanCmd returns the command of podman that the context ends.
 func (s *pgStand) podmanCmd(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, s.podman, args...)
-	cmd.WaitDelay = pgWaitDelay
-	return cmd
+	return podmanCommand(ctx, s.podman, args...)
 }
 
-// containerExists reports whether podman knows the container name. Only exit code 1 of
-// podman container exists means that it does not: another failure, such as 125 of a
-// broken storage, is an error.
+// containerExists reports whether podman knows the container name, see
+// containerExists of the package.
 func (s *pgStand) containerExists(name string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
-	defer cancel()
-	cmd := s.podmanCmd(ctx, "container", "exists", name)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return true, nil
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return false, nil
-	}
-	return false, fmt.Errorf("podman container exists %s: %w: %s", name, err,
-		bytes.TrimSpace(out))
+	return containerExists(s.podman, name)
 }
 
 // start runs a new cluster of the major version with WAL level replica, the
@@ -377,9 +337,9 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 		published = loopback + ":" + strconv.Itoa(c.publish) + ":" + pgPort
 	}
 	args := []string{
-		"run", "-d", "--name", c.name, "--label", pgLabel,
-		"--label", fmt.Sprintf("%s=%d", pgLabelPID, s.pid),
-		"--label", fmt.Sprintf("%s=%d", pgLabelStart, s.startTime),
+		"run", "-d", "--name", c.name, "--label", standLabel,
+		"--label", fmt.Sprintf("%s=%d", standLabelPID, s.pid),
+		"--label", fmt.Sprintf("%s=%d", standLabelStart, s.startTime),
 		// containers.conf can make host the default network, where -p does nothing.
 		"--network=pasta", "-p", published,
 		"--userns=keep-id", "--user", fmt.Sprintf("%d:%d", s.uid, s.gid),
@@ -414,13 +374,13 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	}
 	cmd.Args = append(cmd.Args, args...)
 	begin := time.Now()
-	if _, err := pgOutput("podman run "+c.name, cmd); err != nil {
+	if _, err := commandOutput("podman run "+c.name, cmd); err != nil {
 		return false, err
 	}
 	started := time.Since(begin)
-	ctx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
-	ports, err := pgOutput("podman port "+c.name,
+	ports, err := commandOutput("podman port "+c.name,
 		s.podmanCmd(ctx, "port", c.name, pgPort+"/tcp"))
 	if err != nil {
 		return false, err
@@ -460,7 +420,7 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	if fresh && s.timings != nil {
 		// server_version is such as "18.7 (Debian 18.7-1.pgdg13+5)".
 		server, _, _ := strings.Cut(c.sql(t, "postgres", "SHOW server_version;\n"), " ")
-		s.timings.note(c.version, pgTiming{server: server, run: started, ready: ready})
+		s.timings.note(c.version, serverTiming{server: server, run: started, ready: ready})
 	}
 	return true, nil
 }
@@ -485,65 +445,25 @@ func pgSocketDir(t *testing.T) string {
 }
 
 // waitReady waits up to the time of the stand until pg_isready accepts connections on
-// the socket of c. A container that has stopped running, or a server that is not ready
-// in time, is an error with the log of the container. Every call of a program ends with
-// the time, so a program that hangs delays the end by pgCallTimeout at most.
+// the socket of c, see waitContainer.
 func (c *pgCluster) waitReady() error {
 	s := c.stand
-	ctx, cancel := context.WithTimeout(context.Background(), s.ready)
-	defer cancel()
-	var lastErr error
-	for ctx.Err() == nil {
-		probe, stop := context.WithTimeout(ctx, pgCallTimeout)
-		_, err := pgOutput("pg_isready", c.clientCmd(probe, "pg_isready", "-q", "-h",
+	return waitContainer(s.podman, c.name, s.ready, func(ctx context.Context) error {
+		_, err := commandOutput("pg_isready", c.clientCmd(ctx, "pg_isready", "-q", "-h",
 			c.socket, "-p", pgPort, "-d", "postgres", "-U", s.user, "-t", "2"))
-		stop()
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		probe, stop = context.WithTimeout(ctx, pgCallTimeout)
-		state, err := pgOutput("podman inspect "+c.name, s.podmanCmd(probe, "inspect",
-			"--format", "{{.State.Running}}", c.name))
-		stop()
-		if err != nil {
-			lastErr = err
-		} else if state != "true" {
-			return fmt.Errorf("container %s stopped before the server was ready:\n%s",
-				c.name, c.logs())
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	if lastErr != nil {
-		return fmt.Errorf("server of %s is not ready after %s (%v):\n%s", c.name,
-			s.ready, lastErr, c.logs())
-	}
-	return fmt.Errorf("server of %s is not ready after %s:\n%s", c.name, s.ready,
-		c.logs())
+		return err
+	}, c.logs)
 }
 
-// logs returns the last pgLogLines lines of the log of the container of c without the
-// passwords of its roles. A hung podman cannot hold the test for more than pgLogsTimeout.
+// logs returns the last logLines lines of the log of the container of c without the
+// passwords of its roles, see containerLogs.
 func (c *pgCluster) logs() string {
-	ctx, cancel := context.WithTimeout(context.Background(), pgLogsTimeout)
-	defer cancel()
-	var out bytes.Buffer
-	cmd := c.stand.podmanCmd(ctx, "logs", c.name)
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		return c.redact(fmt.Sprintf("podman logs %s: %v: %s", c.name, err, out.String()))
-	}
-	return c.redact(lastLines(out.String(), pgLogLines))
+	return containerLogs(c.stand.podman, c.name, c.password, c.rolePassword)
 }
 
 // redact returns s without the passwords of c.
 func (c *pgCluster) redact(s string) string {
-	return pgRedact(s, c.password, c.rolePassword)
+	return redactSecrets(s, c.password, c.rolePassword)
 }
 
 // stop stops the container of c with a clean shutdown of the server; its data
@@ -567,11 +487,7 @@ func (c *pgCluster) copyData(t *testing.T) string {
 // caller does not start another container on the same data directory and remove tries
 // again.
 func (c *pgCluster) discard() error {
-	ctx, cancel := context.WithTimeout(context.Background(), pgRemoveTimeout)
-	defer cancel()
-	_, err := pgOutput("podman rm "+c.name, c.stand.podmanCmd(ctx, "rm", "-f", "-v",
-		"-t", "0", "--ignore", c.name))
-	if err != nil {
+	if err := removeContainer(c.stand.podman, c.name); err != nil {
 		return err
 	}
 	c.removed = true
@@ -581,7 +497,7 @@ func (c *pgCluster) discard() error {
 // remove removes the container of c with discard, unless an earlier call has removed it,
 // and prints the end of its log first, once, when the test has failed. A failed removal
 // fails the test, and the next call, such as the Cleanup of the test, tries it again.
-// Other containers of pgLabel belong to other tests and stay.
+// Other containers of standLabel belong to other tests and stay.
 func (c *pgCluster) remove(t *testing.T) {
 	t.Helper()
 	if c.removed {
@@ -608,7 +524,7 @@ func (c *pgCluster) psql(db, user, script string, flags ...string) (string, erro
 	cmd := c.clientCmd(ctx, "psql", append(args, "-f", "-")...)
 	cmd.Env = append(cmd.Env, "PGDATABASE="+db)
 	cmd.Stdin = strings.NewReader(script)
-	out, err := pgOutput(fmt.Sprintf("psql -U %s on %q", user, db), cmd)
+	out, err := commandOutput(fmt.Sprintf("psql -U %s on %q", user, db), cmd)
 	if err != nil {
 		return "", errors.New(c.redact(err.Error()))
 	}
@@ -664,7 +580,7 @@ func (c *pgCluster) tcp(password, script string, keywords ...string) (string, er
 		"ON_ERROR_STOP=1", "-d", conninfo, "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	cmd.Env = append(cmd.Env, "PGPASSWORD="+password)
-	out, err := pgOutput("psql "+conninfo, cmd)
+	out, err := commandOutput("psql "+conninfo, cmd)
 	if err != nil {
 		return "", errors.New(c.redact(err.Error()))
 	}
@@ -675,27 +591,19 @@ func (c *pgCluster) tcp(password, script string, keywords ...string) (string, er
 // loopback of the host and reads the answer of the server, 'N' or 'S'. The clients run
 // in the container, so only this probe of the test goes through the published port.
 func (c *pgCluster) probePublished() error {
-	address := net.JoinHostPort(loopback, strconv.Itoa(c.port))
-	conn, err := net.DialTimeout("tcp", address, pgCallTimeout)
-	if err != nil {
-		return fmt.Errorf("published port of %s: %w", c.name, err)
-	}
-	// Only the answer matters, not the end of the connection that the server closes.
-	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(pgCallTimeout)); err != nil {
-		return fmt.Errorf("published port of %s: %w", c.name, err)
-	}
-	if _, err := conn.Write(pgSSLRequest); err != nil {
-		return fmt.Errorf("published port of %s: %w", c.name, err)
-	}
-	answer := make([]byte, 1)
-	if _, err := io.ReadFull(conn, answer); err != nil {
-		return fmt.Errorf("published port of %s: no answer to SSLRequest: %w", c.name, err)
-	}
-	if answer[0] != 'N' && answer[0] != 'S' {
-		return fmt.Errorf("published port of %s: answer %q to SSLRequest", c.name, answer)
-	}
-	return nil
+	return probePort(c.name, c.port, func(conn net.Conn) error {
+		if _, err := conn.Write(pgSSLRequest); err != nil {
+			return err
+		}
+		answer := make([]byte, 1)
+		if _, err := io.ReadFull(conn, answer); err != nil {
+			return fmt.Errorf("no answer to SSLRequest: %w", err)
+		}
+		if answer[0] != 'N' && answer[0] != 'S' {
+			return fmt.Errorf("answer %q to SSLRequest", answer)
+		}
+		return nil
+	})
 }
 
 // createDatabase creates the database name with the tables t1…t<tables> of rows rows
@@ -753,28 +661,6 @@ func parsePgVersions(list string) ([]int, error) {
 		return nil, errors.New("no versions")
 	}
 	return versions, nil
-}
-
-// parsePodmanPort returns the port of the first line of the output of podman port,
-// which must be on loopback.
-func parsePodmanPort(out string) (int, error) {
-	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	if line == "" {
-		return 0, errors.New("no published port")
-	}
-	host, port, err := net.SplitHostPort(strings.TrimSpace(line))
-	if err != nil {
-		return 0, err
-	}
-	if host != loopback {
-		return 0, fmt.Errorf("port %s is published on %s, not on %s", port, host,
-			loopback)
-	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number <= 0 || number > 65535 {
-		return 0, fmt.Errorf("port %q is not a port number", port)
-	}
-	return number, nil
 }
 
 // parseRowCounts returns the counts of the records <table>|<count> of the output of
@@ -867,28 +753,6 @@ func pgClientEnv(environ []string, extra ...string) []string {
 	return append(env, extra...)
 }
 
-// pgOutput runs cmd and returns its stdout without the surrounding white space. A
-// failure has what, the error and both outputs, but no arguments of the command.
-func pgOutput(what string, cmd *exec.Cmd) (string, error) {
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s: %w: %s %s", what, err,
-			bytes.TrimSpace(stdout.Bytes()), bytes.TrimSpace(stderr.Bytes()))
-	}
-	return strings.TrimSpace(stdout.String()), nil
-}
-
-// pgRedact returns s with every non-empty secret replaced by pgSecretMask.
-func pgRedact(s string, secrets ...string) string {
-	for _, secret := range secrets {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, pgSecretMask)
-		}
-	}
-	return s
-}
-
 // pgIdent returns name as a quoted identifier of SQL.
 func pgIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
@@ -907,84 +771,8 @@ func validPgRun(run string) bool {
 		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
 }
 
-// lastLines returns the last n lines of s.
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	return strings.Join(lines[max(0, len(lines)-n):], "\n")
-}
-
-// pgTiming is the version of the server of a new cluster, such as 18.7, how long its
-// podman run took, with the pull of its image, and how long its server took to become
-// ready after that.
-type pgTiming struct {
-	server string
-	run    time.Duration
-	ready  time.Duration
-}
-
-// pgTimings keeps, for every version, the times of the new cluster whose podman run
-// took longest: the run that pulled the image, whichever cluster became ready first.
-// Copies of clusters are not noted. New clusters of a version run in parallel
-// subtests, so note and times hold the lock.
-type pgTimings struct {
-	mu      sync.Mutex
-	slowest map[int]pgTiming
-}
-
-// note keeps the times of a new cluster of the version when its podman run took
-// longer than that of every new cluster of the version noted before.
-func (p *pgTimings) note(version int, timing pgTiming) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if kept, ok := p.slowest[version]; !ok || timing.run > kept.run {
-		p.slowest[version] = timing
-	}
-}
-
-// times returns a copy of the kept times.
-func (p *pgTimings) times() map[int]pgTiming {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return maps.Clone(p.slowest)
-}
-
-// pgSummaryLine returns the line of the summary of scripts/tests/integration.sh: for
-// every version in its order, the version of the server of its kept new cluster and the
-// times of its podman run and of its readiness, or "-" when no cluster became ready.
-func pgSummaryLine(versions []int, times map[int]pgTiming) string {
-	parts := make([]string, 0, len(versions))
-	for _, version := range versions {
-		timing, ok := times[version]
-		if !ok {
-			parts = append(parts, fmt.Sprintf("pg%d -", version))
-			continue
-		}
-		parts = append(parts, fmt.Sprintf("pg%d %s %s + %s", version, timing.server,
-			timing.run.Round(time.Millisecond), timing.ready.Round(time.Millisecond)))
-	}
-	return "postgres servers: " + strings.Join(parts, ", ")
-}
-
-// writePgSummary writes the line into the log of the test and appends it to the file
-// path that scripts/tests/integration.sh prints; with path "" only into the log.
-func writePgSummary(t *testing.T, path, line string) {
-	t.Helper()
-	t.Log(line)
-	if path == "" {
-		return
-	}
-	if err := appendLine(path, line); err != nil {
-		t.Errorf("summary: %v", err)
-	}
-}
-
-// appendLine appends the line to the file path, creating the file when it is absent.
-func appendLine(path, line string) (err error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	_, err = fmt.Fprintln(f, line)
-	return err
+// pgSummaryLine returns the line of the summary of scripts/tests/integration.sh for the
+// versions of PostgreSQL, see summaryLine.
+func pgSummaryLine(versions []int, times map[int]serverTiming) string {
+	return summaryLine("postgres servers", "pg", versions, times)
 }

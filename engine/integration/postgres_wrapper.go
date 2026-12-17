@@ -81,9 +81,9 @@ func parsePgEnv(envJSON string) ([]string, error) {
 // program without the variables of the caller, since a dispatcher such as pg_wrapper
 // of Debian picks its version by PGCLUSTER.
 func (c *pgCluster) findClients() ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
-	out, err := pgOutput("environment of "+c.name, c.stand.podmanCmd(ctx, "inspect",
+	out, err := commandOutput("environment of "+c.name, c.stand.podmanCmd(ctx, "inspect",
 		"--format", "{{json .Config.Env}}", c.name))
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func (c *pgCluster) findClients() ([]string, error) {
 		args = append(args, "-u", name)
 	}
 	args = append(args, "sh", "-c", pgFindClients, "sh", strconv.Itoa(c.version))
-	out, err = pgOutput("clients of "+c.name,
+	out, err = commandOutput("clients of "+c.name,
 		c.stand.podmanCmd(ctx, append(args, pgPrograms...)...))
 	if err != nil {
 		return nil, err

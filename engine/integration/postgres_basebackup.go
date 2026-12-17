@@ -552,7 +552,7 @@ func startWriter(t *testing.T, c *pgCluster, db, table string) *basebackupWriter
 	t.Helper()
 	cfg, err := pgx.ParseConfig(basebackupConnString(c.socket, c.stand.user, db))
 	must(t, err)
-	connectCtx, connectCancel := context.WithTimeout(context.Background(), pgCallTimeout)
+	connectCtx, connectCancel := context.WithTimeout(context.Background(), callTimeout)
 	defer connectCancel()
 	conn, err := pgx.ConnectConfig(connectCtx, cfg)
 	if err != nil {
@@ -571,7 +571,7 @@ func startWriter(t *testing.T, c *pgCluster, db, table string) *basebackupWriter
 func (w *basebackupWriter) loop(ctx context.Context, conn *pgx.Conn, table string) {
 	defer close(w.done)
 	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
+		closeCtx, cancel := context.WithTimeout(context.Background(), callTimeout)
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	}()
