@@ -5,6 +5,7 @@
     "basebackup",
     "doub",
     "lintignore",
+    "mongoconn",
     "mongox",
     "pgbackup",
     "pgbasebackup",
