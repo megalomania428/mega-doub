@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,15 @@ const (
 	secretMask = "***"
 	// readyPoll is the pause of waitContainer between two probes of a server.
 	readyPoll = 200 * time.Millisecond
+	// loopbackPortAttempts is how many times runOnLoopbackPort starts a container while
+	// podman cannot publish the port.
+	loopbackPortAttempts = 5
+	// loopbackPortPause is how long runOnLoopbackPort waits, after the removal of the
+	// container of a busy port, before the next start.
+	loopbackPortPause = time.Second
+	// loopbackPortCandidates is how many candidate ports one start of runOnLoopbackPort
+	// may take before there is no allowed port.
+	loopbackPortCandidates = 32
 )
 
 // podmanCommand returns the command of the program podman with the arguments that the
@@ -167,26 +177,85 @@ func probePort(name string, port int, exchange func(conn net.Conn) error) error 
 	return nil
 }
 
-// parsePodmanPort returns the port of the first line of the output of podman port,
-// which must be on loopback.
-func parsePodmanPort(out string) (int, error) {
-	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	if line == "" {
-		return 0, errors.New("no published port")
+// portBusy reports whether err of podman run says that the published port is taken: the
+// port was free when the candidate was picked, but another process has bound it since.
+func portBusy(err error) bool {
+	return err != nil &&
+		strings.Contains(strings.ToLower(err.Error()), "address already in use")
+}
+
+// loopbackPortConfig is what the options of runOnLoopbackPort set.
+type loopbackPortConfig struct {
+	candidate func() int // source of the candidate ports
+	excluded  int        // the port that no start uses, 0 for none
+}
+
+// loopbackPortOption changes the choice of the ports of one runOnLoopbackPort.
+type loopbackPortOption func(*loopbackPortConfig)
+
+// withPortSource makes source, instead of freePort, give the candidate ports.
+func withPortSource(source func() int) loopbackPortOption {
+	return func(cfg *loopbackPortConfig) { cfg.candidate = source }
+}
+
+// withExcludedPort makes runOnLoopbackPort reject the candidate port before any start.
+func withExcludedPort(port int) loopbackPortOption {
+	return func(cfg *loopbackPortConfig) { cfg.excluded = port }
+}
+
+// pick returns the first candidate port that is not excluded and is not in busy, from
+// at most loopbackPortCandidates candidates.
+func (cfg *loopbackPortConfig) pick(busy []int) (int, error) {
+	for range loopbackPortCandidates {
+		port := cfg.candidate()
+		if port != cfg.excluded && !slices.Contains(busy, port) {
+			return port, nil
+		}
 	}
-	host, port, err := net.SplitHostPort(strings.TrimSpace(line))
-	if err != nil {
-		return 0, err
+	return 0, fmt.Errorf("none of %d candidate ports is allowed: excluded port %d, "+
+		"busy ports %v", loopbackPortCandidates, cfg.excluded, busy)
+}
+
+// runOnLoopbackPort starts a container on a free port of loopback with run, which gets
+// the port and starts the container once, and returns the function that removes this
+// container with its failure, if any. A start that fails because podman cannot publish
+// the port, see portBusy, is repeated up to loopbackPortAttempts times on another port,
+// after the removal of its container and loopbackPortPause. Any other failure, a failed
+// removal and the last busy port end the repetition with an error. A successful start
+// hands its container to the caller through the closure of run.
+func runOnLoopbackPort(t *testing.T, run func(port int) (discard func() error,
+	err error), opts ...loopbackPortOption) error {
+	t.Helper()
+	cfg := loopbackPortConfig{candidate: func() int { return freePort(t) }}
+	for _, opt := range opts {
+		opt(&cfg)
 	}
-	if host != loopback {
-		return 0, fmt.Errorf("port %s is published on %s, not on %s", port, host,
-			loopback)
+	var busy []int
+	for attempt := 1; ; attempt++ {
+		port, err := cfg.pick(busy)
+		if err != nil {
+			return fmt.Errorf("attempt %d: %w", attempt, err)
+		}
+		discard, err := run(port)
+		if err == nil {
+			return nil
+		}
+		if !portBusy(err) {
+			return err
+		}
+		if attempt == loopbackPortAttempts {
+			return fmt.Errorf("port busy in all %d attempts, the last on %d: %w", attempt,
+				port, err)
+		}
+		busy = append(busy, port)
+		t.Logf("attempt %d: port %d is busy, the container goes away: %v", attempt, port,
+			err)
+		if rmErr := discard(); rmErr != nil {
+			return errors.Join(fmt.Errorf("attempt %d on busy port %d: %w", attempt, port,
+				err), fmt.Errorf("removal of the container of the attempt: %w", rmErr))
+		}
+		time.Sleep(loopbackPortPause)
 	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number <= 0 || number > 65535 {
-		return 0, fmt.Errorf("port %q is not a port number", port)
-	}
-	return number, nil
 }
 
 // commandOutput runs cmd and returns its stdout without the surrounding white space. A

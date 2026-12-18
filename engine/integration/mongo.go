@@ -51,9 +51,6 @@ const (
 	mongoReadyTimeout = 120 * time.Second
 	// mongoCommandTimeout is how long one call of mongosh or of a database tool may take.
 	mongoCommandTimeout = 5 * time.Minute
-	// mongoPortAttempts is how many containers start, each on a new free port, while
-	// podman cannot publish the port.
-	mongoPortAttempts = 3
 	// mongoBatch is how many documents one insertMany of fill writes.
 	mongoBatch = 1000
 	// mongoReplyMax is the longest reply to hello that probePublished reads.
@@ -171,27 +168,23 @@ func (s *mongoStand) startServer(t *testing.T, version string) (*mongoServer, er
 	t.Helper()
 	var m *mongoServer
 	var started time.Duration
-	for attempt := 1; ; attempt++ {
-		m = &mongoServer{
+	err := runOnLoopbackPort(t, func(port int) (func() error, error) {
+		attempt := &mongoServer{
 			stand:          s,
 			version:        version,
-			port:           freePort(t),
+			port:           port,
 			adminPassword:  rand.Text(),
 			backupPassword: rand.Text(),
 		}
-		var err error
-		started, err = m.run(t)
-		if err == nil {
-			break
+		took, err := attempt.run(t)
+		if err != nil {
+			return attempt.discard, err
 		}
-		if attempt == mongoPortAttempts || !portBusy(err) {
-			return nil, err
-		}
-		// The port was free a moment before podman run; the container of the attempt
-		// goes away before the next one starts on another port.
-		if err := m.discard(); err != nil {
-			return nil, err
-		}
+		m, started = attempt, took
+		return attempt.discard, nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	ready, err := m.becomePrimary()
 	if err != nil {
@@ -219,9 +212,8 @@ func (s *mongoStand) startServer(t *testing.T, version string) (*mongoServer, er
 	return m, nil
 }
 
-// run starts the container of m on its port and checks that podman publishes only this
-// port on loopback. It returns how long podman run took. The container goes away when
-// the test ends.
+// run starts the container of m on its port. It returns how long podman run took. The
+// container goes away when the test ends.
 func (m *mongoServer) run(t *testing.T) (time.Duration, error) {
 	t.Helper()
 	s := m.stand
@@ -250,18 +242,7 @@ func (m *mongoServer) run(t *testing.T) (time.Duration, error) {
 	if _, err := commandOutput("podman run "+m.name, cmd); err != nil {
 		return 0, err
 	}
-	started := time.Since(begin)
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	ports, err := commandOutput("podman port "+m.name, podmanCommand(ctx, s.podman, "port",
-		m.name))
-	if err != nil {
-		return 0, err
-	}
-	if err := checkMongoPorts(ports, m.port); err != nil {
-		return 0, fmt.Errorf("podman port %s: %w", m.name, err)
-	}
-	return started, nil
+	return time.Since(begin), nil
 }
 
 // becomePrimary waits until the server of m answers ping, initiates its replica set and
@@ -526,13 +507,6 @@ func (m *mongoServer) remove(t *testing.T) {
 	}
 }
 
-// portBusy reports whether err of podman run says that the published port is taken: the
-// port was free when freePort picked it, but another process has bound it since.
-func portBusy(err error) bool {
-	return err != nil &&
-		strings.Contains(strings.ToLower(err.Error()), "address already in use")
-}
-
 // parseMongoVersions returns the versions of a list separated by white space, each a
 // major and a minor version such as 7.0; a major version under mongoMinMajor, a
 // repeated version and an empty list are errors.
@@ -556,32 +530,6 @@ func parseMongoVersions(list string) ([]string, error) {
 		return nil, errors.New("no versions")
 	}
 	return versions, nil
-}
-
-// checkMongoPorts returns the error for an output of podman port with a line other
-// than the port on loopback, or without lines.
-func checkMongoPorts(out string, port int) error {
-	want := net.JoinHostPort(loopback, strconv.Itoa(port))
-	lines := 0
-	for line := range strings.Lines(out) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		// A line is such as "27017/tcp -> <loopback>:27017" without the port argument.
-		_, address, found := strings.Cut(line, " -> ")
-		if !found {
-			address = line
-		}
-		if address != want {
-			return fmt.Errorf("published %q, want only %s", line, want)
-		}
-		lines++
-	}
-	if lines == 0 {
-		return errors.New("no published port")
-	}
-	return nil
 }
 
 // readMongoReply reads one message of the wire protocol from r: its length first, up
