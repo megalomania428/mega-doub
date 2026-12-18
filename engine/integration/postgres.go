@@ -48,9 +48,6 @@ const (
 	pgRole = "mega_doub"
 	// pgRoleSuffix is appended to pgRole when the user of the OS is named pgRole.
 	pgRoleSuffix = "_replication"
-	// pgCopyAttempts is how many times startCopy starts a container again, when the
-	// container publishes the port of the original cluster.
-	pgCopyAttempts = 5
 	// pgReadyTimeout is how long a server has to become ready after podman run returns.
 	pgReadyTimeout = 120 * time.Second
 	// pgCommandTimeout is how long one script of psql may take.
@@ -119,23 +116,20 @@ type pgStand struct {
 type pgCluster struct {
 	stand        *pgStand
 	version      int
-	name         string // name of the container
-	bin          string // directory of the wrappers of the client programs on the host
-	data         string // data directory on the host
-	socket       string // directory of the socket on the host
-	archive      string // archive of WAL on the host, "" without archiving
-	port         int    // port of the host that the container publishes on loopback
-	publish      int    // port of the host to publish, 0 for any free port
-	password     string // password of the superuser
-	rolePassword string // password of the role of the stand
-	removed      bool   // podman has confirmed the removal of the container
-	logged       bool   // the end of the log was printed
-	rejected     []string
+	name         string   // name of the container
+	bin          string   // directory of the wrappers of the client programs on the host
+	data         string   // data directory on the host
+	socket       string   // directory of the socket on the host
+	archive      string   // archive of WAL on the host, "" without archiving
+	port         int      // port of the host that the container publishes on loopback
+	password     string   // password of the superuser
+	rolePassword string   // password of the role of the stand
+	removed      bool     // podman has confirmed the removal of the container
+	logged       bool     // the end of the log was printed
 	env          []string // names of the variables PG* of the container
-	// pickPort, when set, chooses the port that attempt of startCopy publishes, where
-	// avoid is the port of c; 0 means any free port. A test makes a copy meet the port
-	// of the original cluster with it.
-	pickPort func(attempt, avoid int) int
+	// pickPort, when set, gives the candidate ports of startCopy instead of freePort. A
+	// test makes a copy meet the port of the original cluster with it.
+	pickPort func() int
 }
 
 // newPgStand returns the stand of the test: podman and awk from PATH, the image of
@@ -237,17 +231,34 @@ func (s *pgStand) startCluster(t *testing.T, version int, archive bool) (*pgClus
 	if err := validPgUser(s.user, s.uid); err != nil {
 		return nil, fmt.Errorf("user of the OS %q: %w", s.user, err)
 	}
-	c := &pgCluster{
-		stand:        s,
-		version:      version,
-		data:         t.TempDir(),
-		password:     rand.Text(),
-		rolePassword: rand.Text(),
-	}
+	data := t.TempDir()
+	var archiveDir string
 	if archive {
-		c.archive = t.TempDir()
+		archiveDir = t.TempDir()
 	}
-	if _, err := c.run(t, true, 0); err != nil {
+	var c *pgCluster
+	var started time.Duration
+	err := runOnLoopbackPort(t, func(port int) (func() error, error) {
+		attempt := &pgCluster{
+			stand:        s,
+			version:      version,
+			data:         data,
+			archive:      archiveDir,
+			port:         port,
+			password:     rand.Text(),
+			rolePassword: rand.Text(),
+		}
+		took, err := attempt.launch(t, true)
+		if err != nil {
+			return attempt.discard, err
+		}
+		c, started = attempt, took
+		return attempt.discard, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.finish(t, true, started); err != nil {
 		return nil, err
 	}
 	if err := c.createRole(s.role, c.rolePassword); err != nil {
@@ -259,8 +270,8 @@ func (s *pgStand) startCluster(t *testing.T, version int, archive bool) (*pgClus
 // startCopy runs a cluster of the version and the passwords of c from the data
 // directory data, a copy of a stopped cluster or a restored backup, without archiving.
 // The port of the host of the copy differs from the port of c: the port of a stopped
-// cluster is free, so podman can publish it again, and a container on it is removed and
-// started anew up to pgCopyAttempts times. The container goes away when the test ends.
+// cluster is free, so podman could publish it again, but runOnLoopbackPort does not
+// take it. The container goes away when the test ends.
 func (c *pgCluster) startCopy(t *testing.T, data string) *pgCluster {
 	t.Helper()
 	copied, err := c.copyCluster(t, data)
@@ -270,44 +281,49 @@ func (c *pgCluster) startCopy(t *testing.T, data string) *pgCluster {
 	return copied
 }
 
-// copyCluster is startCopy that returns its failure. A container that publishes the
-// port of c is removed; when its removal is not confirmed, no container starts on the
-// same data directory and the failure is returned. The names of the removed containers
-// are in c.rejected.
+// copyCluster is startCopy that returns its failure. A start on a busy port is repeated
+// by runOnLoopbackPort, which removes the container of that start first; when its
+// removal is not confirmed, no container starts on the same data directory and the
+// failure is returned.
 func (c *pgCluster) copyCluster(t *testing.T, data string) (*pgCluster, error) {
 	t.Helper()
-	for attempt := range pgCopyAttempts {
-		copied := &pgCluster{
+	opts := []loopbackPortOption{withExcludedPort(c.port)}
+	if c.pickPort != nil {
+		opts = append(opts, withPortSource(c.pickPort))
+	}
+	var copied *pgCluster
+	var started time.Duration
+	err := runOnLoopbackPort(t, func(port int) (func() error, error) {
+		attempt := &pgCluster{
 			stand:        c.stand,
 			version:      c.version,
 			data:         data,
+			port:         port,
 			password:     c.password,
 			rolePassword: c.rolePassword,
 		}
-		if c.pickPort != nil {
-			copied.publish = c.pickPort(attempt, c.port)
-		}
-		ok, err := copied.run(t, false, c.port)
+		took, err := attempt.launch(t, false)
 		if err != nil {
-			return nil, err
+			return attempt.discard, err
 		}
-		if ok {
-			return copied, nil
-		}
-		c.rejected = append(c.rejected, copied.name)
+		copied, started = attempt, took
+		return attempt.discard, nil
+	}, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("copy of %s: %w", c.name, err)
 	}
-	return nil, fmt.Errorf("copy of %s: podman published its port %d %d times in a row",
-		c.name, c.port, pgCopyAttempts)
+	if err := copied.finish(t, false, started); err != nil {
+		return nil, err
+	}
+	return copied, nil
 }
 
-// run starts the container of c, initialized as a new cluster when fresh, writes the
-// wrappers of the client programs of its container, waits until the server is ready on
-// its socket and checks its version. The temporary directory of the test is mounted
-// into the container under the same path, so that the programs see the sockets, the
-// dumps and the other files of the tests. A container that publishes the port avoid is
-// removed before it is waited for, and run reports false; avoid 0 accepts every port. A
-// failure of podman, of the removal of that container or of the server is returned.
-func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
+// launch starts the container of c on its port, initialized as a new cluster when
+// fresh, and returns how long podman run took. The temporary directory of the test is
+// mounted into the container under the same path, so that the programs see the sockets,
+// the dumps and the other files of the tests. The container goes away when the test
+// ends.
+func (c *pgCluster) launch(t *testing.T, fresh bool) (time.Duration, error) {
 	t.Helper()
 	s := c.stand
 	conf := t.TempDir()
@@ -323,7 +339,7 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	c.bin = t.TempDir()
 	tmp, err := filepath.Abs(os.TempDir())
 	if err != nil {
-		return false, fmt.Errorf("temporary directory: %w", err)
+		return 0, fmt.Errorf("temporary directory: %w", err)
 	}
 	// Straight to the output of the test binary: go test keeps t.Logf of a test until
 	// the test ends without -v, and loses it when the binary is killed.
@@ -332,10 +348,7 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	// Registered after the directories, so the container goes before them. A removal
 	// that failed before is tried again here.
 	t.Cleanup(func() { c.remove(t) })
-	published := loopback + "::" + pgPort
-	if c.publish != 0 {
-		published = loopback + ":" + strconv.Itoa(c.publish) + ":" + pgPort
-	}
+	published := loopback + ":" + strconv.Itoa(c.port) + ":" + pgPort
 	args := []string{
 		"run", "-d", "--name", c.name, "--label", standLabel,
 		"--label", fmt.Sprintf("%s=%d", standLabelPID, s.pid),
@@ -375,46 +388,37 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 	cmd.Args = append(cmd.Args, args...)
 	begin := time.Now()
 	if _, err := commandOutput("podman run "+c.name, cmd); err != nil {
-		return false, err
+		return 0, err
 	}
-	started := time.Since(begin)
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	ports, err := commandOutput("podman port "+c.name,
-		s.podmanCmd(ctx, "port", c.name, pgPort+"/tcp"))
-	if err != nil {
-		return false, err
-	}
-	if c.port, err = parsePodmanPort(ports); err != nil {
-		return false, fmt.Errorf("podman port %s: %w", c.name, err)
-	}
-	if c.port == avoid {
-		if err := c.discard(); err != nil {
-			return false, fmt.Errorf("%s publishes the port %d of the original cluster "+
-				"and is not removed, so no other container starts on its data "+
-				"directory: %w", c.name, avoid, err)
-		}
-		return false, nil
-	}
+	return time.Since(begin), nil
+}
+
+// finish writes the wrappers of the client programs of the container of c, waits until
+// the server is ready on its socket and checks its version; started is how long podman
+// run took. A new cluster notes its times for the summary when fresh.
+func (c *pgCluster) finish(t *testing.T, fresh bool, started time.Duration) error {
+	t.Helper()
+	s := c.stand
+	begin := time.Now()
 	// The wrappers run the clients of the version of the server, which the running
 	// container shows before its server is ready; pg_isready of waitReady is one of them.
 	clients, err := c.findClients()
 	if err != nil {
-		return false, err
+		return err
 	}
 	if err := s.writeWrappers(c.bin, c.name, clients, c.env); err != nil {
-		return false, err
+		return err
 	}
 	if err := c.waitReady(); err != nil {
-		return false, err
+		return err
 	}
-	ready := time.Since(begin) - started
+	ready := time.Since(begin)
 	t.Logf("%s: podman run %s, ready %s later", c.name, started.Round(time.Millisecond),
 		ready.Round(time.Millisecond))
 	version := c.sql(t, "postgres", "SHOW server_version_num;\n")
 	number, err := strconv.Atoi(version)
 	if err != nil || number/10000 != c.version {
-		return false, fmt.Errorf("%s: server_version_num %q is not of PostgreSQL %d",
+		return fmt.Errorf("%s: server_version_num %q is not of PostgreSQL %d",
 			c.name, version, c.version)
 	}
 	if fresh && s.timings != nil {
@@ -422,7 +426,7 @@ func (c *pgCluster) run(t *testing.T, fresh bool, avoid int) (bool, error) {
 		server, _, _ := strings.Cut(c.sql(t, "postgres", "SHOW server_version;\n"), " ")
 		s.timings.note(c.version, serverTiming{server: server, run: started, ready: ready})
 	}
-	return true, nil
+	return nil
 }
 
 // pgSocketDir returns a new directory of the socket under the temporary directory of

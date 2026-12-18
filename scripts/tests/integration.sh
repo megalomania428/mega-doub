@@ -168,13 +168,16 @@ only_rustfs() {
   done <<<"$1"
   ((found))
 }
-# start_rustfs starts rustfs on a random port that nothing listens on. When rustfs exits
-# at the start or another process takes the port, rustfs gets a new port up to three
-# times.
+# start_rustfs starts rustfs on a random port that nothing listens on. If rustfs fails to
+# start or another process takes the port, it starts on a new port: at most five starts,
+# a pause of one second only before each retry.
 start_rustfs() {
   local attempt port data started deadline ready line listeners code
   data="${run}/rustfs-data"
-  for attempt in 1 2 3; do
+  for attempt in 1 2 3 4 5; do
+    if ((attempt > 1)); then
+      sleep 1
+    fi
     while :; do
       port=$((20000 + (RANDOM * 32768 + RANDOM) % 41000))
       if ! (: <"/dev/tcp/${loopback}/${port}") 2>/dev/null; then
@@ -233,7 +236,7 @@ start_rustfs() {
     wait "${rustfs_pid}" 2>/dev/null || true
     rustfs_pid=''
   done
-  rustfs_tail 'rustfs did not start in three attempts'
+  rustfs_tail 'rustfs did not start in five attempts'
   exit 1
 }
 if [[ "${storage}" =~ ^(rustfs|rclone|all)$ ]]; then

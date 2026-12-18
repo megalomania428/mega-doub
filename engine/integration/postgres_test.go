@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -374,27 +375,22 @@ line"."t""q" SELECT generate_series(1, 7);
 	segment := c.sql(t, "postgres", "SELECT pg_walfile_name(pg_switch_wal());\n")
 	waitFile(t, filepath.Join(c.archive, segment), 60*time.Second)
 	c.stop(t)
-	// The first attempt publishes the free port of the stopped cluster, as podman can;
-	// podman can publish it again on the next attempts, which then are rejected too.
-	var attempts []int
-	c.pickPort = func(attempt, avoid int) int {
-		attempts = append(attempts, attempt)
-		if attempt == 0 {
-			return avoid
+	// The source offers the port of the stopped cluster first, as freePort can, then any
+	// number of free ports: a port may repeat or get busy before the start.
+	var offered []int
+	c.pickPort = func() int {
+		port := c.port
+		if len(offered) > 0 {
+			port = freePort(t)
 		}
-		return 0
+		offered = append(offered, port)
+		return port
 	}
 	copied := c.startCopy(t, c.copyData(t))
-	if len(attempts) < 2 || len(attempts) > pgCopyAttempts ||
-		len(c.rejected) != len(attempts)-1 {
-		t.Errorf("attempts of the copy = %v, rejected = %v, want 2 to %d attempts, "+
-			"all but the last rejected", attempts, c.rejected, pgCopyAttempts)
-	}
-	for _, name := range c.rejected {
-		requireGone(t, s, name)
-	}
-	if copied.port == c.port {
-		t.Errorf("the copy publishes the port %d of the original cluster", c.port)
+	if len(offered) < 2 || offered[0] != c.port || copied.port == c.port ||
+		copied.port != offered[len(offered)-1] {
+		t.Errorf("offers %v, copy port %d, want the original port %d first and the copy "+
+			"on the last offer", offered, copied.port, c.port)
 	}
 	if got := copied.rowCounts(t, pgStandDatabase); !reflect.DeepEqual(got, want) {
 		t.Errorf("rows of the copy = %v, want %v", got, want)
@@ -520,61 +516,6 @@ func Test_parsePgVersions(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parsePgVersions() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_parsePodmanPort(t *testing.T) {
-	type args struct {
-		out string
-	}
-	tests := []struct {
-		name    string
-		args    args
-		want    int
-		wantErr bool
-	}{
-		{
-			name: "loopback",
-			args: args{out: loopback + ":44713\n"},
-			want: 44713,
-		},
-		{
-			name: "first line",
-			args: args{out: loopback + ":44713\n" + loopback + ":44714\n"},
-			want: 44713,
-		},
-		{
-			name:    "empty",
-			args:    args{out: "\n"},
-			wantErr: true,
-		},
-		{
-			name:    "all addresses",
-			args:    args{out: "0.0.0.0:44713\n"},
-			wantErr: true,
-		},
-		{
-			name:    "not a port",
-			args:    args{out: loopback + ":x\n"},
-			wantErr: true,
-		},
-		{
-			name:    "no port",
-			args:    args{out: loopback + "\n"},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parsePodmanPort(tt.args.out)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("parsePodmanPort() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if got != tt.want {
-				t.Errorf("parsePodmanPort() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -1304,60 +1245,50 @@ logs) echo 'the log of the server';; esac`, ready: time.Second},
 
 func Test_pgCluster_copyCluster(t *testing.T) {
 	type args struct {
-		ports  []string
-		rmFail bool
+		offered []int
+		busy    bool
+		rmFail  bool
 	}
 	const avoid = 41000
-	same := fmt.Sprintf("127.0.0.1:%d", avoid)
 	tests := []struct {
-		name         string
-		args         args
-		wantErr      string
-		wantRuns     int
-		wantRemoved  int
-		wantRejected int
+		name        string
+		args        args
+		wantErr     []string
+		wantPort    int
+		wantOffered int
+		wantRuns    int
+		wantRemoved int
 	}{
 		{
-			name:         "first copy on the port of the original",
-			args:         args{ports: []string{same, "127.0.0.1:41001"}},
-			wantRuns:     2,
-			wantRemoved:  2,
-			wantRejected: 1,
+			name:        "port of the original offered first",
+			args:        args{offered: []int{avoid, 41001}},
+			wantPort:    41001,
+			wantOffered: 2,
+			wantRuns:    1,
+			wantRemoved: 1,
 		},
 		{
-			name:         "no copy on another port",
-			args:         args{ports: []string{"127.0.0.1:41001"}},
-			wantRuns:     1,
-			wantRemoved:  1,
-			wantRejected: 0,
+			name:        "free port of the OS",
+			wantRuns:    1,
+			wantRemoved: 1,
 		},
 		{
-			name:         "removal of the rejected copy fails",
-			args:         args{ports: []string{same, "127.0.0.1:41001"}, rmFail: true},
-			wantErr:      "is not removed",
-			wantRuns:     1,
-			wantRemoved:  1,
-			wantRejected: 0,
-		},
-		{
-			name:         "every attempt on the port of the original",
-			args:         args{ports: []string{same}},
-			wantErr:      "times in a row",
-			wantRuns:     pgCopyAttempts,
-			wantRemoved:  pgCopyAttempts,
-			wantRejected: pgCopyAttempts,
+			name: "removal after a busy port fails",
+			args: args{offered: []int{41001, 41002}, busy: true, rmFail: true},
+			wantErr: []string{"Address already in use", "storage is locked",
+				"copy of original"},
+			wantOffered: 1,
+			wantRuns:    1,
+			wantRemoved: 1,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := t.TempDir()
-			var ports []string
-			for i := range pgCopyAttempts {
-				ports = append(ports, tt.args.ports[min(i, len(tt.args.ports)-1)])
+			if tt.args.busy {
+				must(t, os.WriteFile(filepath.Join(dir, "busy"), nil, 0o600))
 			}
-			must(t, os.WriteFile(filepath.Join(dir, "ports"),
-				[]byte(strings.Join(ports, "\n")+"\n"), 0o600))
 			if tt.args.rmFail {
 				must(t, os.WriteFile(filepath.Join(dir, "rmfail"), nil, 0o600))
 			}
@@ -1366,7 +1297,13 @@ func Test_pgCluster_copyCluster(t *testing.T) {
 			// psql gets server_version_num; the search of the clients gets their paths.
 			podman := fakeProgram(t, bin, "podman", `dir=${MEGA_DOUB_IT_FAKEDIR:?}
 case $1 in
-run) echo "$*" >> "$dir/runs"; echo id;;
+run)
+	echo "$*" >> "$dir/runs"
+	if [ -e "$dir/busy" ]; then
+		echo 'Error: pasta failed: Failed to bind port (Address already in use)' >&2
+		exit 126
+	fi
+	echo id;;
 inspect) printf '%s\n' '["PGDATA=/data","PGX=a\nPGPASSWORD: s3cr3t","LANG=C"]';;
 exec)
 	if [ "$2" = -i ]; then
@@ -1377,7 +1314,7 @@ exec)
 			echo "/usr/lib/postgresql/17/bin/$name"
 		done
 	fi;;
-port) sed -n "$(wc -l < "$dir/runs")p" "$dir/ports";;
+port) echo "$*" >> "$dir/port-calls"; exit 98;;
 rm)
 	if [ -e "$dir/rmfail" ] && [ ! -e "$dir/rmfailed" ]; then
 		touch "$dir/rmfailed"; echo 'storage is locked' >&2; exit 125
@@ -1387,37 +1324,59 @@ esac`)
 			s := &pgStand{podman: podman, awk: requireProgram(t, "awk"), user: "u",
 				ready: 5 * time.Second}
 			c := &pgCluster{stand: s, version: 17, name: "original", port: avoid}
+			offers := 0
+			if len(tt.args.offered) > 0 {
+				c.pickPort = func() int {
+					port := tt.args.offered[min(offers, len(tt.args.offered)-1)]
+					offers++
+					return port
+				}
+			}
 			var copied *pgCluster
 			var err error
 			// The cleanup of the subtest retries a removal that has failed.
 			t.Run("copy", func(t *testing.T) {
 				copied, err = c.copyCluster(t, t.TempDir())
 			})
-			if tt.wantErr == "" {
-				if err != nil || copied == nil || copied.port == avoid {
-					t.Fatalf("copyCluster() error = %v, want a copy on another port", err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("copyCluster() error = %v, want %q", err, tt.wantErr)
-			}
 			runs := fileLines(t, filepath.Join(dir, "runs"))
 			rms := fileLines(t, filepath.Join(dir, "rms"))
-			if len(runs) != tt.wantRuns || len(rms) != tt.wantRemoved ||
-				len(c.rejected) != tt.wantRejected {
-				t.Errorf("runs = %d, removals = %d, rejected = %d, want %d, %d, %d",
-					len(runs), len(rms), len(c.rejected), tt.wantRuns, tt.wantRemoved,
-					tt.wantRejected)
-			}
-			for _, name := range c.rejected {
-				if !slices.ContainsFunc(rms, func(rm string) bool {
-					return strings.HasSuffix(rm, " "+name)
-				}) {
-					t.Errorf("no removal of the rejected container %s in %v", name, rms)
+			if len(tt.wantErr) == 0 {
+				if err != nil || copied == nil {
+					t.Fatalf("copyCluster() error = %v, want a copy", err)
+				}
+				if tt.wantPort != 0 && copied.port != tt.wantPort {
+					t.Errorf("port of the copy = %d, want %d", copied.port, tt.wantPort)
+				}
+				if copied.port == avoid {
+					t.Errorf("the copy publishes the port %d of the original", avoid)
 				}
 			}
-			if tt.args.rmFail && (len(runs) != 1 || len(rms) != 1) {
-				t.Errorf("container of the failed removal: runs = %v, removals = %v", runs,
-					rms)
+			for _, want := range tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("copyCluster() error = %v, want %q", err, want)
+				}
+			}
+			if offers != tt.wantOffered || len(runs) != tt.wantRuns ||
+				len(rms) != tt.wantRemoved {
+				t.Errorf("offers = %d, runs = %d, removals = %d, want %d, %d, %d", offers,
+					len(runs), len(rms), tt.wantOffered, tt.wantRuns, tt.wantRemoved)
+			}
+			if calls := fileLines(t, filepath.Join(dir, "port-calls")); len(calls) != 0 {
+				t.Errorf("the port query ran: %v", calls)
+			}
+			if len(runs) == 0 {
+				return
+			}
+			published := regexp.MustCompile(` -p 127\.0\.0\.1:(\d+):5432 `).
+				FindStringSubmatch(runs[0])
+			if published == nil || published[1] == strconv.Itoa(avoid) ||
+				(copied != nil && published[1] != strconv.Itoa(copied.port)) {
+				t.Errorf("arguments of podman run %q, want the port of the copy in -p, not %d",
+					runs[0], avoid)
+			}
+			name := regexp.MustCompile(` --name (\S+) `).FindStringSubmatch(runs[0])
+			if name == nil || len(rms) != 1 || !strings.HasSuffix(rms[0], " "+name[1]) {
+				t.Errorf("removals %v, want the container of %q", rms, runs[0])
 			}
 		})
 	}

@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -192,93 +191,6 @@ func Test_parseMongoVersions(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseMongoVersions() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_portBusy(t *testing.T) {
-	type args struct {
-		err error
-	}
-	tests := []struct {
-		name string
-		args args
-		want bool
-	}{
-		{
-			name: "published port taken",
-			args: args{err: errors.New("podman run c: exit status 126: Error: pasta " +
-				"failed with exit code 1:\nFailed to bind port 39891 (Address already " +
-				"in use) for option '-t 127.0.0.1/39891-39891:39891-39891'")},
-			want: true,
-		},
-		{
-			name: "other case",
-			args: args{err: errors.New("podman run c: ADDRESS ALREADY IN USE")},
-			want: true,
-		},
-		{
-			name: "missing image",
-			args: args{err: errors.New("podman run c: exit status 125: Error: " +
-				"initializing source docker://mirror.gcr.io/library/mongo:7.0: manifest unknown")},
-		},
-		{
-			name: "empty text",
-			args: args{err: errors.New("")},
-		},
-		{
-			name: "no error",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := portBusy(tt.args.err); got != tt.want {
-				t.Errorf("portBusy() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func Test_checkMongoPorts(t *testing.T) {
-	type args struct {
-		out  string
-		port int
-	}
-	tests := []struct {
-		name    string
-		args    args
-		wantErr bool
-	}{
-		{
-			name: "loopback",
-			args: args{out: "41234/tcp -> " + loopback + ":41234\n", port: 41234},
-		},
-		{
-			name: "address only",
-			args: args{out: loopback + ":41234", port: 41234},
-		},
-		{
-			name:    "no lines",
-			args:    args{out: "\n", port: 41234},
-			wantErr: true,
-		},
-		{
-			name: "all addresses",
-			args: args{out: "41234/tcp -> " + loopback + ":41234\n41234/tcp -> 0.0.0.0:41234\n",
-				port: 41234},
-			wantErr: true,
-		},
-		{
-			name:    "other port",
-			args:    args{out: "27017/tcp -> " + loopback + ":41235\n", port: 41234},
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := checkMongoPorts(tt.args.out, tt.args.port); (err != nil) != tt.wantErr {
-				t.Errorf("checkMongoPorts() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
