@@ -363,10 +363,10 @@ func sshProblems(calls []dumpsCall, main string, all bool) []string {
 // probeSudo runs true as the user through sudo -n, which run_as uses, and returns why
 // it fails, or nil.
 func probeSudo(user string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), pgCallTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sudo", "-n", "-u", user, "--", "true")
-	cmd.WaitDelay = pgWaitDelay
+	cmd.WaitDelay = waitDelay
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("sudo -n -u %s -- true: %w: %s", user, err,
 			bytes.TrimSpace(out))

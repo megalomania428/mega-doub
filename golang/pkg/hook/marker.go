@@ -328,6 +328,11 @@ func syncDir(dir string) error {
 // link. A marker of another version, an unknown field, data after the marker and a
 // field of a wrong type are errors.
 func readMarker(path string) (*markerData, error) {
+	return readMarkerAs[markerData](path, markerVersion)
+}
+
+// readMarkerAs reads the content of the version version, as readMarker reads a marker.
+func readMarkerAs[T any](path string, version int) (*T, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -352,12 +357,12 @@ func readMarker(path string) (*markerData, error) {
 	if err := json.Unmarshal(content, &head); err != nil {
 		return nil, err
 	}
-	if head.Version != markerVersion {
+	if head.Version != version {
 		return nil, fmt.Errorf("unknown version %d", head.Version)
 	}
 	dec := json.NewDecoder(bytes.NewReader(content))
 	dec.DisallowUnknownFields()
-	var data markerData
+	var data T
 	// json.Unmarshal of the version above already rejects data after the marker.
 	if err := dec.Decode(&data); err != nil {
 		return nil, err

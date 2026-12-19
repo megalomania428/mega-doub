@@ -49,6 +49,8 @@ jobs:
             timeout: 20
           - check: postgres
             timeout: 15
+          - check: mongo
+            timeout: 21
           - check: gdrive
             timeout: 25
     steps:
@@ -98,7 +100,7 @@ jobs:
         if: matrix.check == 'go'
         run: scripts/tests/go-checks.sh
       - name: podman
-        if: matrix.check == 'postgres'
+        if: matrix.check == 'postgres' || matrix.check == 'mongo'
         run: sudo scripts/tests/podman.sh
       - name: binary checks
         if: matrix.check != 'go'

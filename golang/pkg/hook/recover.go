@@ -32,6 +32,7 @@ type RecoveryOption func(*recoveryOptions)
 type recoveryOptions struct {
 	dir     string
 	factory TransportFactory
+	freezer FreezerFactory
 	logger  *slog.Logger
 	retry   retry.Options
 	masks   []string
@@ -75,6 +76,27 @@ func WithRecoveryMasks(masks ...string) RecoveryOption {
 	}
 }
 
+// newRecoveryOptions returns the options of opts with the defaults: a logger that
+// discards the records and the masks without empty ones. The directory is required.
+func newRecoveryOptions(opts []RecoveryOption) (recoveryOptions, error) {
+	var o recoveryOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	if o.dir == "" {
+		return o, errors.New("marker directory is required")
+	}
+	if o.logger == nil {
+		o.logger = slog.New(slog.DiscardHandler)
+	}
+	o.masks = slices.DeleteFunc(o.masks, func(m string) bool {
+		return m == ""
+	})
+	return o, nil
+}
+
 // markerEntry is a candidate marker found in the directory of the markers.
 type markerEntry struct {
 	// rel is the path in the directory of the markers.
@@ -103,24 +125,13 @@ type markerEntry struct {
 // stayed, also one that the cancellation interrupted, and none of the markers that the
 // walk did not reach. A cancellation after the last marker is not an error.
 func Recover(ctx context.Context, opts ...RecoveryOption) ([]string, error) {
-	var o recoveryOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&o)
-		}
-	}
-	if o.dir == "" {
-		return nil, errors.New("marker directory is required")
+	o, err := newRecoveryOptions(opts)
+	if err != nil {
+		return nil, err
 	}
 	if o.factory == nil {
 		return nil, errors.New("transport factory is required")
 	}
-	if o.logger == nil {
-		o.logger = slog.New(slog.DiscardHandler)
-	}
-	o.masks = slices.DeleteFunc(o.masks, func(m string) bool {
-		return m == ""
-	})
 	// The cancellation wins over a directory that can not be read.
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("marker recovery: %w", err)

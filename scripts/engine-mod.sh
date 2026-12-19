@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cspell:ignore aklxe cbcb doub duplicacy gffv gonosumdb goproxy gotoolchain mktemp
-# cspell:ignore cmzumh modfile goversion nxadm nzia
+# cspell:ignore cmzumh hqhl modfile goversion nxadm nzia xgrd
 # Generates engine/go.mod and engine/go.sum, which git does not keep, from the template
 # below with go mod tidy. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
 set -euo pipefail
@@ -30,9 +30,9 @@ if [[ "${source_path}" != */* ]]; then
 fi
 root="$(cd "${source_path%/*}/.." && pwd)"
 module='github.com/megalomania428/mega-doub'
-# The versions follow scripts/module-proxy.sh. GONOSUMDB keeps duplicacy.invalid and
-# rclone.invalid out of the checksum database, so these lines of go.sum check the
-# integrity of the modules.
+# The versions follow scripts/module-proxy.sh. GONOSUMDB keeps duplicacy.invalid,
+# rclone.invalid and mongo-tools.invalid out of the checksum database, so these lines of
+# go.sum check the integrity of the modules.
 version='v3.3.0-p003'
 zip_hash='Zx6mYLvwCmmAKLXE0rlHmu'  # DevSkim: ignore DS173237
 zip_hash+='j73a12ka8A512B/ryRGZk=' # DevSkim: ignore DS173237
@@ -43,11 +43,18 @@ rclone_zip_hash='q9v1DKGoHEpWG5zrCmzumh'  # DevSkim: ignore DS173237
 rclone_zip_hash+='T+KT5S+B8oHo1CwNHTeWk=' # DevSkim: ignore DS173237
 rclone_mod_hash='PoNZIA6Rv+01jY+WxLTz08'  # DevSkim: ignore DS173237
 rclone_mod_hash+='i/QBEPz/6L5s1aD24Z5tc=' # DevSkim: ignore DS173237
+mongo_version='v0.100.20-1.p001'
+mongo_zip_hash='gsoCc1XDj6xgrd4eBtb+5epHVX' # DevSkim: ignore DS173237
+mongo_zip_hash+='Mu88XCCUrp5wAk/7Q='        # DevSkim: ignore DS173237
+mongo_mod_hash='ldd1lSYw4vyNYO74p/4YvROt/V' # DevSkim: ignore DS173237
+mongo_mod_hash+='aCN0I8hqhlLwv/W7c='        # DevSkim: ignore DS173237
 pinned=(
   "duplicacy.invalid/v3 ${version} h1:${zip_hash}"
   "duplicacy.invalid/v3 ${version}/go.mod h1:${mod_hash}"
   "rclone.invalid ${rclone_version} h1:${rclone_zip_hash}"
   "rclone.invalid ${rclone_version}/go.mod h1:${rclone_mod_hash}"
+  "mongo-tools.invalid ${mongo_version} h1:${mongo_zip_hash}"
+  "mongo-tools.invalid ${mongo_version}/go.mod h1:${mongo_mod_hash}"
 )
 go_version="$(sed -n 's/^go //p' "${root}/golang/go.mod")"
 if [[ -z "${go_version}" ]]; then
@@ -93,10 +100,14 @@ log="${work}/tidy.log"
   printf 'module %s/engine\n\ngo %s\n\nrequire (\n' "${module}" "${go_version}"
   printf '\tduplicacy.invalid/v3 %s\n' "${version}"
   printf '\tgithub.com/rclone/rclone v1.76.0\n'
+  printf '\tgithub.com/mongodb/mongo-tools v0.0.0-20261102162629-99fd6bc7140e\n'
+  printf '\tgo.mongodb.org/mongo-driver/v2 v2.9.2\n'
   printf '\tgithub.com/nxadm/tail v1.4.11\n'
   printf '\t%s v0.0.0-00010101000000-000000000000\n)\n\n' "${module}"
   printf 'replace %s => ../golang\n' "${module}"
   printf 'replace github.com/rclone/rclone => rclone.invalid %s\n' "${rclone_version}"
+  printf 'replace github.com/mongodb/mongo-tools => mongo-tools.invalid %s\n' \
+    "${mongo_version}"
 } >"${mod}"
 # Prints the sort key of a Go version like go1.27, go1.27.0 or go1.27rc1: major, minor,
 # the kind of the release (alpha, beta, rc, final), its number and the patch. A release

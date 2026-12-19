@@ -8,13 +8,15 @@ set -euo pipefail
 #   files: a collection with the files source over the local sshd of the test;
 #   postgres: the stand of PostgreSQL servers in rootless podman, whose client programs
 #     run in the container of the server of the same version;
+#   mongo: the stand of MongoDB servers in rootless podman, a replica set of one member
+#     per version of MEGA_DOUB_IT_MONGO_VERSIONS, 7.0 and 8.0 by default;
 #   rclone: the rclone sources on the rustfs of the script and on the sftp of the local
 #     sshd of the test;
-#   all, the default: the six scenarios above.
+#   all, the default: the seven scenarios above.
 gotestsum='gotest.tools/gotestsum@v1.13.0'
 if [[ $# -gt 1 ]]; then
   echo 'integration.sh: at most one argument:' \
-    'local, rustfs, rclone, gdrive, files, postgres or all' >&2
+    'local, rustfs, rclone, gdrive, files, postgres, mongo or all' >&2
   exit 2
 fi
 storage="all"
@@ -37,16 +39,19 @@ files)
 postgres)
   tests='^(Test_.*|TestPostgres.*)$'
   ;;
+mongo)
+  tests='^(Test_.*|TestMongo.*)$'
+  ;;
 all)
   tests='^(Test_.*|TestLocal|TestRustfs|TestGoogleDrive|TestFiles|TestPostgres.*'
-  tests+='|TestRclone.*)$'
+  tests+='|TestRclone.*|TestMongo.*)$'
   ;;
 gdrive)
   tests='^(Test_.*|TestGoogleDrive)$'
   ;;
 *)
   echo "integration.sh: unknown scenario [${storage}]," \
-    'want local, rustfs, rclone, gdrive, files, postgres or all' >&2
+    'want local, rustfs, rclone, gdrive, files, postgres, mongo or all' >&2
   exit 2
   ;;
 esac
@@ -163,13 +168,16 @@ only_rustfs() {
   done <<<"$1"
   ((found))
 }
-# start_rustfs starts rustfs on a random port that nothing listens on. When rustfs exits
-# at the start or another process takes the port, rustfs gets a new port up to three
-# times.
+# start_rustfs starts rustfs on a random port that nothing listens on. If rustfs fails to
+# start or another process takes the port, it starts on a new port: at most five starts,
+# a pause of one second only before each retry.
 start_rustfs() {
   local attempt port data started deadline ready line listeners code
   data="${run}/rustfs-data"
-  for attempt in 1 2 3; do
+  for attempt in 1 2 3 4 5; do
+    if ((attempt > 1)); then
+      sleep 1
+    fi
     while :; do
       port=$((20000 + (RANDOM * 32768 + RANDOM) % 41000))
       if ! (: <"/dev/tcp/${loopback}/${port}") 2>/dev/null; then
@@ -228,7 +236,7 @@ start_rustfs() {
     wait "${rustfs_pid}" 2>/dev/null || true
     rustfs_pid=''
   done
-  rustfs_tail 'rustfs did not start in three attempts'
+  rustfs_tail 'rustfs did not start in five attempts'
   exit 1
 }
 if [[ "${storage}" =~ ^(rustfs|rclone|all)$ ]]; then
@@ -270,11 +278,11 @@ if [[ "${GITHUB_ACTIONS:-}" == 'true' ]]; then
 fi
 # MEGA_DOUB_IT_DEMO=1 also shows the output of mega-doub on the terminal.
 # MEGA_DOUB_IT_PAUSE=1 also stops the tests of the storages at five points until next
-# and Enter, so they run without a timeout; files, postgres and rclone have no pauses
-# and keep the timeout.
+# and Enter, so they run without a timeout; files, postgres, mongo and rclone have no
+# pauses and keep the timeout.
 test_timeout='30m'
 case "${storage}" in
-files | postgres | rclone) ;;
+files | postgres | mongo | rclone) ;;
 *)
   if [[ "${MEGA_DOUB_IT_PAUSE:-}" == '1' ]]; then
     test_timeout='0'

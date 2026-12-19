@@ -12,7 +12,15 @@
 //   - thaw canceled for the first Thaw that the end of its context interrupted in the
 //     pause or in the writing of the result file, the source is released;
 //   - thaw repeat for a Thaw after a Thaw;
-//   - thaw idle for a Thaw after a failed Freeze or without a Freeze.
+//   - thaw idle for a Thaw after a failed Freeze or without a Freeze;
+//   - recover ok, recover idle and recover failed for a call of Recover.
+//
+// With recoverable the freezer is a hook.Recoverer, whose freeze outlives the process:
+// a successful Freeze creates the file StateName in the directory of the result, the
+// first Thaw after it removes the file, and Recover removes the file that another
+// freezer of the same directory left. Recover writes recover ok when it removed the
+// file, recover idle without the file and recover failed with fail_recover or a failed
+// removal; then the file stays.
 package testfreezer
 
 import (
@@ -41,6 +49,13 @@ const Provider = "test"
 // JournalName is the name of the journal of the calls in the directory of the result.
 const JournalName = "testfreezer.journal"
 
+// StateName is the name of the file of the freeze of a recoverable freezer in the
+// directory of the result.
+const StateName = "testfreezer.frozen"
+
+// errRecover is the error of Recover with fail_recover.
+var errRecover = errors.New("test: recover failed")
+
 // Config is the configuration of the provider.
 type Config struct {
 	config.FreezerBase `yaml:",inline"`
@@ -57,10 +72,14 @@ type Config struct {
 	File string `yaml:"file,omitempty"`
 	// Token is a secret reference that only the tests of the configuration use.
 	Token secret.Ref `yaml:"token,omitempty"`
+	// Recoverable makes the freezer a hook.Recoverer with the file StateName.
+	Recoverable bool `yaml:"recoverable,omitempty"`
+	// FailRecover fails Recover with the error test: recover failed.
+	FailRecover bool `yaml:"fail_recover,omitempty"`
 }
 
 // Validate reports a file that is not a name in the directory of the result or is the
-// journal and a negative pause.
+// journal or the file of the freeze and a negative pause.
 func (c Config) Validate() []config.Problem {
 	var problems []config.Problem
 	if c.File != "" && (strings.Contains(c.File, "/") || c.File == "." ||
@@ -71,6 +90,10 @@ func (c Config) Validate() []config.Problem {
 	if strings.EqualFold(c.File, JournalName) {
 		problems = append(problems, config.Problem{Path: "file",
 			Message: "file must not be the journal " + JournalName})
+	}
+	if strings.EqualFold(c.File, StateName) {
+		problems = append(problems, config.Problem{Path: "file",
+			Message: "file must not be the file of the freeze " + StateName})
 	}
 	if c.PauseFreeze < 0 {
 		problems = append(problems, config.Problem{Path: "pause_freeze",
@@ -124,8 +147,8 @@ func decode(node *yaml.Node, opts ...yaml.Option) (config.FreezerConfig, error) 
 	return c, nil
 }
 
-// build makes the freezer of a configuration that decode returned; it requires the
-// configuration and the directory of the result.
+// build makes the freezer of a configuration that decode returned, a recoverable one
+// with recoverable; it requires the configuration and the directory of the result.
 func build(opts ...hook.FreezerOption) (hook.Freezer, error) {
 	p := hook.NewFreezerParams(opts...)
 	cfg, ok := p.Config.(Config)
@@ -139,7 +162,11 @@ func build(opts ...hook.FreezerOption) (hook.Freezer, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &freezer{cfg: cfg, dir: p.Dir, label: p.Label, logger: logger}, nil
+	f := &freezer{cfg: cfg, dir: p.Dir, label: p.Label, logger: logger}
+	if cfg.Recoverable {
+		return &recoverable{freezer: f}, nil
+	}
+	return f, nil
 }
 
 // freezer is the provider of a configuration. The mutex is held for a whole call, so a
@@ -181,6 +208,15 @@ func (f *freezer) Freeze(ctx context.Context) error {
 	if f.cfg.FailFreeze != "" {
 		return f.finish("freeze failed", errors.New(f.cfg.FailFreeze))
 	}
+	if f.cfg.Recoverable {
+		err := os.MkdirAll(f.dir, 0o700)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(f.dir, StateName), []byte(f.label), 0o600)
+		}
+		if err != nil {
+			return f.finish("freeze failed", err)
+		}
+	}
 	if err := f.finish("freeze ok", nil); err != nil {
 		return err
 	}
@@ -210,7 +246,14 @@ func (f *freezer) Thaw(ctx context.Context) error {
 // thaw does the work of the first Thaw after a successful Freeze and returns the line
 // of the journal with the error. The source is released before the pause, so the end
 // of ctx cuts only the pause and the writing of the result file, even without a pause.
+// A recoverable freezer releases it by the removal of the file of the freeze.
 func (f *freezer) thaw(ctx context.Context) (string, error) {
+	if f.cfg.Recoverable {
+		err := os.Remove(filepath.Join(f.dir, StateName))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "thaw failed", err
+		}
+	}
 	if err := pause(ctx, time.Duration(f.cfg.PauseThaw)); err != nil {
 		return "thaw canceled", err
 	}
@@ -230,6 +273,30 @@ func (f *freezer) thaw(ctx context.Context) (string, error) {
 		}
 	}
 	return "thaw ok", nil
+}
+
+// recoverable is the freezer of a configuration with recoverable.
+type recoverable struct {
+	*freezer
+}
+
+// Recover implements hook.Recoverer: it removes the file of the freeze that a freezer of
+// the same directory left.
+func (r *recoverable) Recover(context.Context) error {
+	f := r.freezer
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cfg.FailRecover {
+		return f.finish("recover failed", errRecover)
+	}
+	err := os.Remove(filepath.Join(f.dir, StateName))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return f.finish("recover idle", nil)
+	case err != nil:
+		return f.finish("recover failed", err)
+	}
+	return f.finish("recover ok", nil)
 }
 
 // finish logs the line of a call and appends it to the journal, which it creates with

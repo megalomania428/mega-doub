@@ -390,7 +390,7 @@ func Test_handle_backupHooksRecovery(t *testing.T) {
 			},
 			want: model.ExitStorage,
 			wantRecords: func(*testing.T, *initSetup) []string {
-				return []string{`level=ERROR msg="marker recovery failed" ` +
+				return []string{`level=ERROR msg="freezer recovery failed" ` +
 					`error=".*not a directory"`}
 			},
 		},
