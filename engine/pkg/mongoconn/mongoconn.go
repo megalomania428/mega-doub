@@ -3,7 +3,9 @@
 // Package mongoconn holds the connection fields of the MongoDB sources and of the
 // freezer provider: their defaults, checks and warnings, and Build, which turns them
 // with the resolved secrets into the options of mongodump and mongoexport and into a
-// connection string for the log without secrets. The package opens no connection.
+// connection string for the log without secrets, and Open, which opens a client of the
+// driver with the same options, directly or through the transport of the target, and
+// gives the version of the server and the lists of its databases and collections.
 package mongoconn
 
 import (

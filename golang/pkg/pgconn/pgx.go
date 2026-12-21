@@ -8,11 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	pgxconn "github.com/jackc/pgx/v5/pgconn"
@@ -30,11 +27,11 @@ import (
 // of the unix socket <host>/.s.PGSQL.<port>, another host is dialed by its name over tcp
 // and resolved on the side of the target. pgx stops a read on the cancellation of ctx
 // with a deadline of the connection, but the connection of a channel of ssh refuses
-// deadlines, so the connection from Dial is wrapped in a deadlineConn that keeps the
-// deadline itself. The errors of PgxConfig hold neither the password nor the connection
-// string, but the errors of pgx.ConnectConfig with this configuration hold the password
-// in Config of *pgconn.ConnectError: a caller must not return their values as they are,
-// as connectError of the client pgx does.
+// deadlines, so the connection from Dial is wrapped in transport.DeadlineConn, which
+// keeps the deadline itself. The errors of PgxConfig hold neither the password nor the
+// connection string, but the errors of pgx.ConnectConfig with this configuration hold
+// the password in Config of *pgconn.ConnectError: a caller must not return their values
+// as they are, as connectError of the client pgx does.
 func (c Config) PgxConfig(ctx context.Context, opts ...Option) (*pgx.ConnConfig, error) {
 	o := newOptions(opts)
 	if o.target == nil {
@@ -72,142 +69,13 @@ func (c Config) PgxConfig(ctx context.Context, opts ...Option) (*pgx.ConnConfig,
 		if err != nil {
 			return nil, err
 		}
-		return &deadlineConn{Conn: conn}, nil
+		return &transport.DeadlineConn{Conn: conn}, nil
 	}
 	cfg.LookupFunc = func(_ context.Context, host string) ([]string, error) {
 		return []string{host}, nil
 	}
 	cfg.RuntimeParams["application_name"] = AppName
 	return cfg, nil
-}
-
-// deadlineConn is a net.Conn that passes a deadline to the connection under it and
-// keeps the deadline itself when that connection refuses it. A deadline that has come
-// closes the connection, which ends the blocked Read and Write: at once for a time in the
-// past, by a timer for a time in the future; the zero time stops the timer. The deadline
-// of reads and the deadline of writes are kept apart, and either one closes the
-// connection. A deadline is checked and the connection is closed under one lock, so a
-// deadline that was reset or moved never closes it afterwards. A Read or Write that
-// fails after that returns a timeout error, as a connection with deadlines does, so
-// that pgx reports the cancellation of ctx.
-type deadlineConn struct {
-	net.Conn
-	mu      sync.Mutex
-	read    deadlineTimer
-	write   deadlineTimer
-	expired bool
-}
-
-// deadlineTimer is the timer of one deadline; its number tells a stale call of the
-// timer from the current one.
-type deadlineTimer struct {
-	timer *time.Timer
-	n     uint64
-}
-
-// Read reads from the connection under it.
-func (c *deadlineConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	return n, c.timeout("read", err)
-}
-
-// Write writes to the connection under it.
-func (c *deadlineConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
-	return n, c.timeout("write", err)
-}
-
-// timeout replaces the error of op by a timeout error when a deadline closed the
-// connection.
-func (c *deadlineConn) timeout(op string, err error) error {
-	if err == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.expired {
-		return err
-	}
-	return &net.OpError{Op: op, Err: os.ErrDeadlineExceeded}
-}
-
-// expire closes the connection because a deadline has come. The caller holds c.mu: the
-// decision that the deadline has come and the closing are one step, so a deadline that
-// a caller has reset or moved never closes the connection after the reset has returned.
-func (c *deadlineConn) expire() {
-	c.expired = true
-	_ = c.Conn.Close()
-}
-
-// SetDeadline sets the deadline of reads and writes.
-func (c *deadlineConn) SetDeadline(t time.Time) error {
-	return c.set(t, c.Conn.SetDeadline, &c.read, &c.write)
-}
-
-// SetReadDeadline sets the deadline of reads.
-func (c *deadlineConn) SetReadDeadline(t time.Time) error {
-	return c.set(t, c.Conn.SetReadDeadline, &c.read)
-}
-
-// SetWriteDeadline sets the deadline of writes.
-func (c *deadlineConn) SetWriteDeadline(t time.Time) error {
-	return c.set(t, c.Conn.SetWriteDeadline, &c.write)
-}
-
-// set passes t to the connection under it by under and, when that fails, keeps it in
-// the timers. It returns nil: the deadline is kept either way.
-func (c *deadlineConn) set(t time.Time, under func(time.Time) error,
-	timers ...*deadlineTimer) error {
-	failed := under(t) != nil
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	expired := false
-	for _, d := range timers {
-		if c.arm(d, t, failed) {
-			expired = true
-		}
-	}
-	if expired {
-		c.expire()
-	}
-	return nil
-}
-
-// Close stops the timers and closes the connection under it.
-func (c *deadlineConn) Close() error {
-	c.mu.Lock()
-	for _, d := range []*deadlineTimer{&c.read, &c.write} {
-		c.arm(d, time.Time{}, true)
-	}
-	c.mu.Unlock()
-	return c.Conn.Close()
-}
-
-// arm stops the timer d and, when keep is set and t is not zero, starts it for t. It
-// reports whether t is not in the future, so the caller must call expire. The caller
-// holds c.mu.
-func (c *deadlineConn) arm(d *deadlineTimer, t time.Time, keep bool) bool {
-	d.n++
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
-	}
-	if !keep || t.IsZero() {
-		return false
-	}
-	left := time.Until(t)
-	if left <= 0 {
-		return true
-	}
-	n := d.n
-	d.timer = time.AfterFunc(left, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if d.n == n {
-			c.expire()
-		}
-	})
-	return false
 }
 
 // parseError returns the error of pgx.ParseConfig without the connection string: the

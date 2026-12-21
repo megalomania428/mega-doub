@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -41,12 +42,25 @@ var (
 	errReadPref  = errors.New("uri has an invalid read preference")
 )
 
-// Option sets a parameter of Build.
+// Option sets a parameter of Build and Open.
 type Option func(*buildOptions)
 
-// buildOptions are the parameters of Build.
+// buildOptions are the parameters of Build and Open.
 type buildOptions struct {
 	secrets secret.Resolver
+	target  transport.Transport
+	log     *slog.Logger
+}
+
+// newBuildOptions returns the parameters that opts set; a nil option sets none.
+func newBuildOptions(opts []Option) buildOptions {
+	var o buildOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	return o
 }
 
 // WithSecrets sets the resolver of password and uri. Build needs it when one is set.
@@ -69,6 +83,9 @@ type Built struct {
 	// Address is the connection string for the log: the scheme, the user, the hosts and
 	// the parameters authSource, replicaSet, tls and readPreference, never a secret.
 	Address string
+	// masks are the secrets of the fields: the password, or the value of uri and the
+	// password in it. The errors of a Server hide them.
+	masks []string
 }
 
 // Build makes the options of the mongo-tools programs for a target with the transport
@@ -80,12 +97,7 @@ func (c Config) Build(ctx context.Context, kind string, opts ...Option) (*Built,
 	if kind != transport.KindLocal && kind != transport.KindSSH {
 		return nil, errKind
 	}
-	var o buildOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&o)
-		}
-	}
+	o := newBuildOptions(opts)
 	through := ThroughDirect
 	switch {
 	case c.Through != nil:
@@ -158,7 +170,7 @@ func (c Config) fromFields(ctx context.Context, o buildOptions,
 		return nil, errReadPref
 	}
 	return &Built{Tool: tool, Through: through, ReadPreference: *e.ReadPreference,
-		Address: addr.String()}, nil
+		Address: addr.String(), masks: secretMasks(tool.Password)}, nil
 }
 
 // fromURI builds the options of the resolved uri value. The connection string keeps
@@ -185,7 +197,7 @@ func fromURI(value, through string) (*Built, error) {
 	mode := rp.Mode().String()
 	cs.ReadPreference = mode
 	tool := newToolOptions()
-	user := cs.Username
+	user, password := cs.Username, cs.Password
 	if user != "" || cs.AuthMechanism != "" {
 		tool.Auth = &options.Auth{Username: user, Password: cs.Password,
 			Source: cs.AuthSource, Mechanism: cs.AuthMechanism}
@@ -226,7 +238,7 @@ func fromURI(value, through string) (*Built, error) {
 		addr.authSource = cs.AuthSource
 	}
 	return &Built{Tool: tool, Through: through, ReadPreference: mode,
-		Address: addr.String()}, nil
+		Address: addr.String(), masks: secretMasks(value, password)}, nil
 }
 
 // newToolOptions returns the options with every part set, as options.New makes them,

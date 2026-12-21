@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cspell:ignore aklxe cbcb doub duplicacy gffv gonosumdb goproxy gotoolchain mktemp
-# cspell:ignore cmzumh hqhl modfile goversion nxadm nzia xgrd
+# cspell:ignore cmzumh hqhl lcwbg modfile goversion nxadm nzia
 # Generates engine/go.mod and engine/go.sum, which git does not keep, from the template
 # below with go mod tidy. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
 set -euo pipefail
@@ -43,9 +43,9 @@ rclone_zip_hash='q9v1DKGoHEpWG5zrCmzumh'  # DevSkim: ignore DS173237
 rclone_zip_hash+='T+KT5S+B8oHo1CwNHTeWk=' # DevSkim: ignore DS173237
 rclone_mod_hash='PoNZIA6Rv+01jY+WxLTz08'  # DevSkim: ignore DS173237
 rclone_mod_hash+='i/QBEPz/6L5s1aD24Z5tc=' # DevSkim: ignore DS173237
-mongo_version='v0.100.20-1.p001'
-mongo_zip_hash='gsoCc1XDj6xgrd4eBtb+5epHVX' # DevSkim: ignore DS173237
-mongo_zip_hash+='Mu88XCCUrp5wAk/7Q='        # DevSkim: ignore DS173237
+mongo_version='v0.100.20-1.p002'
+mongo_zip_hash='VxoStE/TcTOy1dg/BS1paAjA+n' # DevSkim: ignore DS173237
+mongo_zip_hash+='/BWTsO9xHT0bLcwbg='        # DevSkim: ignore DS173237
 mongo_mod_hash='ldd1lSYw4vyNYO74p/4YvROt/V' # DevSkim: ignore DS173237
 mongo_mod_hash+='aCN0I8hqhlLwv/W7c='        # DevSkim: ignore DS173237
 pinned=(

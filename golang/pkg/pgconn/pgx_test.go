@@ -7,15 +7,10 @@ package pgconn_test
 import (
 	"context"
 	"errors"
-	"io"
-	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -171,121 +166,4 @@ func TestConfig_PgxConfig(t *testing.T) {
 			}
 		})
 	}
-}
-
-// echoServer listens on a unix socket in dir and sends back what it reads. It returns
-// the path of the socket; the listener closes after the test.
-func echoServer(t *testing.T, dir string) string {
-	t.Helper()
-	sock := filepath.Join(dir, "echo.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = conn.Close() }()
-				_, _ = io.Copy(conn, conn)
-			}()
-		}
-	}()
-	return sock
-}
-
-// dialNoDeadlines returns a connection from DialFunc of PgxConfig to the unix socket
-// server over a transport whose connections refuse deadlines.
-func dialNoDeadlines(t *testing.T, server string) net.Conn {
-	t.Helper()
-	target := noDeadlineTransport{newDialTransport(server, nil)}
-	cfg, err := pgconn.Config{Host: ptr("/run/pg")}.PgxConfig(context.Background(),
-		pgconn.WithTransport(target))
-	if err != nil {
-		t.Fatalf("PgxConfig() error = %v", err)
-	}
-	conn, err := cfg.DialFunc(context.Background(), "unix", "/run/pg/.s.PGSQL.5432")
-	if err != nil {
-		t.Fatalf("DialFunc() error = %v", err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return conn
-}
-
-// roundTrip writes a byte and reads it back.
-func roundTrip(conn net.Conn) error {
-	if _, err := conn.Write([]byte{'x'}); err != nil {
-		return err
-	}
-	_, err := conn.Read(make([]byte, 1))
-	return err
-}
-
-func TestConfig_PgxConfig_deadlines(t *testing.T) {
-	neutralizePGEnv(t)
-	dir := shortTempDir(t)
-	echo := echoServer(t, dir)
-
-	t.Run("future deadline stops a blocked read", func(t *testing.T) {
-		conn := dialNoDeadlines(t, silentServer(t, dir))
-		if err := conn.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-			t.Fatalf("SetDeadline() error = %v", err)
-		}
-		start := time.Now()
-		_, err := conn.Read(make([]byte, 1))
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Errorf("Read() error = %v, want os.ErrDeadlineExceeded", err)
-		}
-		if d := time.Since(start); d < 50*time.Millisecond || d > 5*time.Second {
-			t.Errorf("Read() ended after %v, want about 100ms", d)
-		}
-	})
-
-	t.Run("reset deadline keeps the connection open", func(t *testing.T) {
-		conn := dialNoDeadlines(t, echo)
-		if err := conn.SetDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-			t.Fatalf("SetDeadline() error = %v", err)
-		}
-		if err := conn.SetDeadline(time.Time{}); err != nil {
-			t.Fatalf("SetDeadline(zero) error = %v", err)
-		}
-		time.Sleep(300 * time.Millisecond)
-		if err := roundTrip(conn); err != nil {
-			t.Errorf("Write and Read after the reset error = %v, want nil", err)
-		}
-	})
-
-	t.Run("reset deadline never closes the connection later", func(t *testing.T) {
-		const count = 300
-		var wg sync.WaitGroup
-		for i := range count {
-			conn := dialNoDeadlines(t, echo)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				err := conn.SetDeadline(time.Now().Add(time.Millisecond))
-				if err != nil {
-					t.Errorf("SetDeadline() error = %v", err)
-					return
-				}
-				time.Sleep(time.Duration(800+i%40*10) * time.Microsecond)
-				if err := conn.SetDeadline(time.Time{}); err != nil {
-					t.Errorf("SetDeadline(zero) error = %v", err)
-					return
-				}
-				_, errBefore := conn.Write([]byte{'x'})
-				time.Sleep(50 * time.Millisecond)
-				_, errAfter := conn.Write([]byte{'x'})
-				if errBefore == nil && errAfter != nil {
-					t.Errorf("the connection was open after the reset and closed "+
-						"later: Write() error = %v", errAfter)
-				}
-			}()
-		}
-		wg.Wait()
-	})
 }
