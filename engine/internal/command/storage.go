@@ -55,10 +55,11 @@ type storageRun struct {
 	options   []dup.SessionOption
 	progress  io.Writer
 	prepare   func(context.Context) int
-	// newTransport and newSource are the transport factory and the source builder of
-	// the collection of backup, see Deps.
-	newTransport TransportFactory
-	newSource    source.Builder
+	// newTransport, newSource and configureMongo are the transport factory, the source
+	// builder and the setup of mongo-tools of backup, see Deps.
+	newTransport   TransportFactory
+	newSource      source.Builder
+	configureMongo func(*slog.Logger)
 }
 
 // stepFailure is a failed step of a run with the storage: the operation of the record,

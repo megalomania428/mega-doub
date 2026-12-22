@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/freezer/mongofsync"
+	"github.com/megalomania428/mega-doub/engine/pkg/mongox"
+	"github.com/megalomania428/mega-doub/engine/pkg/source/mongodb"
 	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -38,6 +41,9 @@ type Deps struct {
 	// NewSource builds a source of backup from its configuration, source.Build when it
 	// is nil.
 	NewSource source.Builder
+	// ConfigureMongo sets mongo-tools up for the process with the logger of the command
+	// before a backup with MongoDB, mongox.Configure when it is nil.
+	ConfigureMongo func(*slog.Logger)
 }
 
 // New returns the handler of all commands with the given dependencies. It registers the
@@ -49,7 +55,9 @@ func New(deps Deps) cli.Handler {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	mongofsync.Register()
 	rclone.Register()
+	mongodb.Register()
 	if deps.NewResolver == nil {
 		deps.NewResolver = secret.New
 	}
@@ -58,6 +66,9 @@ func New(deps Deps) cli.Handler {
 	}
 	if deps.NewSource == nil {
 		deps.NewSource = source.Build
+	}
+	if deps.ConfigureMongo == nil {
+		deps.ConfigureMongo = mongox.Configure
 	}
 	return func(ctx context.Context, inv cli.Invocation, env cli.Env) int {
 		return handle(ctx, deps, inv, env)
@@ -128,7 +139,8 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 		if storageCommand(inv.Command) && !inv.Global.DryRun {
 			env.Logger.Info("command", commandAttrs(inv, loaded.Config)...)
 			run := storageRun{logger: env.Logger, loaded: loaded, resolver: r,
-				newTransport: deps.NewTransport, newSource: deps.NewSource}
+				newTransport: deps.NewTransport, newSource: deps.NewSource,
+				configureMongo: deps.ConfigureMongo}
 			if !noProgress(inv, loaded.Config) {
 				run.progress = env.Stderr
 			}

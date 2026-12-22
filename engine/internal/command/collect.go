@@ -1,4 +1,4 @@
-// cspell:ignore duplicacy openssh
+// cspell:ignore duplicacy fsynclock openssh
 
 // Package command is documented in command.go.
 package command
@@ -13,7 +13,9 @@ import (
 	"slices"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
+	"github.com/megalomania428/mega-doub/engine/pkg/freezer/mongofsync"
 	"github.com/megalomania428/mega-doub/engine/pkg/rclonex"
+	"github.com/megalomania428/mega-doub/engine/pkg/source/mongodb"
 	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/guards"
@@ -114,6 +116,11 @@ func (cl *collection) prepare(ctx context.Context) int {
 	// One local transport serves the recovery of the freezes and the sources and the
 	// freezers of the collection.
 	local := transport.NewLocal()
+	// mongo-tools is set up once for the process before the recovery of the freezes, in
+	// which mongo-fsynclock opens its server with the client of mongo-tools.
+	if hasMongo(c) {
+		sr.configureMongo(sr.logger)
+	}
 	// The freezes and then the post hooks of the previous runs go before anything else
 	// that may fail here, as Thaw goes before post, so that no source and no target stays
 	// frozen.
@@ -176,6 +183,21 @@ func hasRclone(c *config.Config) bool {
 	return slices.ContainsFunc(c.Targets, func(t config.Target) bool {
 		return slices.ContainsFunc(t.Sources, func(s config.SourceConfig) bool {
 			return s.SourceType() == rclone.Type
+		})
+	})
+}
+
+// hasMongo reports whether a target of c has a source of the type mongodb or a source
+// with the freezer provider mongo-fsynclock.
+func hasMongo(c *config.Config) bool {
+	return slices.ContainsFunc(c.Targets, func(t config.Target) bool {
+		return slices.ContainsFunc(t.Sources, func(s config.SourceConfig) bool {
+			if s.SourceType() == mongodb.Type {
+				return true
+			}
+			h := s.SourceHooks()
+			return h != nil && h.Freeze != nil && h.Freeze.Config != nil &&
+				h.Freeze.Config.FreezerProvider() == mongofsync.Provider
 		})
 	})
 }

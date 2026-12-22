@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cspell:ignore doub mapfile mktemp testdata
+# cspell:ignore doub fsynclock mapfile mktemp testdata
 # Checks the exit codes of the mega-doub binary given as the only argument: the commands,
 # the configuration files of golang/testdata and init, backup and prune on a local
 # storage in RUNNER_TEMP, or /tmp without it. The binary is not built here.
@@ -107,6 +107,30 @@ rclone_head=('---' 'global:' "  copy_dir: '${dir}/rclone/copy'"
   printf '%s\n' "${head[@]}" '    hooks:' "${freeze[@]/#/      }" "${source[@]}" \
     >"${freeze_dir}/target.yaml" || exit 1
   expect 2 config validate -c "${freeze_dir}/target.yaml"
+) || exit 1
+# MongoDB: the source mongodb with the defaults is valid, and so is the freezer provider
+# mongo-fsynclock of a files source; mongo-fsynclock locks one server, so replica_set is
+# a problem.
+mongo_head=('---' 'global:' "  copy_dir: '${dir}/mongo/copy'"
+  "  state_dir: '${dir}/mongo/state'" 'storage:' "  url: '${dir}/mongo/storage'"
+  '  snapshot_id: smoke' "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:'
+  '  - name: local' '    transport: local' '    sources:')
+(
+  mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+    >"${mongo_dir}/mongodb.yaml" || exit 1
+  expect 0 config validate -c "${mongo_dir}/mongodb.yaml"
+) || exit 1
+(
+  mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
+  mongo_freeze=('      - id: data' '        type: files' "        paths: ['/srv/./data']"
+    '        hooks:' '          freeze:' '            provider: mongo-fsynclock')
+  printf '%s\n' "${mongo_head[@]}" "${mongo_freeze[@]}" >"${mongo_dir}/freeze.yaml" ||
+    exit 1
+  expect 0 config validate -c "${mongo_dir}/freeze.yaml"
+  printf '%s\n' "${mongo_head[@]}" "${mongo_freeze[@]}" '            replica_set: rs0' \
+    >"${mongo_dir}/replica-set.yaml" || exit 1
+  expect 2 config validate -c "${mongo_dir}/replica-set.yaml"
 ) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
