@@ -6,6 +6,7 @@
     "doub",
     "lintignore",
     "mongoconn",
+    "mongofsync",
     "mongox",
     "pgbackup",
     "pgbasebackup",
