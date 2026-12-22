@@ -27,11 +27,15 @@ func TestConfig_Validate(t *testing.T) {
 				Timeout: ptr(config.Duration(1))},
 		},
 		{
-			name: "not supported yet",
+			name: "json",
+			c:    Config{SourceBase: base, Format: ptr(formatJSON)},
+		},
+		{
+			name: "json with archive and oplog",
 			c: Config{SourceBase: base, Format: ptr(formatJSON), Archive: ptr(true),
 				Oplog: ptr(true)},
 			want: []config.Problem{
-				{Path: "format", Message: "json is not supported yet"},
+				{Path: "format", Message: "json does not support archive and oplog"},
 				{Path: "archive", Message: "true is not supported yet"},
 				{Path: "oplog", Message: "true is not supported yet"},
 			},

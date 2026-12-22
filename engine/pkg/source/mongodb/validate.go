@@ -17,8 +17,9 @@ const (
 )
 
 // Validate checks the connection fields and then the fields of the source in the order
-// of the schema, one problem per path. format json, archive true and oplog true are
-// problems until the source supports them.
+// of the schema, one problem per path. archive true and oplog true are problems until
+// the source supports them; format json with either of them is a problem, see
+// jsonProblems.
 func (c Config) Validate() []config.Problem {
 	problems := c.Config.Validate()
 	for _, p := range []dump.Patterns{
@@ -33,8 +34,7 @@ func (c Config) Validate() []config.Problem {
 		switch *c.Format {
 		case formatBSON:
 		case formatJSON:
-			problems = append(problems,
-				config.Problem{Path: "format", Message: formatJSON + msgNotSupported})
+			problems = append(problems, jsonProblems(c.Archive, c.Oplog)...)
 		default:
 			problems = append(problems, config.Problem{Path: "format", Message: msgFormat})
 		}

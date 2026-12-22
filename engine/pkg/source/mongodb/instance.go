@@ -1,4 +1,4 @@
-// cspell:ignore mongoconn mongodump mongox Progressor
+// cspell:ignore mongoconn mongodump mongoexport mongox Progressor
 
 // Package mongodb is documented in mongodb.go.
 package mongodb
@@ -105,6 +105,9 @@ type steps struct {
 	// ended, when set, is called after an instance that run left running has returned
 	// from dump and reads no collection.
 	ended func()
+	// tool names the instance in the records and the errors of run, mongoexport for
+	// format json; empty is mongodump.
+	tool string
 }
 
 // newInstance returns the MongoDump of the database with the options and the masks of
@@ -190,7 +193,7 @@ func (st steps) run(ctx context.Context, log *slog.Logger, item string) error {
 	go func() {
 		defer func() {
 			if v := recover(); v != nil {
-				done <- fmt.Errorf("mongodump panicked: %v", v)
+				done <- fmt.Errorf("%s panicked: %v", st.toolName(), v)
 			}
 		}()
 		disconnect, err := st.init()
@@ -239,7 +242,7 @@ func (st steps) run(ctx context.Context, log *slog.Logger, item string) error {
 		// A worker that took the session before Dump closed it may still create an empty
 		// file of its next collection after run returned, so a failed database can
 		// leave its temporary directory until its next run.
-		log.Warn(msgNotStopped, "item", item)
+		st.warnNotStopped(log, item)
 		// An init that returns after the mark disconnects the client and does not dump;
 		// one that returns just before it is disconnected by awaitEnd at once.
 		close(abandoned)
@@ -249,9 +252,9 @@ func (st steps) run(ctx context.Context, log *slog.Logger, item string) error {
 		go st.awaitEnd(returned, ready, done)
 		// The waits ended stopLimit after the end of ctx or the failed dump.
 		if err != nil {
-			return fmt.Errorf("%w within %s: %w", errNotStopped, stopLimit, err)
+			return fmt.Errorf("%w within %s: %w", st.notStopped(), stopLimit, err)
 		}
-		return fmt.Errorf("%w within %s", errNotStopped, stopLimit)
+		return fmt.Errorf("%w within %s", st.notStopped(), stopLimit)
 	}
 	if ctx.Err() != nil {
 		return errors.Join(ctx.Err(), err)

@@ -21,8 +21,13 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/source"
 )
 
-// closeTimeout limits the disconnection of the client of the source at the end of Run.
-const closeTimeout = 10 * time.Second
+// closeTimeout limits the disconnection of the client of the source at the end of Run,
+// closeCanceled the one after the cancel of Run, which returns soon even if the server
+// no longer answers.
+const (
+	closeTimeout  = 10 * time.Second
+	closeCanceled = time.Second
+)
 
 // dirForm is the form of the artifact of a database: the directory of its encoded name
 // without a suffix.
@@ -30,8 +35,8 @@ var dirForm = dump.Form{Dir: true}
 
 var (
 	errNoTransport = errors.New("mongodb: the runtime has no transport")
-	errUnsupported = errors.New("mongodb: only format bson without archive and oplog " +
-		"is supported")
+	errUnsupported = errors.New("mongodb: only formats bson and json without archive " +
+		"and oplog are supported")
 )
 
 // Run dumps every selected database into the directory dst/<name>, where <name> is the
@@ -43,7 +48,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 		return nil, errNoTransport
 	}
 	start := time.Now()
-	if s.format != formatBSON || s.archive || s.oplog {
+	if (s.format != formatBSON && s.format != formatJSON) || s.archive || s.oplog {
 		return nil, errUnsupported
 	}
 	databaseFilter, err := dump.NewFilter(
@@ -81,6 +86,12 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	}
 	// The databases go through databases_include and databases_exclude.
 	selected, skipped := databaseFilter.Select(databases)
+	if s.format == formatJSON {
+		report, err = runExport(runCtx, srv, log, collectionFilter, filepath.Clean(dst),
+			selected, skipped)
+		report.Duration = time.Since(start)
+		return report, err
+	}
 	d := dumper{srv: srv, filter: collectionFilter, log: log,
 		steps: func(database, out string, p plan) steps {
 			md := newInstance(srv, log, database, out, p, s.parallelCollections,
@@ -328,12 +339,16 @@ func dropped(ctx context.Context, srv lister, database string, missing []string)
 	return nil
 }
 
-// closeServer disconnects srv at the end of Run, no longer than closeTimeout and
-// without the cancellation of ctx. A failed disconnection joins *err when it is set and
-// is otherwise a warning of *report.
+// closeServer disconnects srv at the end of Run, no longer than closeTimeout, or
+// closeCanceled once ctx is canceled, and without the cancellation of ctx. A failed
+// disconnection joins *err when it is set and is otherwise a warning of *report.
 func closeServer(ctx context.Context, srv *mongoconn.Server, report **source.Report,
 	err *error) {
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeTimeout)
+	limit := closeTimeout
+	if ctx.Err() != nil {
+		limit = closeCanceled
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
 	cerr := srv.Close(cctx)
 	switch {

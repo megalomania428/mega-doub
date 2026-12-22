@@ -1,8 +1,9 @@
-// cspell:ignore mongoconn mongodump oplog
+// cspell:ignore mongoconn mongodump mongoexport oplog
 
 // Package mongodb is the source type mongodb: it dumps every selected database of a
 // MongoDB deployment with the mongodump library inside the process into the directory
-// <name> of the database in the directory of the source.
+// <name> of the database in the directory of the source; with format json the
+// mongoexport library exports its collections there.
 package mongodb
 
 import (
@@ -63,14 +64,16 @@ type Config struct {
 	// CollectionsExclude are the regular expressions of the collections to skip, none by
 	// default.
 	CollectionsExclude []string `yaml:"collections_exclude,omitempty"`
-	// Format is the format of the dump, bson by default; json is not supported yet.
+	// Format is the format of the dump, bson by default; json exports every selected
+	// collection with mongoexport into <database>/<collection>.json, both names encoded
+	// by dump.FileName, without archive and oplog.
 	Format *string `yaml:"format,omitempty"`
 	// Archive dumps into one archive file, false by default; true is not supported yet.
 	Archive *bool `yaml:"archive,omitempty"`
 	// Oplog adds the oplog to the dump, false by default; true is not supported yet.
 	Oplog *bool `yaml:"oplog,omitempty"`
 	// ParallelCollections is the number of the collections of a database dumped at
-	// once, 4 by default.
+	// once, 4 by default; format json exports them one by one.
 	ParallelCollections *int `yaml:"parallel_collections,omitempty"`
 	// Timeout limits the whole run of the source, 4h by default.
 	Timeout *config.Duration `yaml:"timeout,omitempty"`
