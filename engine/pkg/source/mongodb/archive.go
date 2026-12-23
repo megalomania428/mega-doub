@@ -332,8 +332,9 @@ func (f *filterWriter) Close() error {
 }
 
 // filterArchive copies the archive from in to out without the namespaces that keep
-// rejects. The stream ends after a whole block. out gets the writes through a buffer of
-// filterBuffer bytes.
+// rejects. The metadata of the prelude go out in the order of their namespaces, see
+// comparePrelude. The stream ends after a whole block. out gets the writes through a
+// buffer of filterBuffer bytes.
 func filterArchive(in io.Reader, dst io.Writer,
 	keep func(database, collection string) bool) error {
 	out := bufio.NewWriterSize(dst, filterBuffer)
@@ -352,6 +353,15 @@ func filterArchive(in io.Reader, dst io.Writer,
 	if err := parser.ReadBlock(c); err != nil {
 		return err
 	}
+	// mongo-tools writes the metadata in the order of a map, so an unchanged server
+	// gives another archive on every run, which the deduplication of the copy pays for.
+	slices.SortStableFunc(c.metadata, comparePrelude)
+	for _, m := range c.metadata {
+		if _, err := out.Write(m.raw); err != nil {
+			return err
+		}
+	}
+	c.metadata = nil
 	if _, err := out.Write(archiveTerminator); err != nil {
 		return err
 	}
@@ -374,14 +384,30 @@ func filterArchive(in io.Reader, dst io.Writer,
 	}
 }
 
-// filterConsumer is the archive.ParserConsumer of filterArchive: it passes the header,
-// the metadata and the blocks of the kept namespaces; filterArchive writes the
-// terminators.
+// filterConsumer is the archive.ParserConsumer of filterArchive: it passes the header
+// and the blocks of the kept namespaces and collects the metadata of the kept
+// namespaces of the prelude; filterArchive writes the metadata and the terminators.
 type filterConsumer struct {
-	out     io.Writer
-	keep    func(database, collection string) bool
-	prelude bool
-	skip    bool // the current block belongs to a rejected namespace
+	out      io.Writer
+	keep     func(database, collection string) bool
+	prelude  bool
+	skip     bool           // the current block belongs to a rejected namespace
+	metadata []preludeEntry // metadata of the kept namespaces of the prelude
+}
+
+// preludeEntry is the metadata of a namespace of the prelude as BSON.
+type preludeEntry struct {
+	database, collection string
+	raw                  []byte
+}
+
+// comparePrelude orders the metadata of the prelude by database, then by collection,
+// as bytes.
+func comparePrelude(a, b preludeEntry) int {
+	if c := strings.Compare(a.database, b.database); c != 0 {
+		return c
+	}
+	return strings.Compare(a.collection, b.collection)
 }
 
 // HeaderBSON takes the header of the prelude or of a block.
@@ -409,10 +435,14 @@ func (c *filterConsumer) BodyBSON(b []byte) error {
 		if err := bson.Unmarshal(b, &m); err != nil {
 			return err
 		}
-		if !c.keep(m.Database, m.Collection) {
-			return nil
+		if c.keep(m.Database, m.Collection) {
+			// b is a buffer of the parser, which its next read reuses.
+			c.metadata = append(c.metadata, preludeEntry{database: m.Database,
+				collection: m.Collection, raw: bytes.Clone(b)})
 		}
-	} else if c.skip {
+		return nil
+	}
+	if c.skip {
 		return nil
 	}
 	_, err := c.out.Write(b)

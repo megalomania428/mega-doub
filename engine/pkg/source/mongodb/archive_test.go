@@ -1,4 +1,4 @@
-// cspell:ignore metadatas mongodump oplog
+// cspell:ignore metadatas metas mongodump oplog
 
 package mongodb
 
@@ -127,7 +127,7 @@ func TestFilterArchive(t *testing.T) {
 		t.Fatalf("filterArchive() error = %v", err)
 	}
 	prelude, blocks := readArchive(t, out.Bytes())
-	if want := []string{"a.x", "a.ts"}; !slices.Equal(prelude, want) {
+	if want := []string{"a.ts", "a.x"}; !slices.Equal(prelude, want) {
 		t.Errorf("prelude = %q, want %q", prelude, want)
 	}
 	if want := []string{"a.x", "a.system.buckets.ts"}; !slices.Equal(blocks, want) {
@@ -136,6 +136,83 @@ func TestFilterArchive(t *testing.T) {
 	want := map[string][]string{"a": {"y"}, "b": {"x"}, "d": {"x"}}
 	if !reflect.DeepEqual(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
+	}
+}
+
+func TestFilterArchive_order(t *testing.T) {
+	metas := []*archive.CollectionMetadata{
+		{Database: "b", Collection: "x", Metadata: `{"indexes":[]}`, Size: 7,
+			Type: "collection"},
+		{Database: "a", Collection: "y", Metadata: `{"options":{}}`, Size: 3,
+			Type: "collection"},
+		{Database: "a", Collection: "recent", Metadata: `{"options":{"viewOn":"y"}}`,
+			Type: "view"},
+		{Database: "a", Collection: "skip", Size: 1, Type: "collection"},
+		{Database: "a", Collection: "x", Size: 5, Type: "collection"},
+	}
+	// The blocks of a.skip are rejected; the others keep their order.
+	blocks := testArchive(t, nil, []namespace{{"a", "y"}, {"b", "x"}, {"a", "skip"},
+		{"a", "x"}})[len(testPrelude(t)):]
+	keep := func(_, collection string) bool { return collection != "skip" }
+	var first []byte
+	for _, order := range [][]int{{0, 1, 2, 3, 4}, {4, 3, 2, 1, 0}, {2, 0, 4, 1, 3}} {
+		p := archive.Prelude{Header: &archive.Header{FormatVersion: "0.1",
+			ConcurrentCollections: 1}}
+		for _, i := range order {
+			p.NamespaceMetadatas = append(p.NamespaceMetadatas, metas[i])
+		}
+		var in bytes.Buffer
+		if err := p.Write(&in); err != nil {
+			t.Fatalf("Prelude.Write() error = %v", err)
+		}
+		in.Write(blocks)
+		var out bytes.Buffer
+		if err := filterArchive(&in, &out, keep); err != nil {
+			t.Fatalf("filterArchive() of the prelude in the order %v error = %v", order,
+				err)
+		}
+		if first == nil {
+			first = out.Bytes()
+		} else if !bytes.Equal(out.Bytes(), first) {
+			t.Errorf("filterArchive() of the prelude in the order %v differs from that "+
+				"of the order of metas", order)
+		}
+	}
+	prelude, got := readArchive(t, first)
+	if want := []string{"a.recent", "a.x", "a.y", "b.x"}; !slices.Equal(prelude, want) {
+		t.Errorf("prelude = %q, want %q", prelude, want)
+	}
+	if want := []string{"a.y", "b.x", "a.x"}; !slices.Equal(got, want) {
+		t.Errorf("blocks = %q, want %q", got, want)
+	}
+	// The whole output: the metadata of metas of the kept namespaces in their order,
+	// then the blocks of the input without those of a.skip, byte for byte.
+	sorted := archive.Prelude{Header: &archive.Header{FormatVersion: "0.1",
+		ConcurrentCollections: 1}}
+	for _, i := range []int{2, 4, 1, 0} {
+		sorted.NamespaceMetadatas = append(sorted.NamespaceMetadatas, metas[i])
+	}
+	var want bytes.Buffer
+	if err := sorted.Write(&want); err != nil {
+		t.Fatalf("Prelude.Write() error = %v", err)
+	}
+	want.Write(testArchive(t, nil, []namespace{{"a", "y"}, {"b", "x"},
+		{"a", "x"}})[len(testPrelude(t)):])
+	if !bytes.Equal(first, want.Bytes()) {
+		t.Errorf("filterArchive() = %q,\nwant %q", first, want.Bytes())
+	}
+	var p archive.Prelude
+	if err := p.Read(bytes.NewReader(first)); err != nil {
+		t.Fatalf("Prelude.Read() error = %v", err)
+	}
+	for _, m := range p.NamespaceMetadatas {
+		i := slices.IndexFunc(metas, func(want *archive.CollectionMetadata) bool {
+			return want.Database == m.Database && want.Collection == m.Collection
+		})
+		if i < 0 || !reflect.DeepEqual(m, metas[i]) {
+			t.Errorf("metadata of %s.%s = %+v, want that of metas", m.Database,
+				m.Collection, m)
+		}
 	}
 }
 
