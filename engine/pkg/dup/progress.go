@@ -33,7 +33,8 @@ var newProgress = ci.NewProgress
 // event of the end, as after an error or a panic of duplicacy.
 var errBackupInterrupted = errors.New("backup is interrupted")
 
-// backupProgress is the progress bar of one backup, drawn from the events of duplicacy.
+// backupProgress is the progress bar of one backup or restore, drawn from the events of
+// duplicacy.
 type backupProgress struct {
 	// start creates the bar with the total of the bytes.
 	start func(total int64) ci.ProgressBar
@@ -42,8 +43,8 @@ type backupProgress struct {
 	bar ci.ProgressBar
 }
 
-// newBackupProgress returns the progress bar of a backup with ctx, or nil when the
-// session has no elements of the bar.
+// newBackupProgress returns the progress bar of a backup or a restore with ctx, or nil
+// when the session has no elements of the bar.
 func (s *Session) newBackupProgress(ctx context.Context) *backupProgress {
 	if len(s.progress) == 0 {
 		return nil
@@ -60,12 +61,15 @@ func (s *Session) newBackupProgress(ctx context.Context) *backupProgress {
 	}}
 }
 
-// event is the next of the collector of the backup: the start creates the bar with
+// event is the next of the collector of the operation: the start creates the bar with
 // TotalBytes, a step adds its Bytes and the end finishes the bar. duplicacy calls it
-// from its workers at the same time. The bar has the context of the backup, and on a
-// canceled one go-lib-ci does not panic: the bar draws nothing or a few frames before it
-// notices the cancellation. A panic of start goes on to the caller with the mutex
-// released, so the deferred finish of Backup does not wait for it forever.
+// from its workers at the same time.
+//
+// The bar has the context of the operation, and on a canceled one go-lib-ci does not
+// panic: the bar draws nothing or a few frames before it notices the cancellation.
+//
+// A panic of start goes on with the mutex released, so the deferred finish of the
+// operation does not wait for it forever.
 func (p *backupProgress) event(event duplicacy.ProgressEvent) {
 	switch event.Kind {
 	case duplicacy.ProgressKindStart:
