@@ -168,6 +168,13 @@ func TestPlanDatabases(t *testing.T) {
 	if got := plans["app"].excluded; !reflect.DeepEqual(got, []string{"tmp_x"}) {
 		t.Errorf("plan of app excludes %v, want [tmp_x]", got)
 	}
+	// The skipped databases keep their plans for the filter of the archive.
+	if got := plans["tmp"].excluded; !reflect.DeepEqual(got, []string{"tmp_a"}) {
+		t.Errorf("plan of tmp excludes %v, want [tmp_a]", got)
+	}
+	if _, ok := plans["empty"]; !ok {
+		t.Error("planDatabases() dropped the plan of empty")
+	}
 	want := []source.SkippedItem{
 		{Name: "app.tmp_x", Reason: "matched by collections_exclude"},
 		{Name: "empty", Reason: reasonNoCollections},

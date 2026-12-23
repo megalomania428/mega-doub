@@ -33,12 +33,22 @@ func TestConfig_Validate(t *testing.T) {
 		{
 			name: "json with archive and oplog",
 			c: Config{SourceBase: base, Format: ptr(formatJSON), Archive: ptr(true),
-				Oplog: ptr(true)},
+				Oplog: ptr(true), DatabasesExclude: []string{}},
 			want: []config.Problem{
 				{Path: "format", Message: "json does not support archive and oplog"},
-				{Path: "archive", Message: "true is not supported yet"},
-				{Path: "oplog", Message: "true is not supported yet"},
 			},
+		},
+		{
+			name: "archive and oplog without a selection",
+			c: Config{SourceBase: base, Archive: ptr(true), Oplog: ptr(true),
+				DatabasesExclude: []string{}},
+		},
+		{
+			name: "oplog with a selection",
+			c: Config{SourceBase: base, Oplog: ptr(true), DatabasesInclude: []string{"a"},
+				CollectionsExclude: []string{"b"}},
+			want: []config.Problem{{Path: "oplog", Message: "true dumps the whole server " +
+				"and allows no databases_include, collections_exclude"}},
 		},
 		{
 			name: "wrong values",

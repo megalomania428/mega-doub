@@ -35,20 +35,21 @@ var dirForm = dump.Form{Dir: true}
 
 var (
 	errNoTransport = errors.New("mongodb: the runtime has no transport")
-	errUnsupported = errors.New("mongodb: only formats bson and json without archive " +
-		"and oplog are supported")
+	errUnsupported = errors.New("mongodb: only format bson and format json without " +
+		"archive and oplog are supported")
 )
 
-// Run dumps every selected database into the directory dst/<name>, where <name> is the
-// name of the database encoded by dump.FileName. The whole run ends after timeout with
-// an error that names it.
+// Run dumps every selected database into dst/<name> encoded by dump.FileName or, with
+// archive, all into dst/dump.archive; with oplog it dumps the whole server. The run
+// ends after timeout with an error that names it.
 func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	report *source.Report, err error) {
 	if rt == nil || rt.Transport == nil {
 		return nil, errNoTransport
 	}
 	start := time.Now()
-	if (s.format != formatBSON && s.format != formatJSON) || s.archive || s.oplog {
+	if (s.format != formatBSON && s.format != formatJSON) ||
+		(s.format == formatJSON && (s.archive || s.oplog)) {
 		return nil, errUnsupported
 	}
 	databaseFilter, err := dump.NewFilter(
@@ -84,21 +85,42 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if err != nil {
 		return nil, err
 	}
+	// mongodump with oplog fails on a server outside a replica set without saying why.
+	if s.oplog {
+		if err := checkReplicaSet(runCtx, srv); err != nil {
+			return nil, err
+		}
+	}
 	// The databases go through databases_include and databases_exclude.
 	selected, skipped := databaseFilter.Select(databases)
-	if s.format == formatJSON {
-		report, err = runExport(runCtx, srv, log, collectionFilter, filepath.Clean(dst),
-			selected, skipped)
-		report.Duration = time.Since(start)
-		return report, err
+	dst = filepath.Clean(dst)
+	switch {
+	case s.format == formatJSON:
+		report, err = runExport(runCtx, srv, log, collectionFilter, dst, selected, skipped)
+		// The files of the archive and oplog modes go after a run without a failed
+		// database, as with bson in directories.
+		if err == nil {
+			removeFiles(log, report, dst, archiveFile, oplogFile, preludeFile)
+		}
+	case s.archive:
+		report, err = s.runArchive(runCtx, srv, collectionFilter, log, dst, selected,
+			skipped)
+	case s.oplog:
+		report, err = s.runOplog(runCtx, srv, collectionFilter, log, dst, selected,
+			skipped)
+	default:
+		d := dumper{srv: srv, filter: collectionFilter, log: log,
+			steps: func(database, out string, p plan) steps {
+				md := newInstance(srv, log, database, out, p, s.parallelCollections,
+					s.conn.URI != "")
+				return instanceSteps(md, newTracker())
+			}}
+		report, err = d.run(runCtx, dst, selected, skipped)
+		// The files of the other modes go after a run without a failed database.
+		if err == nil {
+			removeFiles(log, report, dst, archiveFile, oplogFile, preludeFile)
+		}
 	}
-	d := dumper{srv: srv, filter: collectionFilter, log: log,
-		steps: func(database, out string, p plan) steps {
-			md := newInstance(srv, log, database, out, p, s.parallelCollections,
-				s.conn.URI != "")
-			return instanceSteps(md, newTracker())
-		}}
-	report, err = d.run(runCtx, filepath.Clean(dst), selected, skipped)
 	report.Duration = time.Since(start)
 	return report, err
 }
@@ -126,12 +148,12 @@ func (d dumper) run(ctx context.Context, dst string, databases []string,
 	var mu sync.Mutex
 	var warnings []string
 	work := func(ctx context.Context, database string) ([]source.Artifact, error) {
-		art, files, notes, err := d.dumpDatabase(ctx, dst, database, plans[database])
+		art, files, warned, err := d.dumpDatabase(ctx, dst, database, plans[database])
 		if err != nil {
 			return nil, err
 		}
 		mu.Lock()
-		warnings = append(warnings, notes...)
+		warnings = append(warnings, warned...)
 		mu.Unlock()
 		treeFiles.Add(files)
 		return []source.Artifact{art}, nil
@@ -156,8 +178,8 @@ type lister interface {
 }
 
 // planDatabases lists the collections of every database and returns the databases to
-// dump with their plans and the skipped items. A database with a bad name or a failed
-// list gets the plan of that error and fails as an item.
+// dump, the plans and the skipped items. A bad name or a failed list is the error of a
+// plan; an empty plan is skipped.
 func planDatabases(ctx context.Context, srv lister, f *dump.Filter,
 	databases []string) ([]string, map[string]plan, []source.SkippedItem) {
 	var items []string
@@ -178,12 +200,12 @@ func planDatabases(ctx context.Context, srv lister, f *dump.Filter,
 		}
 		p, sk := selectCollections(f, database, list)
 		skipped = append(skipped, sk...)
+		plans[database] = p
 		if len(p.expected) == 0 {
 			skipped = append(skipped,
 				source.SkippedItem{Name: database, Reason: reasonNoCollections})
 			continue
 		}
-		plans[database] = p
 		items = append(items, database)
 	}
 	return items, plans, skipped
@@ -211,11 +233,17 @@ func physical(dst, database string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return physicalName(dst, filepath.Base(path))
+}
+
+// physicalName returns the key of the entry name of dst in running: the path of the
+// entry under dst with the links of dst resolved.
+func physicalName(dst, name string) (string, error) {
 	resolved, err := filepath.EvalSymlinks(dst)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(resolved, filepath.Base(path)), nil
+	return filepath.Join(resolved, name), nil
 }
 
 // abort removes the temporary directory of w and joins a failed removal to err, which
@@ -283,16 +311,7 @@ func (d dumper) dumpDatabase(ctx context.Context, dst, database string,
 	if err := flatten(w.Part(), out, database); err != nil {
 		return source.Artifact{}, 0, nil, abort(w, err)
 	}
-	// An expected collection without files that the server still lists fails the
-	// database; if all were dropped, the directory is published empty.
-	res, err := check(w.Part(), p.expected, p.selected)
-	if err == nil {
-		err = dropped(ctx, d.srv, database, res.missing)
-	}
-	if err == nil {
-		// A late worker of an earlier instance may have made a directory since check.
-		err = onlyFiles(w.Part())
-	}
+	res, err := verify(ctx, d.srv, w.Part(), database, p)
 	if err != nil {
 		return source.Artifact{}, 0, nil, abort(w, err)
 	}
@@ -302,20 +321,41 @@ func (d dumper) dumpDatabase(ctx context.Context, dst, database string,
 	if err != nil {
 		return source.Artifact{}, 0, nil, err
 	}
-	var notes []string
+	return art, res.files, notes(database, res), nil
+}
+
+// verify checks the directory dir of the dump of the database against p. An expected
+// collection without files that the server still lists fails the database; if all were
+// dropped, the directory is published empty.
+func verify(ctx context.Context, srv lister, dir, database string, p plan) (checked,
+	error) {
+	res, err := check(dir, p.expected, p.selected)
+	if err == nil {
+		err = dropped(ctx, srv, database, res.missing)
+	}
+	if err == nil {
+		// A late worker of an earlier instance may have made a directory since check.
+		err = onlyFiles(dir)
+	}
+	return res, err
+}
+
+// notes returns the warnings of the result res of verify for the database.
+func notes(database string, res checked) []string {
+	var list []string
 	if len(res.extras) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: collections that appeared during the "+
+		list = append(list, fmt.Sprintf("%s: collections that appeared during the "+
 			"dump are removed from it: %s", database, strings.Join(res.extras, ", ")))
 	}
 	if len(res.orphans) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: files without a metadata file are "+
+		list = append(list, fmt.Sprintf("%s: files without a metadata file are "+
 			"removed from the dump: %s", database, strings.Join(res.orphans, ", ")))
 	}
 	if len(res.missing) > 0 {
-		notes = append(notes, fmt.Sprintf("%s: collections dropped during the dump: %s",
+		list = append(list, fmt.Sprintf("%s: collections dropped during the dump: %s",
 			database, strings.Join(res.missing, ", ")))
 	}
-	return art, res.files, notes, nil
+	return list
 }
 
 // dropped checks that the server no longer lists any of the missing collections of the

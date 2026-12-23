@@ -182,7 +182,7 @@ func TestRegister(t *testing.T) {
 			problems = append(problems, p.Path)
 		}
 	}
-	for _, want := range []string{"databases_include[0]", "format", "archive", "oplog",
+	for _, want := range []string{"databases_include[0]", "format", "oplog",
 		"parallel_collections"} {
 		path := "targets[0].sources[0]." + want
 		if !strings.Contains(strings.Join(problems, "\n"), path) {
