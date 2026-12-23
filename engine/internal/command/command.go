@@ -27,6 +27,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
+	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
 // Deps holds the dependencies of the commands. They are given explicitly, so the tests
@@ -282,9 +283,9 @@ func commandAttrs(inv cli.Invocation, c *config.Config) []any {
 		}
 		attrs = append(attrs, "files", files, "chunks", chunks, "enabled", c.Check.Enabled)
 	case "verify":
-		bytes := int64(c.Check.TestRestoreBytes)
+		bytes := units.Budget(c.Check.TestRestoreBytes).String()
 		if inv.Verify.BytesSet {
-			bytes = inv.Verify.Bytes
+			bytes = units.FormatSize(inv.Verify.Bytes)
 		}
 		attrs = append(attrs, "revision", inv.Verify.Revision, "bytes", bytes)
 	case "list":

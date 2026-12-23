@@ -54,6 +54,7 @@ func defaults(targets ...config.Target) *config.Config {
 			Instance:        "main",
 			CopyDir:         "/var/lib/mega-doub/copy/main",
 			StateDir:        "/var/lib/mega-doub/state/main",
+			RestoreDir:      "/var/lib/mega-doub/restore/main",
 			ParallelTargets: 4,
 			ParallelSources: 2,
 			LogLevel:        "info",
@@ -72,8 +73,18 @@ func defaults(targets ...config.Target) *config.Config {
 		Vault:   config.Vault{Timeout: config.Duration(30 * time.Second)},
 		Storage: config.Storage{Name: "default", Threads: 4, Tag: "mega-doub"},
 		Prune:   config.Prune{Keep: []string{}, Threads: 4},
-		Check: config.Check{Every: config.Duration(168 * time.Hour),
-			TestRestoreBytes: 256 << 20},
+		Check: config.Check{
+			Enabled:            true,
+			Every:              config.Duration(168 * time.Hour),
+			Threads:            4,
+			AfterBackup:        true,
+			AllRevisions:       true,
+			TestRestoreBytes:   config.Budget{Value: 256 << 20},
+			TestRestoreEvery:   config.Duration(168 * time.Hour),
+			ChunksEvery:        config.Duration(168 * time.Hour),
+			ChunksMaxRevisions: 7,
+			FilesEvery:         config.Duration(168 * time.Hour),
+		},
 		Targets: append([]config.Target{}, targets...),
 	}
 }
@@ -124,6 +135,7 @@ func exampleConfig() *config.Config {
 	cfg.Global.Instance = "example"
 	cfg.Global.CopyDir = "/var/lib/mega-doub/copy/example"
 	cfg.Global.StateDir = "/var/lib/mega-doub/state/example"
+	cfg.Global.RestoreDir = "/var/lib/mega-doub/restore/example"
 	cfg.Targets[1].Transport = "local"
 	cfg.Targets[1].Sources = []config.SourceConfig{files.Config{
 		SourceBase: config.SourceBase{Type: files.Type, ID: "www"},
@@ -180,6 +192,7 @@ func fullConfig() *config.Config {
 			Instance:        "full",
 			CopyDir:         "/srv/mega-doub/copy",
 			StateDir:        "/srv/mega-doub/state",
+			RestoreDir:      "/var/lib/mega-doub/restore/full",
 			ParallelTargets: 8,
 			ParallelSources: 3,
 			LogLevel:        "debug",
@@ -214,8 +227,21 @@ func fullConfig() *config.Config {
 		},
 		Prune: config.Prune{Enabled: true, Keep: []string{"0:365", "7:30", "1:7"}, Threads: 2,
 			Exclusive: true},
-		Check: config.Check{Enabled: true, Every: config.Duration(24 * time.Hour), Chunks: true,
-			Files: true, TestRestore: true, TestRestoreBytes: 1536 << 10},
+		Check: config.Check{
+			Enabled:            true,
+			Every:              config.Duration(24 * time.Hour),
+			Threads:            4,
+			AfterBackup:        true,
+			AllRevisions:       true,
+			TestRestore:        true,
+			TestRestoreBytes:   config.Budget{Value: 1536 << 10},
+			TestRestoreEvery:   config.Duration(24 * time.Hour),
+			Chunks:             true,
+			ChunksEvery:        config.Duration(24 * time.Hour),
+			ChunksMaxRevisions: 7,
+			Files:              true,
+			FilesEvery:         config.Duration(24 * time.Hour),
+		},
 		Targets: []config.Target{{
 			TargetSettings: config.TargetSettings{
 				Name:           "db02",
@@ -254,13 +280,14 @@ func TestLoad(t *testing.T) {
 	zeros.Global.Instance = ""
 	zeros.Global.CopyDir = ""
 	zeros.Global.StateDir = "/var/lib/mega-doub/state/"
+	zeros.Global.RestoreDir = "/var/lib/mega-doub/restore/"
 	zeros.Global.ParallelTargets = 0
 	zeros.Global.Timeout = 0
 	zeros.Global.Progress = config.ProgressElements{}
 	zeros.Global.Retry.BackoffCap = 0
 	zeros.Storage.Name = ""
 	zeros.Storage.Threads = 0
-	zeros.Check.TestRestoreBytes = 0
+	zeros.Check.TestRestoreBytes = config.Budget{}
 	reversed := defaults()
 	reversed.Global.Progress = config.ProgressElements{"eta", "percent", "bar", "rate",
 		"elapsed", "bytes"}
@@ -268,6 +295,7 @@ func TestLoad(t *testing.T) {
 	merged.Global.Instance = "other"
 	merged.Global.CopyDir = "/srv/copy"
 	merged.Global.StateDir = "/var/lib/mega-doub/state/other"
+	merged.Global.RestoreDir = "/var/lib/mega-doub/restore/other"
 	aliased := defaults()
 	aliased.Global.CopyDir = "/srv/custom"
 	aliased.Global.StateDir = "/srv/state"
@@ -501,7 +529,7 @@ func TestLoad(t *testing.T) {
 			name: "bad size",
 			args: args{path: "../../testdata/invalid/bad-size.yaml"},
 			wantErr: []string{
-				"bad-size.yaml:3:23: check.test_restore_bytes: invalid size: want digits",
+				"bad-size.yaml:3:23: check.test_restore_bytes: invalid budget: want a size",
 			},
 		},
 		{
@@ -1066,8 +1094,9 @@ func TestLoad(t *testing.T) {
 					"such as 30s",
 				"{file}:7:12: storage.threads: cannot construct !!str into int",
 				"{file}:8:9: storage.keys: cannot construct !!str into map[string]secret.Ref",
-				"{file}:10:23: check.test_restore_bytes: invalid size: want digits with an " +
-					"optional K, M, G or T suffix",
+				"{file}:10:23: check.test_restore_bytes: invalid budget: want a size with an " +
+					"optional K, M, G or T suffix, a percentage with at most two decimals, " +
+					"such as 5% or 0.5%, or -1",
 				"{file}:14:15: targets[0].sources[0].type: unknown source type",
 			},
 			hidden: "@example.com",

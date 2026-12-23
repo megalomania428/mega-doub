@@ -60,6 +60,37 @@ func (s Size) MarshalYAML() (any, error) {
 	return units.FormatSize(int64(s)), nil
 }
 
+// Budget is the amount of data of a test restore: a size with an optional K, M, G or T
+// suffix, a share of the revision in percent with at most two decimals or -1 for the
+// whole revision.
+type Budget units.Budget
+
+// UnmarshalYAML parses the budget with units.ParseBudget, a bare integer is bytes.
+func (b *Budget) UnmarshalYAML(node *yaml.Node) error {
+	var text string
+	if err := node.Load(&text); err != nil {
+		return err
+	}
+	v, err := units.ParseBudget(text)
+	if err != nil {
+		return valueError(err, text)
+	}
+	*b = Budget(v)
+	return nil
+}
+
+// MarshalYAML writes the budget as a string, so that -1 and a size without a suffix,
+// such as '100', are quoted and are read back the same way.
+func (b Budget) MarshalYAML() (any, error) {
+	return units.Budget(b).String(), nil
+}
+
+// String returns the budget in the form of units.Budget.String, so that logs and
+// messages print it as it is written in the file.
+func (b Budget) String() string {
+	return units.Budget(b).String()
+}
+
 // LogLevel is a log level name accepted by logging.ParseLevel.
 type LogLevel string
 

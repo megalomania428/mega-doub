@@ -255,6 +255,13 @@ func Test_handle_validate_warnings(t *testing.T) {
 		{name: "full", path: full, want: []warning{
 			{"prune.exclusive", 43, 14, "exclusive prune removes the chunks at once, it is " +
 				"safe only when nothing else uses the storage"},
+			{"check.chunks", 47, 11, "checking the chunks downloads the chunks that are " +
+				"not verified yet, a full pass downloads each chunk of the checked " +
+				"revisions and backup makes it only with " +
+				"--accept-large-expensive-downloads"},
+			{"check.files", 48, 10, "checking the files downloads and restores each file " +
+				"of the new revision, backup runs it only with " +
+				"--accept-large-expensive-downloads"},
 			{"targets[0].password", 61, 15, "value without prefix is treated as plain"},
 		}},
 		{name: "value without prefix and no sources", path: unprefixed, want: []warning{

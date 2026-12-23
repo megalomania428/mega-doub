@@ -1,4 +1,4 @@
-// Package units parses human readable sizes.
+// Package units parses human readable sizes and budgets.
 package units
 
 import (
@@ -13,6 +13,16 @@ const sizeSyntax = "digits with an optional K, M, G or T suffix"
 // ParseSize converts a decimal size with an optional K, M, G or T suffix to bytes.
 // Suffixes are case insensitive and multiply the number by powers of 1024.
 func ParseSize(s string) (int64, error) {
+	v, reason := size(s)
+	if reason != "" {
+		return 0, fmt.Errorf("invalid size %q: %s", s, reason)
+	}
+	return v, nil
+}
+
+// size converts s as ParseSize does and returns the reason of a failure instead of an
+// error, so that ParseBudget names the value once in its own error.
+func size(s string) (int64, string) {
 	digits, shift := s, 0
 	if n := len(s); n > 0 {
 		switch s[n-1] {
@@ -29,14 +39,19 @@ func ParseSize(s string) (int64, error) {
 			digits = s[:n-1]
 		}
 	}
-	if digits == "" || strings.Trim(digits, "0123456789") != "" {
-		return 0, fmt.Errorf("invalid size %q: want %s", s, sizeSyntax)
+	if !digitsOnly(digits) {
+		return 0, "want " + sizeSyntax
 	}
 	v, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil || v > math.MaxInt64>>shift {
-		return 0, fmt.Errorf("invalid size %q: exceeds %d bytes", s, int64(math.MaxInt64))
+		return 0, fmt.Sprintf("exceeds %d bytes", int64(math.MaxInt64))
 	}
-	return v << shift, nil
+	return v << shift, ""
+}
+
+// digitsOnly tells whether s is one or more ASCII digits.
+func digitsOnly(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
 // FormatSize writes n with the largest K, M, G or T suffix that divides it exactly,

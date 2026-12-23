@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/secret"
+	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
 // Result holds the problems and the warnings that Validate found, each sorted by
@@ -147,6 +148,10 @@ func (v *validator) global() {
 	stateDir := v.absolute("global.state_dir", g.StateDir)
 	if copyDir && stateDir {
 		v.directories(g.CopyDir, g.StateDir)
+	}
+	if v.absolute("global.restore_dir", g.RestoreDir) {
+		v.nested("global.restore_dir", g.RestoreDir,
+			namedDir{"global.copy_dir", g.CopyDir}, namedDir{"global.state_dir", g.StateDir})
 	}
 	if g.ParallelTargets < 1 {
 		v.problem("global.parallel_targets", "must be at least 1")
@@ -364,26 +369,37 @@ func (v *validator) storage() {
 }
 
 // storageDirs reports a local storage at the path of the valid storage.url raw that is
-// equal to an absolute global.copy_dir or global.state_dir, is inside it or holds it,
-// with one problem at storage.url per directory, global.copy_dir first: a backup would
-// put the storage or the state of the run into the archive. The paths are compared as
-// in directories; a relative directory is reported by global and is skipped here.
+// equal to an absolute global.copy_dir, global.state_dir or global.restore_dir, is
+// inside it or holds it, with one problem at storage.url per directory in this order:
+// a backup would put the storage or the state of the run into the archive, a restore
+// would write into the storage.
 func (v *validator) storageDirs(raw string) {
 	path, _ := localPath(raw)
 	g := v.l.Config.Global
-	for _, dir := range []struct{ key, path string }{
-		{"global.copy_dir", g.CopyDir}, {"global.state_dir", g.StateDir},
-	} {
-		if !filepath.IsAbs(dir.path) {
+	v.nested("storage.url", path, namedDir{"global.copy_dir", g.CopyDir},
+		namedDir{"global.state_dir", g.StateDir},
+		namedDir{"global.restore_dir", g.RestoreDir})
+}
+
+// namedDir is a directory of the configuration with the path of its key.
+type namedDir struct{ key, path string }
+
+// nested reports at the path key the directory dir that is equal to an absolute
+// directory of others, is inside it or holds it, with one problem per directory in the
+// order of others. The paths are compared as in directories; a relative directory of
+// others is reported by global and is skipped here.
+func (v *validator) nested(key, dir string, others ...namedDir) {
+	for _, other := range others {
+		if !filepath.IsAbs(other.path) {
 			continue
 		}
 		switch {
-		case filepath.Clean(path) == filepath.Clean(dir.path):
-			v.problem("storage.url", "must differ from "+dir.key)
-		case within(dir.path, path):
-			v.problem("storage.url", "must not be inside "+dir.key)
-		case within(path, dir.path):
-			v.problem("storage.url", "must not hold "+dir.key)
+		case filepath.Clean(dir) == filepath.Clean(other.path):
+			v.problem(key, "must differ from "+other.key)
+		case within(other.path, dir):
+			v.problem(key, "must not be inside "+other.key)
+		case within(dir, other.path):
+			v.problem(key, "must not hold "+other.key)
 		}
 	}
 }
@@ -431,7 +447,20 @@ func (v *validator) prune() {
 	}
 }
 
-// check checks the check section.
+// Warnings of the expensive levels of the checks of backup.
+const (
+	chunksWarning = "checking the chunks downloads the chunks that are not verified " +
+		"yet, a full pass downloads each chunk of the checked revisions and backup " +
+		"makes it only with --accept-large-expensive-downloads"
+	filesWarning = "checking the files downloads and restores each file of the new " +
+		"revision, backup runs it only with --accept-large-expensive-downloads"
+	allWarning = "a test restore of the whole revision downloads all of it, backup " +
+		"runs it only with --accept-large-expensive-downloads"
+)
+
+// check checks the check section and warns about the expensive levels. The rules of a
+// level apply only while check and the level are enabled, when backup runs the level;
+// a period *_every that takes every is reported at check.every only.
 func (v *validator) check() {
 	c := v.l.Config.Check
 	switch {
@@ -440,9 +469,57 @@ func (v *validator) check() {
 	case c.Enabled && c.Every == 0:
 		v.problem("check.every", "must be greater than zero when check is enabled")
 	}
-	if c.TestRestoreBytes < 0 {
-		v.problem("check.test_restore_bytes", "must not be negative")
+	if c.Threads < 1 {
+		v.problem("check.threads", "must be at least 1")
 	}
+	if c.ChunksMaxRevisions < 1 {
+		v.problem("check.chunks_max_revisions", "must be at least 1")
+	}
+	if c.Enabled && c.TestRestore {
+		v.budget(units.Budget(c.TestRestoreBytes))
+		v.period("check.test_restore_every", c.TestRestoreEvery, "test_restore")
+	}
+	if c.Enabled && c.Chunks {
+		v.period("check.chunks_every", c.ChunksEvery, "chunks")
+		v.warning("check.chunks", chunksWarning)
+	}
+	if c.Enabled && c.Files {
+		v.period("check.files_every", c.FilesEvery, "files")
+		v.warning("check.files", filesWarning)
+	}
+}
+
+// period reports the period every of the enabled level at path when it is set and is
+// not greater than zero.
+func (v *validator) period(path string, every Duration, level string) {
+	if !v.l.HasValue(path) {
+		return
+	}
+	switch {
+	case every < 0:
+		v.problem(path, "must not be negative")
+	case every == 0:
+		v.problem(path, enabledZero(level))
+	}
+}
+
+// budget reports the budget b of the enabled test restore that selects no data or a
+// share above 100%, and warns that -1 restores the whole revision.
+func (v *validator) budget(b units.Budget) {
+	const path = "check.test_restore_bytes"
+	switch {
+	case b.Kind == units.BudgetAll:
+		v.warning(path, allWarning)
+	case b.Value == 0:
+		v.problem(path, enabledZero("test_restore"))
+	case b.Kind == units.BudgetShare && b.Value > 100*100:
+		v.problem(path, "must not exceed 100%")
+	}
+}
+
+// enabledZero is the problem of a zero value of the enabled level.
+func enabledZero(level string) string {
+	return "must be greater than zero when check and " + level + " are enabled"
 }
 
 // targetName is the pattern of targets[].name and targets[].sources[].id. The names

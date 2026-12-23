@@ -69,8 +69,9 @@ func matchRecords(t *testing.T, records, patterns []string) {
 	}
 }
 
-// commandConfig returns a valid configuration without warnings with the lines of
-// global, prune.enabled and check.enabled set to enabled and check.files set to true.
+// commandConfig returns a valid configuration with the lines of global, prune.enabled
+// and check.enabled set to enabled and check.files set to true; with check enabled the
+// level files gives its warning at 13:10.
 func commandConfig(global string, enabled bool) string {
 	return fmt.Sprintf("---\nglobal:\n%s"+
 		"storage:\n  url: '/srv/command'\n  snapshot_id: command-main\n"+
@@ -215,6 +216,9 @@ func Test_handle_commands(t *testing.T) {
 		return fmt.Sprintf(`level=ERROR msg="invalid configuration" file=%s line=%d `+
 			`column=1 path=prune\.keep error="required by the command prune"`, path(file), line)
 	}
+	// filesWarning is the pattern of the warning of check.files of never.yaml.
+	filesWarning := `level=WARN msg="configuration warning" file=` + path("never.yaml") +
+		` line=13 column=10 path=check\.files warning=.+`
 	tests := []struct {
 		name string
 		file string
@@ -237,7 +241,7 @@ func Test_handle_commands(t *testing.T) {
 				stopped("prune", true)}},
 		{name: "prune enabled dry run", file: "never.yaml",
 			args: []string{"prune", "--dry-run", "--no-progress=false"}, want: 0, show: true,
-			wantRecords: []string{resolvedOne,
+			wantRecords: []string{filesWarning, resolvedOne,
 				command("prune", "never.yaml", dryRun+` enabled=true`),
 				stopped("prune", true)}},
 		{name: "prune without keep", file: "nokeep.yaml", args: []string{"prune"}, want: 2,
@@ -267,7 +271,7 @@ func Test_handle_commands(t *testing.T) {
 				run+` files=false chunks=true enabled=false`), stopped("check", false)}},
 		{name: "check enabled dry run", file: "never.yaml",
 			args: []string{"check", "--dry-run", "--no-progress=false"}, want: 0, show: true,
-			wantRecords: []string{resolvedOne, command("check", "never.yaml",
+			wantRecords: []string{filesWarning, resolvedOne, command("check", "never.yaml",
 				dryRun+` files=true chunks=false enabled=true`), stopped("check", true)}},
 		{name: "verify bytes from the configuration", file: "auto.yaml",
 			args: []string{"verify"}, want: 3, show: true,
@@ -295,7 +299,7 @@ func Test_handle_commands(t *testing.T) {
 				stopped("backup", true)}},
 		{name: "no progress by the configuration", file: "never.yaml",
 			args: []string{"backup", "--dry-run"}, want: 0, show: true,
-			wantRecords: []string{resolvedOne, command("backup", "never.yaml",
+			wantRecords: []string{filesWarning, resolvedOne, command("backup", "never.yaml",
 				`dry_run=true log_level=info log_format=text no_progress=true`),
 				stopped("backup", true)}},
 		{name: "no progress by the flag and the configuration", file: "auto.yaml",

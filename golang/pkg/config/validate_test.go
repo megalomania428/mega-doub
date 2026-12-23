@@ -27,7 +27,14 @@ var ownSections = []string{"vault", "storage", "prune", "check"}
 // their paths, such as the ones of the secret references, are not compared.
 var sectionWarnings = []string{"vault token is sent in clear text",
 	"exclusive prune removes the chunks at once, it is safe only when nothing else uses " +
-		"the storage"}
+		"the storage",
+	"checking the chunks downloads the chunks that are not verified yet, a full pass " +
+		"downloads each chunk of the checked revisions and backup makes it only with " +
+		"--accept-large-expensive-downloads",
+	"checking the files downloads and restores each file of the new revision, backup " +
+		"runs it only with --accept-large-expensive-downloads",
+	"a test restore of the whole revision downloads all of it, backup runs it only with " +
+		"--accept-large-expensive-downloads"}
 
 // owned tells whether the path belongs to one of the sections, or to global and
 // global.retry without sections.
@@ -181,6 +188,8 @@ func TestValidate(t *testing.T) {
 			content: "---\nglobal:\n  instance: ..\n",
 			want: []want{
 				{"global.state_dir", 2, 1, "must differ from global.copy_dir"},
+				{"global.restore_dir", 2, 1, "must differ from global.copy_dir"},
+				{"global.restore_dir", 2, 1, "must differ from global.state_dir"},
 				{"global.instance", 3, 13, `".." must match`},
 			},
 		},
@@ -282,7 +291,8 @@ func TestValidate(t *testing.T) {
 		{
 			name:    "root copy directory",
 			content: "---\nglobal:\n  copy_dir: /\n  state_dir: /srv/state\n",
-			want:    []want{{"global.state_dir", 4, 14, "must not be inside global.copy_dir"}},
+			want: []want{{"global.restore_dir", 2, 1, "must not be inside global.copy_dir"},
+				{"global.state_dir", 4, 14, "must not be inside global.copy_dir"}},
 		},
 		{
 			name:    "relative directory",
@@ -292,18 +302,22 @@ func TestValidate(t *testing.T) {
 		{
 			name:    "null copy directory inside the state directory",
 			content: "---\nglobal:\n  copy_dir: null\n  state_dir: /var/lib/mega-doub\n",
-			want:    []want{{"global.copy_dir", 3, 13, "must not be inside global.state_dir"}},
+			want: []want{{"global.restore_dir", 2, 1, "must not be inside global.state_dir"},
+				{"global.copy_dir", 3, 13, "must not be inside global.state_dir"}},
 		},
 		{
 			name:    "missing copy directory inside the state directory",
 			content: "---\nglobal:\n  state_dir: /var/lib/mega-doub\n",
-			want:    []want{{"global.copy_dir", 2, 1, "must not be inside global.state_dir"}},
+			want: []want{{"global.copy_dir", 2, 1, "must not be inside global.state_dir"},
+				{"global.restore_dir", 2, 1, "must not be inside global.state_dir"}},
 		},
 		{name: "example sections", path: "../../testdata/example.yaml", sections: ownSections},
 		{
 			name: "full sections", path: "../../testdata/full.yaml", sections: ownSections,
-			warnings: []want{{"prune.exclusive", 43, 14, "exclusive prune removes the chunks"}},
-			hidden:   "fake-",
+			warnings: []want{{"prune.exclusive", 43, 14, "exclusive prune removes the chunks"},
+				{"check.chunks", 47, 11, "checking the chunks downloads the chunks"},
+				{"check.files", 48, 10, "checking the files downloads and restores"}},
+			hidden: "fake-",
 		},
 		{
 			name: "vault missing", path: invalid + "vault-missing.yaml", sections: ownSections,
@@ -915,8 +929,16 @@ func TestValidate(t *testing.T) {
 			},
 		},
 		{
-			name:     "disabled check with zero every",
+			name:     "check enabled by default with zero every",
 			content:  base + "check:\n  every: 0\n",
+			sections: ownSections,
+			want: []want{
+				{"check.every", 7, 10, "must be greater than zero when check is enabled"},
+			},
+		},
+		{
+			name:     "disabled check with zero every",
+			content:  base + "check:\n  enabled: false\n  every: 0\n",
 			sections: ownSections,
 		},
 		{
@@ -926,6 +948,8 @@ func TestValidate(t *testing.T) {
 			name: "full targets", path: "../../testdata/full.yaml", all: true,
 			warnings: []want{
 				{"prune.exclusive", 43, 14, "exclusive prune removes the chunks"},
+				{"check.chunks", 47, 11, "checking the chunks downloads the chunks"},
+				{"check.files", 48, 10, "checking the files downloads and restores"},
 				{"targets[0].password", 61, 15, "value without prefix is treated as plain"},
 			},
 			hidden: "fake-",
@@ -1191,7 +1215,8 @@ func TestValidate(t *testing.T) {
 		row{name: "storage holding the default directories",
 			content: storage("/var/lib/mega-doub"), sections: ownSections,
 			want: []want{{"storage.url", 3, 8, "must not hold global.copy_dir"},
-				{"storage.url", 3, 8, "must not hold global.state_dir"}}},
+				{"storage.url", 3, 8, "must not hold global.state_dir"},
+				{"storage.url", 3, 8, "must not hold global.restore_dir"}}},
 		row{name: "hook fields", all: true,
 			content: base + "targets:\n  - name: local\n    transport: local\n" +
 				"    sources: [{type: test, id: data, path: /srv/data}]\n    hooks:\n" +

@@ -4,6 +4,7 @@ global:
   instance: full
   copy_dir: /srv/mega-doub/copy
   state_dir: /srv/mega-doub/state
+  restore_dir: /var/lib/mega-doub/restore/full
   parallel_targets: 8
   parallel_sources: 3
   log_level: debug
@@ -42,10 +43,18 @@ prune:
 check:
   enabled: true
   every: 24h0m0s
-  chunks: true
-  files: true
+  threads: 4
+  fail_run: false
+  after_backup: true
+  all_revisions: true
   test_restore: true
   test_restore_bytes: 1536K
+  test_restore_every: 24h0m0s
+  chunks: true
+  chunks_every: 24h0m0s
+  chunks_max_revisions: 7
+  files: true
+  files_every: 24h0m0s
 targets:
   - name: db02
     transport: ssh

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
 // node returns the YAML node of a single value.
@@ -129,6 +131,65 @@ func TestSize_MarshalYAML(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := roundTrip(t, tt.s, tt.want); got != tt.s {
 				t.Errorf("round trip = %v, want %v", got, tt.s)
+			}
+		})
+	}
+}
+
+func TestBudget_UnmarshalYAML(t *testing.T) {
+	tests := []struct {
+		name    string
+		text    string
+		want    Budget
+		wantErr bool
+	}{
+		{name: "bytes", text: "100", want: Budget{Value: 100}},
+		{name: "quoted bytes", text: "'100'", want: Budget{Value: 100}},
+		{name: "M suffix", text: "256M", want: Budget{Value: 256 << 20}},
+		{name: "share", text: "5%", want: Budget{Kind: units.BudgetShare, Value: 500}},
+		{name: "decimal share", text: "0.25%", want: Budget{Kind: units.BudgetShare,
+			Value: 25}},
+		{name: "whole revision", text: "-1", want: Budget{Kind: units.BudgetAll}},
+		{name: "quoted whole revision", text: "'-1'", want: Budget{Kind: units.BudgetAll}},
+		{name: "other negative", text: "-2", wantErr: true},
+		{name: "three decimals", text: "0.125%", wantErr: true},
+		{name: "unknown suffix", text: "10X", wantErr: true},
+		{name: "sequence", text: "[1]", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var b Budget
+			err := b.UnmarshalYAML(node(t, tt.text))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Budget.UnmarshalYAML() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			// The values of the configuration stay out of messages.
+			if err != nil && strings.Contains(err.Error(), strings.Trim(tt.text, "'")) {
+				t.Errorf("Budget.UnmarshalYAML() error = %v, want it without the value", err)
+			}
+			if b != tt.want {
+				t.Errorf("Budget.UnmarshalYAML() = %v, want %v", b, tt.want)
+			}
+		})
+	}
+}
+
+func TestBudget_MarshalYAML(t *testing.T) {
+	tests := []struct {
+		name string
+		b    Budget
+		want string
+	}{
+		{name: "zero", b: Budget{}, want: "'0'"},
+		{name: "bytes", b: Budget{Value: 100}, want: "'100'"},
+		{name: "K suffix", b: Budget{Value: 1536 << 10}, want: "1536K"},
+		{name: "share", b: Budget{Kind: units.BudgetShare, Value: 550}, want: "5.5%"},
+		{name: "whole revision", b: Budget{Kind: units.BudgetAll}, want: "'-1'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := roundTrip(t, tt.b, tt.want); got != tt.b {
+				t.Errorf("round trip = %v, want %v", got, tt.b)
 			}
 		})
 	}

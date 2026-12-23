@@ -12,8 +12,9 @@ import (
 
 // Default directories, the instance name is appended to them.
 var (
-	defaultCopyDir  = project.DataDir + "copy/"
-	defaultStateDir = project.DataDir + "state/"
+	defaultCopyDir    = project.DataDir + "copy/"
+	defaultStateDir   = project.DataDir + "state/"
+	defaultRestoreDir = project.DataDir + "restore/"
 )
 
 // Defaults of global.retry, equal to those of go-lib-ci.
@@ -42,6 +43,7 @@ type Global struct {
 	Instance        string           `yaml:"instance"`
 	CopyDir         string           `yaml:"copy_dir"`
 	StateDir        string           `yaml:"state_dir"`
+	RestoreDir      string           `yaml:"restore_dir"`
 	ParallelTargets int              `yaml:"parallel_targets"`
 	ParallelSources int              `yaml:"parallel_sources"`
 	LogLevel        LogLevel         `yaml:"log_level"`
@@ -89,14 +91,23 @@ type Prune struct {
 	Exclusive bool     `yaml:"exclusive"`
 }
 
-// Check holds the storage integrity check settings.
+// Check holds the settings of the checks of backup: the levels and their periods. A
+// period *_every that is not set takes every when the file is loaded.
 type Check struct {
-	Enabled          bool     `yaml:"enabled"`
-	Every            Duration `yaml:"every"`
-	Chunks           bool     `yaml:"chunks"`
-	Files            bool     `yaml:"files"`
-	TestRestore      bool     `yaml:"test_restore"`
-	TestRestoreBytes Size     `yaml:"test_restore_bytes"`
+	Enabled            bool     `yaml:"enabled"`
+	Every              Duration `yaml:"every"`
+	Threads            int      `yaml:"threads"`
+	FailRun            bool     `yaml:"fail_run"`
+	AfterBackup        bool     `yaml:"after_backup"`
+	AllRevisions       bool     `yaml:"all_revisions"`
+	TestRestore        bool     `yaml:"test_restore"`
+	TestRestoreBytes   Budget   `yaml:"test_restore_bytes"`
+	TestRestoreEvery   Duration `yaml:"test_restore_every"`
+	Chunks             bool     `yaml:"chunks"`
+	ChunksEvery        Duration `yaml:"chunks_every"`
+	ChunksMaxRevisions int      `yaml:"chunks_max_revisions"`
+	Files              bool     `yaml:"files"`
+	FilesEvery         Duration `yaml:"files_every"`
 }
 
 // Target is one backed up host with its sources.
@@ -145,7 +156,9 @@ func defaultConfig() *Config {
 		Vault:   Vault{Timeout: Duration(30 * time.Second)},
 		Storage: Storage{Name: "default", Threads: 4, Tag: project.Name},
 		Prune:   Prune{Keep: []string{}, Threads: 4},
-		Check:   Check{Every: Duration(168 * time.Hour), TestRestoreBytes: 256 << 20},
+		Check: Check{Enabled: true, Every: Duration(168 * time.Hour), Threads: 4,
+			AfterBackup: true, AllRevisions: true, TestRestoreBytes: Budget{Value: 256 << 20},
+			ChunksMaxRevisions: 7},
 	}
 }
 

@@ -278,6 +278,19 @@ func (l *loader) loadDocument(doc *yaml.Node) (*Loaded, []Problem) {
 	if !loaded.HasValue("global.state_dir") {
 		cfg.Global.StateDir = defaultStateDir + cfg.Global.Instance
 	}
+	if !loaded.HasValue("global.restore_dir") {
+		cfg.Global.RestoreDir = defaultRestoreDir + cfg.Global.Instance
+	}
+	// A period of a level that is missing or null takes check.every as it is loaded.
+	for path, every := range map[string]*Duration{
+		"check.test_restore_every": &cfg.Check.TestRestoreEvery,
+		"check.chunks_every":       &cfg.Check.ChunksEvery,
+		"check.files_every":        &cfg.Check.FilesEvery,
+	} {
+		if !loaded.HasValue(path) {
+			*every = cfg.Check.Every
+		}
+	}
 	loaded.Config = cfg
 	return loaded, nil
 }

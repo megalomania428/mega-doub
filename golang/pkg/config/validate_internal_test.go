@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
 func Test_validator_required(t *testing.T) {
@@ -70,23 +72,28 @@ func Test_validator_required(t *testing.T) {
 func Test_validator_check(t *testing.T) {
 	tests := []struct {
 		name string
-		// bytes replaces check.test_restore_bytes after loading: a negative size does not
-		// load.
-		bytes Size
+		// bytes replaces check.test_restore_bytes after loading.
+		bytes units.Budget
 		want  []Problem
 	}{
 		{
-			name:  "negative test restore bytes",
-			bytes: -1,
-			want: []Problem{{Line: 3, Column: 23, Path: "check.test_restore_bytes",
-				Message: "must not be negative"}},
+			name: "zero size",
+			want: []Problem{{Line: 4, Column: 23, Path: "check.test_restore_bytes",
+				Message: "must be greater than zero when check and test_restore are enabled"}},
 		},
-		{name: "zero test restore bytes"},
+		{
+			name:  "share above 100%",
+			bytes: units.Budget{Kind: units.BudgetShare, Value: 10001},
+			want: []Problem{{Line: 4, Column: 23, Path: "check.test_restore_bytes",
+				Message: "must not exceed 100%"}},
+		},
+		{name: "whole share", bytes: units.Budget{Kind: units.BudgetShare, Value: 10000}},
+		{name: "whole revision", bytes: units.Budget{Kind: units.BudgetAll}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "main.yaml")
-			content := "---\ncheck:\n  test_restore_bytes: 0\n"
+			content := "---\ncheck:\n  test_restore: true\n  test_restore_bytes: 1K\n"
 			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -94,7 +101,7 @@ func Test_validator_check(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load() error = %v", err)
 			}
-			loaded.Config.Check.TestRestoreBytes = tt.bytes
+			loaded.Config.Check.TestRestoreBytes = Budget(tt.bytes)
 			v := &validator{l: loaded}
 			v.check()
 			for i := range tt.want {
