@@ -3,7 +3,7 @@
 // Package integration is documented in manifest.go.
 package integration
 
-// cspell:ignore configdb ejson keyfile mongoimport norc nounixsocket urandom
+// cspell:ignore configdb ejson keyfile mongoimport norc nounixsocket urandom userns
 
 import (
 	"bytes"
@@ -60,6 +60,16 @@ const (
 	// mongoPasswordVar is the variable of the environment of podman exec that carries
 	// the password of a user into mongosh.
 	mongoPasswordVar = "IT_MONGO_PASSWORD"
+	// mongoDataDir is the data directory of the server in the container.
+	mongoDataDir = "/data/db"
+	// mongoUserns maps the user of the host to the user mongodb of the image, 999, so
+	// that the files of a data directory of the host belong to the user of the host.
+	mongoUserns = "--userns=keep-id:uid=999,gid=999"
+	// mongoClientHome is HOME of the programs of podman exec: mongosh writes its logs
+	// under HOME, which the image sets to mongoDataDir for the user mongodb. The
+	// directory of the key file is writable for that user and, unlike /tmp, never is
+	// the temporary directory of the test that the container sees read-only.
+	mongoClientHome = "HOME=/data/configdb"
 )
 
 // mongoVersionsVar is the variable with the versions of the servers of the stand.
@@ -113,13 +123,15 @@ type mongoStand struct {
 }
 
 // mongoServer is a server of MongoDB in a container: a replica set of one member at
-// loopback and the port of the host that the container publishes, which is also the
-// port of the server in the container.
+// loopback and the port of the host that the container publishes, which is the port of
+// the server in the container unless the server runs on a copy, see startCopy.
 type mongoServer struct {
 	stand          *mongoStand
 	version        string
 	name           string // name of the container
-	port           int    // port of the server and of the host on loopback
+	port           int    // port of the server in the container and of its member
+	published      int    // port of the host on loopback that the container publishes
+	data           string // data directory of the host, "" for the volume of the image
 	adminPassword  string // password of mongoAdmin
 	backupPassword string // password of mongoBackup
 	removed        bool   // podman has confirmed the removal of the container
@@ -156,32 +168,35 @@ func newMongoStand(t *testing.T) *mongoStand {
 // test.
 func (s *mongoStand) start(t *testing.T, version string) *mongoServer {
 	t.Helper()
-	m, err := s.startServer(t, version)
+	return s.startIn(t, version, "")
+}
+
+// startIn is start with the directory data of the host as the data directory of the
+// server, whose files then belong to the user of the host, see mongoUserns; with data ""
+// the server keeps its data in the anonymous volume of the image.
+func (s *mongoStand) startIn(t *testing.T, version, data string) *mongoServer {
+	t.Helper()
+	m, err := s.startServer(t, version, data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m
 }
 
-// startServer is start that returns its failure.
-func (s *mongoStand) startServer(t *testing.T, version string) (*mongoServer, error) {
+// startServer is startIn that returns its failure.
+func (s *mongoStand) startServer(t *testing.T, version, data string) (*mongoServer,
+	error) {
 	t.Helper()
-	var m *mongoServer
-	var started time.Duration
-	err := runOnLoopbackPort(t, func(port int) (func() error, error) {
-		attempt := &mongoServer{
+	m, started, err := s.launch(t, func(port int) *mongoServer {
+		return &mongoServer{
 			stand:          s,
 			version:        version,
 			port:           port,
+			published:      port,
+			data:           data,
 			adminPassword:  rand.Text(),
 			backupPassword: rand.Text(),
 		}
-		took, err := attempt.run(t)
-		if err != nil {
-			return attempt.discard, err
-		}
-		m, started = attempt, took
-		return attempt.discard, nil
 	})
 	if err != nil {
 		return nil, err
@@ -212,8 +227,71 @@ func (s *mongoStand) startServer(t *testing.T, version string) (*mongoServer, er
 	return m, nil
 }
 
-// run starts the container of m on its port. It returns how long podman run took. The
-// container goes away when the test ends.
+// launch starts the container of the server that attempt returns for a free port of
+// loopback, see runOnLoopbackPort, and returns the server with how long its podman run
+// took.
+func (s *mongoStand) launch(t *testing.T, attempt func(port int) *mongoServer,
+	opts ...loopbackPortOption) (*mongoServer, time.Duration, error) {
+	t.Helper()
+	var m *mongoServer
+	var started time.Duration
+	err := runOnLoopbackPort(t, func(port int) (func() error, error) {
+		next := attempt(port)
+		took, err := next.run(t)
+		if err != nil {
+			return next.discard, err
+		}
+		m, started = next, took
+		return next.discard, nil
+	}, opts...)
+	return m, started, err
+}
+
+// startCopy runs a server of the version of m on the directory data of the host, a copy
+// of the data directory of m with its replica set and its users: the server keeps the
+// port of m in the container, which the member of the replica set names, the container
+// publishes another port of the host, and the server needs neither rs.initiate nor new
+// users. It returns the copy as the writable primary with the passwords of m; the
+// container goes away with the test.
+func (m *mongoServer) startCopy(t *testing.T, data string) *mongoServer {
+	t.Helper()
+	c, started, err := m.stand.launch(t, func(port int) *mongoServer {
+		return &mongoServer{
+			stand:          m.stand,
+			version:        m.version,
+			port:           m.port,
+			published:      port,
+			data:           data,
+			adminPassword:  m.adminPassword,
+			backupPassword: m.backupPassword,
+		}
+	}, withExcludedPort(m.published))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(c.stand.ready)
+	if err := c.waitPing(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.waitPrimary(deadline); err != nil {
+		t.Fatal(err)
+	}
+	// The users of m are in the copy: the login of mongoAdmin with its password works.
+	if _, err := c.mongosh(mongoAdmin, "db.runCommand({ping: 1})"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.probePublished(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s: copy of %s, podman run %s", c.name, m.name,
+		started.Round(time.Millisecond))
+	return c
+}
+
+// run starts the container of m with the server on its port, which the container
+// publishes on the port published of loopback, and with the data directory data of the
+// host when it is set. It returns how long podman run took. The container goes away
+// when the test ends.
 func (m *mongoServer) run(t *testing.T) (time.Duration, error) {
 	t.Helper()
 	s := m.stand
@@ -225,19 +303,25 @@ func (m *mongoServer) run(t *testing.T) (time.Duration, error) {
 		m.version, s.pid)
 	t.Cleanup(func() { m.remove(t) })
 	port := strconv.Itoa(m.port)
-	cmd := podmanCommand(context.Background(), s.podman, "run", "-d", "--name", m.name,
+	publish := loopback + ":" + strconv.Itoa(m.published) + ":" + port
+	shared := s.tmp + ":" + s.tmp + ":ro"
+	args := []string{"run", "-d", "--name", m.name,
 		"--label", standLabel,
 		"--label", fmt.Sprintf("%s=%d", standLabelPID, s.pid),
 		"--label", fmt.Sprintf("%s=%d", standLabelStart, s.startTime),
 		// containers.conf can make host the default network, where -p does nothing.
-		"--network=pasta", "-p", loopback+":"+port+":"+port,
+		"--network=pasta", "-p", publish,
 		// The directory belongs to the test: with SELinux enforcing the container would
 		// not read its labels, and relabeling it is not wanted.
 		"--security-opt", "label=disable",
-		"-v", s.tmp+":"+s.tmp+":ro",
-		"--entrypoint", "sh", mongoImage+":"+m.version, "-c", mongoKeyScript, "sh",
-		"mongod", "--replSet", mongoReplicaSet, "--keyFile", mongoKeyFile, "--bind_ip_all",
-		"--port", port, "--nounixsocket")
+		"-v", shared}
+	if m.data != "" {
+		args = append(args, "-v", m.data+":"+mongoDataDir, mongoUserns)
+	}
+	args = append(args, "--entrypoint", "sh", mongoImage+":"+m.version, "-c",
+		mongoKeyScript, "sh", "mongod", "--replSet", mongoReplicaSet, "--keyFile",
+		mongoKeyFile, "--bind_ip_all", "--port", port, "--nounixsocket")
+	cmd := podmanCommand(context.Background(), s.podman, args...)
 	begin := time.Now()
 	if _, err := commandOutput("podman run "+m.name, cmd); err != nil {
 		return 0, err
@@ -293,6 +377,12 @@ func (m *mongoServer) initiate(deadline time.Time) error {
 		return fmt.Errorf("server of %s is not ready after %s (%v):\n%s", m.name,
 			m.stand.ready, err, m.logs())
 	}
+	return m.waitPrimary(deadline)
+}
+
+// waitPrimary waits until the server of m is the writable primary or the moment
+// deadline, see waitContainerUntil.
+func (m *mongoServer) waitPrimary(deadline time.Time) error {
 	return waitContainerUntil(m.stand.podman, m.name, deadline, m.stand.ready,
 		func(ctx context.Context) error {
 			_, err := commandOutput("hello of "+m.name, m.command(ctx, nil, "mongosh",
@@ -331,10 +421,10 @@ func (m *mongoServer) localURI() string {
 
 // command returns podman exec -i of the program in the container of m. Podman gets only
 // the names of the variables env (NAME=value) in its arguments and the values in its
-// environment, so no secret is in an argv.
+// environment, so no secret is in an argv. HOME of the program is mongoClientHome.
 func (m *mongoServer) command(ctx context.Context, env []string, program string,
 	args ...string) *exec.Cmd {
-	podmanArgs := []string{"exec", "-i"}
+	podmanArgs := []string{"exec", "-i", "--env", mongoClientHome}
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		podmanArgs = append(podmanArgs, "--env", name)
@@ -359,15 +449,21 @@ func (m *mongoServer) password(user string) string {
 func (m *mongoServer) mongosh(user, script string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), mongoCommandTimeout)
 	defer cancel()
-	login := fmt.Sprintf("db.getSiblingDB(\"admin\").auth(%q, process.env.%s);\n", user,
-		mongoPasswordVar)
-	out, err := commandOutput("mongosh as "+user+" in "+m.name, m.command(ctx,
-		[]string{mongoPasswordVar + "=" + m.password(user)}, "mongosh", "--quiet",
-		"--norc", m.localURI(), "--eval", login+script))
+	out, err := commandOutput("mongosh as "+user+" in "+m.name, m.shell(ctx, user,
+		script))
 	if err != nil {
 		return "", errors.New(m.redact(err.Error()))
 	}
 	return m.redact(out), nil
+}
+
+// shell returns the command of mongosh that runs the script in the container of m after
+// the login of the user, see mongosh; the context ctx ends it.
+func (m *mongoServer) shell(ctx context.Context, user, script string) *exec.Cmd {
+	login := fmt.Sprintf("db.getSiblingDB(\"admin\").auth(%q, process.env.%s);\n", user,
+		mongoPasswordVar)
+	return m.command(ctx, []string{mongoPasswordVar + "=" + m.password(user)}, "mongosh",
+		"--quiet", "--norc", m.localURI(), "--eval", login+script)
 }
 
 // tool runs the database tool program as mongoAdmin in the container of m. The password
@@ -458,7 +554,7 @@ print(EJSON.stringify(counts));`, name))
 // loopback of the host and checks that the server answers as the writable primary at
 // the address of its member.
 func (m *mongoServer) probePublished() error {
-	return probePort(m.name, m.port, func(conn net.Conn) error {
+	return probePort(m.name, m.published, func(conn net.Conn) error {
 		if _, err := conn.Write(mongoHello); err != nil {
 			return err
 		}

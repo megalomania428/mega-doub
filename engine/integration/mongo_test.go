@@ -2,7 +2,7 @@
 
 package integration
 
-// cspell:ignore ejson esac jsonl mongoimport subtests база коллекция копия
+// cspell:ignore configdb ejson esac jsonl mongoimport subtests база коллекция копия
 
 import (
 	"bytes"
@@ -375,16 +375,18 @@ func Test_mongoServer_command(t *testing.T) {
 		wantEnv  []string
 	}{
 		{
-			name:     "no variables",
-			args:     args{program: "mongosh", args: []string{"--quiet"}},
-			wantArgs: []string{"/usr/bin/podman", "exec", "-i", "c", "mongosh", "--quiet"},
+			name: "no variables",
+			args: args{program: "mongosh", args: []string{"--quiet"}},
+			wantArgs: []string{"/usr/bin/podman", "exec", "-i", "--env",
+				"HOME=/data/configdb", "c", "mongosh", "--quiet"},
 		},
 		{
 			name: "variables by name",
 			args: args{env: []string{"A=secret one", "B=x=y"}, program: "mongosh",
 				args: []string{"--eval", "1"}},
-			wantArgs: []string{"/usr/bin/podman", "exec", "-i", "--env", "A", "--env", "B",
-				"c", "mongosh", "--eval", "1"},
+			wantArgs: []string{"/usr/bin/podman", "exec", "-i", "--env",
+				"HOME=/data/configdb", "--env", "A", "--env", "B", "c", "mongosh",
+				"--eval", "1"},
 			wantEnv: []string{"A=secret one", "B=x=y"},
 		},
 	}
@@ -464,7 +466,7 @@ func Test_mongoServer_becomePrimary(t *testing.T) {
 			podman := fakeProgram(t, t.TempDir(), "podman", fmt.Sprintf(`case $1 in
 inspect) echo true;;
 logs) echo 'the log of the server';;
-exec) case $9 in
+exec) case ${11} in
 *ping*) %s;;
 *rs.initiate*) %s;;
 *isWritablePrimary*) %s;;
