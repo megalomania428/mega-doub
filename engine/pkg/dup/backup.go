@@ -170,6 +170,7 @@ func (s *Session) readRevision(ctx context.Context, r *backupRead) error {
 // no revision is created; a request during the upload of the revision at the end does
 // not stop it: the revision is created and read once, and the result comes back unless
 // that read fails. Backup, Prune and Close of a session must not run at the same time.
+// A session opened without WithCopyDir gives an error before duplicacy is called.
 func (s *Session) Backup(
 	ctx context.Context, opts ...BackupOption,
 ) (*BackupResult, error) {
@@ -178,6 +179,9 @@ func (s *Session) Backup(
 		if opt != nil {
 			opt(&o)
 		}
+	}
+	if s.copyDir == "" {
+		return nil, errors.New("backup requires a copy directory")
 	}
 	if o.threads < 1 {
 		return nil, errors.New("backup threads must be at least 1")

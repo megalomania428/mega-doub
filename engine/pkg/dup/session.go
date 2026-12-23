@@ -119,8 +119,8 @@ type sessionOptions struct {
 	progressElements []string
 }
 
-// WithCopyDir sets the directory of the copy, the repository of duplicacy; it is
-// required.
+// WithCopyDir sets the directory of the copy, the repository of duplicacy; Backup
+// requires it, and Revisions and Files do without it.
 func WithCopyDir(dir string) SessionOption {
 	return func(o *sessionOptions) { o.copyDir = dir }
 }
@@ -219,8 +219,6 @@ func WithProgress(w io.Writer, elements ...string) SessionOption {
 // progress bar.
 func (o *sessionOptions) validate() error {
 	switch {
-	case o.copyDir == "":
-		return errors.New("copy directory is required")
 	case o.stateDir == "":
 		return errors.New("state directory is required")
 	case o.storageName == "":
@@ -272,6 +270,9 @@ type Session struct {
 	// createSubdirectories has. A later attempt that reads the config creates them
 	// while it is set, as the upload of the config may have succeeded without them.
 	subdirsPending bool
+	// config is the config of the storage that Open has read; Files decrypts the
+	// metadata chunks of a revision with it.
+	config *duplicacy.Config
 	// created is set when ConfigStorage of an attempt of this Open has returned true.
 	created   bool
 	closeOnce sync.Once
@@ -605,6 +606,7 @@ func (s *Session) attempt() error {
 		s.subdirsPending = false
 	}
 	s.storage = storage
+	s.config = config
 	return nil
 }
 
@@ -749,6 +751,7 @@ func (s *Session) Close() {
 		duplicacy.RunInBackground = s.background
 		http.DefaultClient.CheckRedirect = s.checkRedirect
 		s.storage = nil
+		s.config = nil
 		openMu.Unlock()
 	})
 }

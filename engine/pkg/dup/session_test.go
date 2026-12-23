@@ -346,7 +346,6 @@ func TestOpen_required(t *testing.T) {
 		name string
 		opt  SessionOption
 	}{
-		{name: "copy directory", opt: WithCopyDir("")},
 		{name: "state directory", opt: WithStateDir("")},
 		{name: "storage name", opt: WithStorageName("")},
 		{name: "storage URL", opt: WithURL("")},
