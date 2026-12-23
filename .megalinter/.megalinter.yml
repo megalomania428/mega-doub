@@ -5,6 +5,8 @@ EXTENDS: .megalinter-action.yml
 YAML_YAMLLINT_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
 YAML_PRETTIER_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
 YAML_V8R_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
+EDITORCONFIG_EDITORCONFIG_CHECKER_FILTER_REGEX_EXCLUDE: >-
+  (^|/)(golang|engine)/pkg/artifact/(.+/)?testdata/
 ANSIBLE_ANSIBLE_LINT_ARGUMENTS: >-
   -f pep8 --force-color
   --exclude golang/testdata/invalid/alias-bomb.yaml
