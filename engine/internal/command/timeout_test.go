@@ -194,6 +194,23 @@ func Test_handle_timeout(t *testing.T) {
 			},
 			want: model.ExitOK,
 		},
+		{
+			name:         "list times out during the secrets",
+			args:         []string{"list", "-c", file},
+			resolve:      waitDone,
+			want:         model.ExitInterrupted,
+			wantRecords:  []string{timedOut},
+			wantDeadline: true,
+			expires:      true,
+		},
+		{
+			name: "restore is not limited",
+			args: []string{"restore", "--dry-run", "--revision", "1", "-c", long},
+			resolve: func(context.Context, context.CancelFunc) (secret.Value, error) {
+				return secret.NewValue("fake-stub-value"), nil
+			},
+			want: model.ExitOK,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

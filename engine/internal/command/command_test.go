@@ -284,13 +284,15 @@ func Test_handle_commands(t *testing.T) {
 			wantRecords: []string{resolvedOne,
 				command("verify", "auto.yaml", dryRun+` revision=2 bytes=0.5%`),
 				stopped("verify", true)}},
-		{name: "list", file: "auto.yaml", args: []string{"list", "--revision", "3"}, want: 3,
-			show: true,
-			wantRecords: []string{resolvedOne, command("list", "auto.yaml", run+` revision=3`),
-				stopped("list", false)}},
+		{name: "list files dry run", file: "auto.yaml",
+			args: []string{"list", "--dry-run", "--revision", "3", "--files"}, want: 0, show: true,
+			wantRecords: []string{resolvedOne,
+				command("list", "auto.yaml", dryRun+` revision=3 files=true`),
+				stopped("list", true)}},
 		{name: "list dry run", file: "auto.yaml", args: []string{"list", "--dry-run"},
 			want: 0, show: true,
-			wantRecords: []string{resolvedOne, command("list", "auto.yaml", dryRun+` revision=0`),
+			wantRecords: []string{resolvedOne,
+				command("list", "auto.yaml", dryRun+` revision=0 files=false`),
 				stopped("list", true)}},
 		{name: "no progress by the flag", file: "bar.yaml",
 			args: []string{"backup", "--dry-run", "--no-progress"}, want: 0, show: true,
@@ -400,7 +402,7 @@ func Test_handle_show(t *testing.T) {
 		{name: "prune dry run", args: []string{"prune", "--dry-run"}, want: 0},
 		{name: "check", args: []string{"check"}, want: 3},
 		{name: "verify", args: []string{"verify"}, want: 3},
-		{name: "list", args: []string{"list"}, want: 3},
+		{name: "list dry run", args: []string{"list", "--dry-run"}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -477,7 +479,7 @@ func Test_handle_canary(t *testing.T) {
 		unparsed: "---\nstorage:\n  url: 'sftp://u:fake-canary-url@h:bad/'\n" + valid,
 	})
 	commands := [][]string{{"backup", "--dry-run"}, {"prune", "--dry-run"}, {"check"},
-		{"verify"}, {"list"}, {"config", "validate"}, {"config", "show"}}
+		{"verify"}, {"list", "--dry-run"}, {"config", "validate"}, {"config", "show"}}
 	tests := []struct {
 		name string
 		path string

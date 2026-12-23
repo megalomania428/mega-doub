@@ -24,6 +24,7 @@ const (
 	msgLockFailed         = "lock failed"
 	msgLockReleaseFailed  = "lock release failed"
 	msgOperationFailed    = "storage operation failed"
+	msgRevisionNotFound   = "revision not found"
 	msgInitialized        = "storage initialized"
 	msgAlreadyInitialized = "storage already initialized"
 )
@@ -55,6 +56,9 @@ type storageRun struct {
 	options   []dup.SessionOption
 	progress  io.Writer
 	prepare   func(context.Context) int
+	// read is a run of a command that reads the storage: it takes no run lock and opens
+	// the session without global.copy_dir, which a command that needs it adds to options.
+	read bool
 	// newTransport, newSource and configureMongo are the transport factory, the source
 	// builder and the setup of mongo-tools of backup, see Deps.
 	newTransport   TransportFactory
@@ -71,12 +75,10 @@ type stepFailure struct {
 	session   *dup.Session
 }
 
-// run runs work with the open session of the storage under the run lock and returns the
-// code of work. The secrets of the storage come again from the cache of the resolver,
-// then the lock is taken before the session opens: a lock held by another run is the
-// record another run is in progress with the fields lock and pid, any other failure to
-// take it is the record lock failed with the fields lock and error, both with the exit
-// code 3. Then prepare runs when it is set, and its code other than 0 ends the run. A
+// run runs work with the open session of the storage under the run lock, without it for
+// a read run, and returns the code of work. The secrets of the storage come again from
+// the cache of the resolver, then acquire takes the lock before the session opens. Then
+// prepare runs when it is set, and its code other than 0 ends the run. A
 // storage without a config, dup.ErrNotInitialized in the error of the opening, is the
 // record of notInitialized with the exit code 3; another failure to open the session is
 // reported by failed with the operation of the run. The session is closed and then the
@@ -89,17 +91,13 @@ func (sr storageRun) run(
 	if err != nil {
 		return sr.failed(ctx, stepFailure{operation: sr.operation, err: err})
 	}
-	stateDir := sr.loaded.Config.Global.StateDir
-	l, err := lock.Acquire(stateDir)
-	if err != nil {
-		if busy, ok := errors.AsType[*lock.BusyError](err); ok {
-			sr.logger.Error(msgLockBusy, "lock", busy.Path, "pid", busy.PID)
-		} else {
-			sr.logger.Error(msgLockFailed, "lock", lock.Path(stateDir), "error", err.Error())
+	if !sr.read {
+		l, code := sr.acquire()
+		if code != model.ExitOK {
+			return code
 		}
-		return model.ExitStorage
+		defer sr.release(l)
 	}
-	defer sr.release(l)
 	if sr.prepare != nil {
 		if code := sr.prepare(ctx); code != model.ExitOK {
 			return code
@@ -111,6 +109,24 @@ func (sr storageRun) run(
 	}
 	defer session.Close()
 	return work(ctx, session)
+}
+
+// acquire takes the run lock of global.state_dir and returns it with the exit code 0. A
+// lock held by another run is the record another run is in progress with the fields lock
+// and pid, any other failure to take it is the record lock failed with the fields lock
+// and error; both return nil and the exit code 3.
+func (sr storageRun) acquire() (*lock.Lock, int) {
+	stateDir := sr.loaded.Config.Global.StateDir
+	l, err := lock.Acquire(stateDir)
+	if err != nil {
+		if busy, ok := errors.AsType[*lock.BusyError](err); ok {
+			sr.logger.Error(msgLockBusy, "lock", busy.Path, "pid", busy.PID)
+		} else {
+			sr.logger.Error(msgLockFailed, "lock", lock.Path(stateDir), "error", err.Error())
+		}
+		return nil, model.ExitStorage
+	}
+	return l, model.ExitOK
 }
 
 // openFailed logs the failure of the open of the session: the record of notInitialized
@@ -147,7 +163,6 @@ func (sr storageRun) sessionOptions(ctx context.Context) ([]dup.SessionOption, e
 		keys[name] = value.Reveal()
 	}
 	opts := []dup.SessionOption{
-		dup.WithCopyDir(c.Global.CopyDir),
 		dup.WithStateDir(c.Global.StateDir),
 		dup.WithStorageName(c.Storage.Name),
 		dup.WithURL(c.Storage.URL),
@@ -156,6 +171,9 @@ func (sr storageRun) sessionOptions(ctx context.Context) ([]dup.SessionOption, e
 		dup.WithKeys(keys),
 		dup.WithLogger(sr.logger),
 		dup.WithRetry(sr.loaded.Retry),
+	}
+	if !sr.read {
+		opts = append(opts, dup.WithCopyDir(c.Global.CopyDir))
 	}
 	return append(opts, sr.options...), nil
 }
@@ -166,7 +184,9 @@ func (sr storageRun) sessionOptions(ctx context.Context) ([]dup.SessionOption, e
 // error, also one that tells context.DeadlineExceeded while ctx is not done, such as a
 // timeout of one attempt, is the record storage operation failed with the fields
 // operation, id, the log ID of duplicacy when the error holds a *dup.Error, and error,
-// the full text of the error with the secrets replaced with ***, and the exit code 3.
+// the full text of the error with the secrets replaced with ***, and the exit code 3. An
+// error that is dup.ErrRevisionNotFound is the record revision not found with the same
+// fields and the exit code 2.
 func (sr storageRun) failed(ctx context.Context, f stepFailure) int {
 	if ctx.Err() != nil && (errors.Is(f.err, context.Canceled) ||
 		errors.Is(f.err, context.DeadlineExceeded)) {
@@ -180,7 +200,12 @@ func (sr storageRun) failed(ctx context.Context, f stepFailure) int {
 	if e, ok := errors.AsType[*dup.Error](f.err); ok {
 		attrs = append(attrs, "id", e.LogID)
 	}
-	sr.logger.Error(msgOperationFailed, append(attrs, "error", text)...)
+	attrs = append(attrs, "error", text)
+	if errors.Is(f.err, dup.ErrRevisionNotFound) {
+		sr.logger.Error(msgRevisionNotFound, attrs...)
+		return model.ExitConfig
+	}
+	sr.logger.Error(msgOperationFailed, attrs...)
 	return model.ExitStorage
 }
 

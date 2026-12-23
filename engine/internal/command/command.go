@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -77,13 +78,14 @@ func New(deps Deps) cli.Handler {
 }
 
 // handle loads and validates the configuration, configures the logger by it, resolves
-// the secrets and runs the command. config show does not resolve the secrets, config
-// validate does it only with --resolve. prune without prune.keep is a problem of the
-// configuration among the problems of Validate, also with --dry-run. init, backup and
-// prune without --dry-run write the record command and run with the storage by
-// storageRun.runCommand, the other commands and a dry run are stubs. global.timeout
-// limits init, backup and prune after the validation, the secrets and the command
-// included; its expiry is the record timed out and the exit code 4.
+// the secrets of commandRefs and runs the command. config show does not resolve the
+// secrets, config validate does it only with --resolve. prune without prune.keep is a
+// problem of the configuration among the problems of Validate, also with --dry-run.
+// init, backup and prune without --dry-run write the record command and run with the
+// storage by storageRun.runCommand, list without --dry-run does it by storageRun.list,
+// the other commands and a dry run are stubs. global.timeout limits the commands of
+// timeLimited after the validation, the secrets and the command included; its expiry is
+// the record timed out and the exit code 4.
 // Interruption is reported by cli.Execute, the handler keeps its code.
 func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int {
 	loaded, err := config.Load(inv.Global.Config)
@@ -129,7 +131,8 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 			// The resolver follows the logger of the file; the Vault client starts only at
 			// the first vault: reference.
 			r = deps.NewResolver(vaultOptions(loaded, env.Logger))
-			if code := resolve(workCtx, r, loaded, env.Logger); code != model.ExitOK {
+			refs := commandRefs(inv.Command, loaded.Config)
+			if code := resolve(workCtx, r, loaded, refs, env.Logger); code != model.ExitOK {
 				return code
 			}
 		}
@@ -147,9 +150,14 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 			}
 			return run.runCommand(workCtx, inv.Command)
 		}
+		if inv.Command == "list" && !inv.Global.DryRun {
+			env.Logger.Info("command", commandAttrs(inv, loaded.Config)...)
+			run := storageRun{logger: env.Logger, loaded: loaded, resolver: r}
+			return run.list(workCtx, inv.List, env.Stdout)
+		}
 		return stub(inv, env, loaded.Config)
 	}
-	if storageCommand(inv.Command) {
+	if timeLimited(inv.Command) {
 		limit := timeLimit{timeout: time.Duration(loaded.Config.Global.Timeout),
 			logger: env.Logger}
 		return limit.run(ctx, work)
@@ -164,8 +172,8 @@ type failure struct {
 	err          error
 }
 
-// resolve resolves the secret references of the configuration one by one in the order of
-// config.Refs and logs every failure, or the count of the references on success. The
+// resolve resolves the secret references refs of the configuration one by one in their
+// order and logs every failure, or the count of the references on success. The
 // values stay in the cache of the resolver. A canceled context stops the loop: the
 // failures before it are logged, cli.Execute reports the interruption. A cancellation
 // during the last reference that resolves is an interruption too, so the command does
@@ -174,8 +182,7 @@ type failure struct {
 // of the token; the failures of the vault: references keep the short text. Then all
 // the failures are sorted by position, so vault.token takes the place of its line.
 func resolve(ctx context.Context, r secret.Resolver, loaded *config.Loaded,
-	logger *slog.Logger) int {
-	refs := config.Refs(loaded.Config)
+	refs []config.RefPath, logger *slog.Logger) int {
 	var failures []failure
 	// tokenFailed is set once the failure of vault.token is added.
 	tokenFailed := false
@@ -289,7 +296,7 @@ func commandAttrs(inv cli.Invocation, c *config.Config) []any {
 		}
 		attrs = append(attrs, "revision", inv.Verify.Revision, "bytes", bytes)
 	case "list":
-		attrs = append(attrs, "revision", inv.List.Revision)
+		attrs = append(attrs, "revision", inv.List.Revision, "files", inv.List.Files)
 	}
 	return attrs
 }
@@ -300,24 +307,70 @@ func storageCommand(name string) bool {
 	return name == "init" || name == "backup" || name == "prune"
 }
 
+// readCommand tells whether the command name reads the storage: list, check, verify,
+// restore and repair. They resolve only the secrets of storage and vault.
+func readCommand(name string) bool {
+	switch name {
+	case "list", "check", "verify", "restore", "repair":
+		return true
+	}
+	return false
+}
+
+// timeLimited tells whether global.timeout limits the command name: init, backup, prune
+// and the commands that read the storage except restore, which only a signal stops.
+func timeLimited(name string) bool {
+	return storageCommand(name) || (readCommand(name) && name != "restore")
+}
+
+// commandRefs returns the secret references of config.Refs that the command name
+// resolves: a command that reads the storage resolves those of storage and vault only,
+// so a secret of a target or of a source does not stop it; any other command resolves
+// all of them.
+func commandRefs(name string, c *config.Config) []config.RefPath {
+	refs := config.Refs(c)
+	if !readCommand(name) {
+		return refs
+	}
+	return slices.DeleteFunc(refs, func(ref config.RefPath) bool {
+		return !strings.HasPrefix(ref.Path, "storage.") &&
+			!strings.HasPrefix(ref.Path, "vault.")
+	})
+}
+
 // noProgress tells whether the run draws no bar: the flag turns the bar off over the
 // file, and an empty list draws no bar even with --no-progress=false.
 func noProgress(inv cli.Invocation, c *config.Config) bool {
 	return inv.Global.NoProgress || len(c.Global.Progress) == 0
 }
 
+// msgOutputFailed is the msg of the record of a failed output.
+const msgOutputFailed = "output write failed"
+
 // show writes the safe form of the configuration to stdout, a failure is logged and
 // gives the exit code 2.
 func show(env cli.Env, c *config.Config) int {
 	out, err := config.Show(c)
-	if err == nil {
-		_, err = env.Stdout.Write(out)
-	}
 	if err != nil {
-		env.Logger.Error("output write failed", "error", err.Error())
-		return model.ExitConfig
+		return outputFailed(env.Logger, err)
+	}
+	return writeOutput(env.Logger, env.Stdout, out)
+}
+
+// writeOutput writes out to w; a failure is the record of outputFailed with the exit
+// code 2.
+func writeOutput(logger *slog.Logger, w io.Writer, out []byte) int {
+	if _, err := w.Write(out); err != nil {
+		return outputFailed(logger, err)
 	}
 	return model.ExitOK
+}
+
+// outputFailed logs the record output write failed with the field error and returns the
+// exit code 2.
+func outputFailed(logger *slog.Logger, err error) int {
+	logger.Error(msgOutputFailed, "error", err.Error())
+	return model.ExitConfig
 }
 
 // logProblems writes one record per configuration problem.

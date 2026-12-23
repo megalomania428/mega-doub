@@ -178,14 +178,22 @@ func Test_handle_resolveErrors(t *testing.T) {
 		failed(`storage\.keys\.b2_id`, 15, 13, "MEGA_DOUB_RESOLVE_B"),
 		failed(`storage\.keys\.b2_key`, 15, 13, "MEGA_DOUB_RESOLVE_B"),
 	}
+	// The commands that read the storage resolve the references of storage only.
+	read := map[string]bool{"check": true, "verify": true, "list": true, "restore": true,
+		"repair": true}
 	for _, command := range [][]string{{"config", "validate", "--resolve"},
-		{"backup", "--dry-run"}, {"prune"}, {"check"}, {"verify"}, {"list"}} {
+		{"backup", "--dry-run"}, {"prune"}, {"check"}, {"verify"}, {"list"},
+		{"restore", "--revision", "1"}, {"repair", "--resurrect"}} {
 		t.Run(strings.Join(command, " "), func(t *testing.T) {
 			got, stdout, stderr := execute(t, Deps{}, append([]string{"-c", file}, command...)...)
 			if got != 2 || stdout != "" {
 				t.Errorf("cli.Execute() = %v with stdout %q, want 2 and none", got, stdout)
 			}
-			matchRecords(t, textRecords(stderr), want)
+			wantRecords := want
+			if read[command[0]] {
+				wantRecords = want[1:]
+			}
+			matchRecords(t, textRecords(stderr), wantRecords)
 		})
 	}
 }
