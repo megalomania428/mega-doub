@@ -3,14 +3,18 @@ package cli
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/logging"
 	"github.com/megalomania428/mega-doub/pkg/model"
+	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
 // lateCancel reports cancellation from the second Err call on, as if the context
@@ -56,7 +60,7 @@ func TestExecute(t *testing.T) {
 			`hint="run 'mega-doub --help'"`}
 	}
 	rootHelp := []string{"Usage:", "mega-doub [command]", "Available Commands:",
-		"Initialize the storage"}
+		"Initialize the storage", "Repair the storage", "Restore a revision into a directory"}
 	tests := []struct {
 		name       string
 		args       args
@@ -153,7 +157,7 @@ func TestExecute(t *testing.T) {
 			wantInv: &Invocation{
 				Command: "verify",
 				Global:  defaults,
-				Verify:  Verify{Revision: 7, Bytes: 256 << 20, BytesSet: true},
+				Verify:  Verify{Revision: 7, Bytes: units.Budget{Value: 256 << 20}, BytesSet: true},
 			},
 			records: 1,
 		},
@@ -163,6 +167,179 @@ func TestExecute(t *testing.T) {
 			want:    model.ExitStorage,
 			wantInv: &Invocation{Command: "list", Global: defaults, List: List{Revision: 3}},
 			records: 1,
+		},
+		{
+			name: "check with all flags",
+			args: args{args: []string{"check", "--revision", "7", "--revision=4-6", "--all",
+				"--id", "web", "--files", "--chunks", "--fossils", "--stats", "--tabular",
+				"--persist", "--threads", "8", "--revision", "5"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "check", Global: defaults, Check: Check{
+				Revisions: []int{7, 4, 5, 6, 5}, All: true, ID: "web", Files: true,
+				FilesSet: true, Chunks: true, ChunksSet: true, Fossils: true, Stats: true,
+				Tabular: true, Persist: true, Threads: 8, ThreadsSet: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "check with an explicit false flag",
+			args: args{args: []string{"check", "--files=false"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "check", Global: defaults,
+				Check: Check{FilesSet: true}},
+			records: 1,
+		},
+		{
+			name: "check largest revision",
+			args: args{args: []string{"check", "--revision", strconv.Itoa(math.MaxInt)}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "check", Global: defaults,
+				Check: Check{Revisions: []int{math.MaxInt}}},
+			records: 1,
+		},
+		{
+			name: "check range up to the largest revision",
+			args: args{args: []string{"check", "--revision",
+				strconv.Itoa(math.MaxInt-1) + "-" + strconv.Itoa(math.MaxInt)}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "check", Global: defaults,
+				Check: Check{Revisions: []int{math.MaxInt - 1, math.MaxInt}}},
+			records: 1,
+		},
+		{
+			name: "repair with resurrect",
+			args: args{args: []string{"repair", "--resurrect", "--revision", "3",
+				"--threads", "2"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "repair", Global: defaults, Repair: Repair{
+				Check:     Check{Revisions: []int{3}, Threads: 2, ThreadsSet: true},
+				Resurrect: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "repair with rewrite and the check flags",
+			args: args{args: []string{"repair", "--rewrite", "--all", "--id", "db",
+				"--files", "--chunks", "--fossils", "--stats", "--tabular", "--persist"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "repair", Global: defaults, Repair: Repair{
+				Check: Check{All: true, ID: "db", Files: true, FilesSet: true, Chunks: true,
+					ChunksSet: true, Fossils: true, Stats: true, Tabular: true, Persist: true},
+				Rewrite: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "restore with flags and patterns",
+			args: args{args: []string{"restore", "--revision", "5", "--dir", "/srv/restore",
+				"--overwrite", "--ignore-owner", "--hash", "--persist", "--threads", "3",
+				"--", "++draft", "--b", " c", "+etc/*", "-*"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "restore", Global: defaults, Restore: Restore{
+				Revision: 5, Dir: "/srv/restore", Overwrite: true, IgnoreOwner: true,
+				Hash: true, Persist: true, Threads: 3, ThreadsSet: true,
+				Patterns: []string{"++draft", "--b", " c", "+etc/*", "-*"},
+			}},
+			records: 1,
+		},
+		{
+			name: "restore with delete and no patterns",
+			args: args{args: []string{"restore", "--revision=2", "--delete", "--"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "restore", Global: defaults,
+				Restore: Restore{Revision: 2, Delete: true}},
+			records: 1,
+		},
+		{
+			name: "verify with the whole revision and a report",
+			args: args{args: []string{"verify", "--bytes", "-1", "--report",
+				"/srv/report.json"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "verify", Global: defaults, Verify: Verify{
+				Bytes: units.Budget{Kind: units.BudgetAll}, BytesSet: true,
+				Report: "/srv/report.json",
+			}},
+			records: 1,
+		},
+		{
+			name: "verify with a share",
+			args: args{args: []string{"verify", "--bytes=5%"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "verify", Global: defaults, Verify: Verify{
+				Bytes: units.Budget{Kind: units.BudgetShare, Value: 500}, BytesSet: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "verify with a share of 100%",
+			args: args{args: []string{"verify", "--bytes", "100%"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "verify", Global: defaults, Verify: Verify{
+				Bytes: units.Budget{Kind: units.BudgetShare, Value: 10000}, BytesSet: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "list files of a revision",
+			args: args{args: []string{"list", "--revision", "3", "--files"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "list", Global: defaults,
+				List: List{Revision: 3, Files: true}},
+			records: 1,
+		},
+		{
+			name: "backup with the consent flag",
+			args: args{args: []string{"backup", "--accept-large-expensive-downloads"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "backup", Global: defaults,
+				Backup: Backup{AcceptLargeExpensiveDownloads: true}},
+			records: 1,
+		},
+		{
+			name: "restore help",
+			args: args{args: []string{"restore", "--help"}},
+			wantStdout: []string{"Usage:", "mega-doub restore [flags] [-- pattern...]",
+				"--revision", "--dir", "--overwrite", "--delete", "--ignore-owner", "--hash",
+				"--persist", "--threads"},
+		},
+		{
+			name: "repair help",
+			args: args{args: []string{"help", "repair"}},
+			wantStdout: []string{"Usage:", "mega-doub repair [flags]", "--resurrect",
+				"--rewrite", "--revision", "--all", "--id", "--files", "--chunks",
+				"--fossils", "--stats", "--tabular", "--persist", "--threads"},
+		},
+		{
+			name:       "repair help flag",
+			args:       args{args: []string{"repair", "--help"}},
+			wantStdout: []string{"Usage:", "mega-doub repair [flags]", "--resurrect"},
+		},
+		{
+			name:       "repair short help flag",
+			args:       args{args: []string{"repair", "-h"}},
+			wantStdout: []string{"Usage:", "mega-doub repair [flags]", "--rewrite"},
+		},
+		{
+			name: "check help",
+			args: args{args: []string{"check", "-h"}},
+			wantStdout: []string{"Usage:", "mega-doub check [flags]", "--revision", "--all",
+				"--id", "--fossils", "--stats", "--tabular", "--persist", "--threads"},
+		},
+		{
+			name:       "verify help",
+			args:       args{args: []string{"verify", "--help"}},
+			wantStdout: []string{"Usage:", "mega-doub verify [flags]", "--bytes", "--report"},
+		},
+		{
+			name:       "list help",
+			args:       args{args: []string{"list", "--help"}},
+			wantStdout: []string{"Usage:", "mega-doub list [flags]", "--files"},
+		},
+		{
+			name: "backup help",
+			args: args{args: []string{"backup", "--help"}},
+			wantStdout: []string{"Usage:", "mega-doub backup [flags]",
+				"--accept-large-expensive-downloads"},
 		},
 		{
 			name:    "config validate",
@@ -245,6 +422,161 @@ func TestExecute(t *testing.T) {
 			args:       args{args: []string{"verify", "--bytes", "1.5G"}},
 			want:       model.ExitConfig,
 			wantStderr: invalid(`invalid argument \"1.5G\" for \"--bytes\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check revision zero",
+			args:       args{args: []string{"check", "--revision", "0"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"0\" for \"--revision\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check descending range",
+			args:       args{args: []string{"check", "--revision", "5-3"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"5-3\" for \"--revision\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check range of one revision",
+			args:       args{args: []string{"check", "--revision", "4-4"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"4-4\" for \"--revision\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check revision with a plus sign",
+			args:       args{args: []string{"check", "--revision", "+3"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"+3\" for \"--revision\" flag`),
+			records:    1,
+		},
+		{
+			name:       "repair range end with a plus sign",
+			args:       args{args: []string{"repair", "--rewrite", "--revision", "3-+7"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"3-+7\" for \"--revision\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check range too long",
+			args:       args{args: []string{"check", "--revision", "1-65537"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`a range covers at most 65536 revisions`),
+			records:    1,
+		},
+		{
+			name:       "repair zero threads",
+			args:       args{args: []string{"repair", "--rewrite", "--threads", "0"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"0\" for \"--threads\" flag`),
+			records:    1,
+		},
+		{
+			name:       "check empty id",
+			args:       args{args: []string{"check", "--id="}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"\" for \"--id\" flag: must not be empty`),
+			records:    1,
+		},
+		{
+			name:       "repair without a repair",
+			args:       args{args: []string{"repair", "--revision", "1"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--resurrect or --rewrite is required"`),
+			records:    1,
+		},
+		{
+			name:       "restore without a revision",
+			args:       args{args: []string{"restore", "--dir", "/srv/restore"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--revision is required"`),
+			records:    1,
+		},
+		{
+			name:       "restore revision zero",
+			args:       args{args: []string{"restore", "--revision", "0"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--revision is required"`),
+			records:    1,
+		},
+		{
+			name: "restore delete with patterns",
+			args: args{args: []string{"restore", "--revision", "1", "--delete", "--",
+				"+a"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--delete cannot be used with patterns"`),
+			records:    1,
+		},
+		{
+			name:       "restore pattern before the dash",
+			args:       args{args: []string{"restore", "--revision", "1", "+a"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="pattern \"+a\" must follow --"`),
+			records:    1,
+		},
+		{
+			name:       "restore help with a pattern before the dash",
+			args:       args{args: []string{"restore", "--help", "+a"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="pattern \"+a\" must follow --"`),
+			records:    1,
+		},
+		{
+			name:       "restore empty directory",
+			args:       args{args: []string{"restore", "--revision", "1", "--dir", ""}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"\" for \"--dir\" flag: must not be empty`),
+			records:    1,
+		},
+		{
+			name:       "verify zero bytes",
+			args:       args{args: []string{"verify", "--bytes", "0"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid budget \"0\": must be greater than zero`),
+			records:    1,
+		},
+		{
+			name:       "verify zero share",
+			args:       args{args: []string{"verify", "--bytes", "0%"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid budget \"0%\": must be greater than zero`),
+			records:    1,
+		},
+		{
+			name:       "verify share above 100%",
+			args:       args{args: []string{"verify", "--bytes", "100.01%"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid budget \"100.01%\": must not exceed 100%`),
+			records:    1,
+		},
+		{
+			name:       "verify empty report",
+			args:       args{args: []string{"verify", "--report="}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`invalid argument \"\" for \"--report\" flag: must not be empty`),
+			records:    1,
+		},
+		{
+			name:       "list files without a revision",
+			args:       args{args: []string{"list", "--files"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--files requires --revision"`),
+			records:    1,
+		},
+		{
+			name:       "list files of revision zero",
+			args:       args{args: []string{"list", "--files", "--revision", "0"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--files requires --revision"`),
+			records:    1,
+		},
+		{
+			name:       "consent flag on prune",
+			args:       args{args: []string{"prune", "--accept-large-expensive-downloads"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="unknown flag: --accept-large-expensive-downloads"`),
 			records:    1,
 		},
 		{
@@ -469,6 +801,64 @@ func TestExecute(t *testing.T) {
 			}
 			if n := strings.Count(gotStderr, "\n"); n != tt.records {
 				t.Errorf("Execute() stderr has %d records, want %d: %q", n, tt.records, gotStderr)
+			}
+		})
+	}
+}
+
+// TestExecuteBoolFlags gives each boolean flag alone, so a flag bound to the field
+// of another flag fails.
+func TestExecuteBoolFlags(t *testing.T) {
+	tests := []struct {
+		args []string
+		set  func(v *Invocation)
+	}{
+		{[]string{"check", "--all"}, func(v *Invocation) { v.Check.All = true }},
+		{[]string{"check", "--files"}, func(v *Invocation) {
+			v.Check.Files, v.Check.FilesSet = true, true
+		}},
+		{[]string{"check", "--chunks"}, func(v *Invocation) {
+			v.Check.Chunks, v.Check.ChunksSet = true, true
+		}},
+		{[]string{"check", "--fossils"}, func(v *Invocation) { v.Check.Fossils = true }},
+		{[]string{"check", "--stats"}, func(v *Invocation) { v.Check.Stats = true }},
+		{[]string{"check", "--tabular"}, func(v *Invocation) { v.Check.Tabular = true }},
+		{[]string{"check", "--persist"}, func(v *Invocation) { v.Check.Persist = true }},
+		{[]string{"repair", "--resurrect"}, func(v *Invocation) { v.Repair.Resurrect = true }},
+		{[]string{"repair", "--rewrite"}, func(v *Invocation) { v.Repair.Rewrite = true }},
+		{[]string{"restore", "--overwrite"}, func(v *Invocation) {
+			v.Restore.Overwrite = true
+		}},
+		{[]string{"restore", "--delete"}, func(v *Invocation) { v.Restore.Delete = true }},
+		{[]string{"restore", "--ignore-owner"}, func(v *Invocation) {
+			v.Restore.IgnoreOwner = true
+		}},
+		{[]string{"restore", "--hash"}, func(v *Invocation) { v.Restore.Hash = true }},
+		{[]string{"restore", "--persist"}, func(v *Invocation) { v.Restore.Persist = true }},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			args := tt.args
+			want := Invocation{Command: args[0], Global: Global{
+				Config:    project.DefaultConfigPath,
+				LogLevel:  slog.LevelInfo,
+				LogFormat: logging.FormatText,
+			}}
+			// restore requires a revision.
+			if args[0] == "restore" {
+				args = append([]string{"restore", "--revision=1"}, args[1:]...)
+				want.Restore.Revision = 1
+			}
+			tt.set(&want)
+			var got *Invocation
+			handler := func(_ context.Context, inv Invocation, _ Env) int {
+				got = &inv
+				return model.ExitStorage
+			}
+			code := Execute(t.Context(), args, io.Discard, io.Discard, Build{}, handler)
+			if code != model.ExitStorage || !reflect.DeepEqual(got, &want) {
+				t.Errorf("Execute() = %d, %+v, want %d, %+v", code, got,
+					model.ExitStorage, &want)
 			}
 		})
 	}

@@ -20,7 +20,16 @@ import (
 
 var hint = "run '" + project.Name + " --help'"
 
-var errCommandRequired = errors.New("command is required")
+var (
+	errCommandRequired    = errors.New("command is required")
+	errRevisionRequired   = errors.New("--revision is required")
+	errFilesRevision      = errors.New("--files requires --revision")
+	errRepairAction       = errors.New("--resurrect or --rewrite is required")
+	errDeleteWithPatterns = errors.New("--delete cannot be used with patterns")
+)
+
+// maxRange is the largest number of revisions that one range of --revision covers.
+const maxRange = 1 << 16
 
 // Build describes the binary in the version output.
 type Build struct {
@@ -41,24 +50,65 @@ type Global struct {
 	DryRunSet     bool
 }
 
-// Check holds the flags of the check command; FilesSet and ChunksSet mark explicit flags.
+// Check holds the flags of the check command and the check flags of repair. Nil
+// Revisions, empty ID and zero Threads mean flags not given; FilesSet, ChunksSet and
+// ThreadsSet mark explicit flags.
 type Check struct {
-	Files     bool
-	FilesSet  bool
-	Chunks    bool
-	ChunksSet bool
+	Revisions  []int
+	All        bool
+	ID         string
+	Files      bool
+	FilesSet   bool
+	Chunks     bool
+	ChunksSet  bool
+	Fossils    bool
+	Stats      bool
+	Tabular    bool
+	Persist    bool
+	Threads    int
+	ThreadsSet bool
 }
 
-// Verify holds the flags of the verify command; zero Revision means the latest one.
+// Repair holds the flags of the repair command: the flags of check and the repairs.
+type Repair struct {
+	Check
+	Resurrect bool
+	Rewrite   bool
+}
+
+// Restore holds the flags of the restore command and the patterns after --. Empty
+// Dir and zero Threads mean flags not given; ThreadsSet marks an explicit flag.
+type Restore struct {
+	Revision    int
+	Dir         string
+	Overwrite   bool
+	Delete      bool
+	IgnoreOwner bool
+	Hash        bool
+	Persist     bool
+	Threads     int
+	ThreadsSet  bool
+	Patterns    []string
+}
+
+// Verify holds the flags of the verify command; zero Revision means the latest one
+// and empty Report means no report.
 type Verify struct {
 	Revision int
-	Bytes    int64
+	Bytes    units.Budget
 	BytesSet bool
+	Report   string
 }
 
 // List holds the flags of the list command; zero Revision means all revisions.
 type List struct {
 	Revision int
+	Files    bool
+}
+
+// Backup holds the flags of the backup command.
+type Backup struct {
+	AcceptLargeExpensiveDownloads bool
 }
 
 // ConfigValidate holds the flags of the config validate command.
@@ -66,14 +116,17 @@ type ConfigValidate struct {
 	Resolve bool
 }
 
-// Invocation is a parsed command line.
+// Invocation is a parsed command line. Only the flags of the command are filled.
 type Invocation struct {
 	// Command is the command path without the binary name, such as "config validate".
 	Command        string
 	Global         Global
 	Check          Check
+	Repair         Repair
+	Restore        Restore
 	Verify         Verify
 	List           List
+	Backup         Backup
 	ConfigValidate ConfigValidate
 }
 
@@ -123,23 +176,32 @@ func Execute(ctx context.Context, args []string, stdout, stderr io.Writer, build
 	return p.code
 }
 
-// parser holds the flag values of one Execute call and its outcome.
+// parser holds the flag values of one Execute call and its outcome. One command runs
+// per call, so commands with the same flags share the values.
 type parser struct {
-	stdout  io.Writer
-	stderr  io.Writer
-	handler Handler
-	logger  *slog.Logger
-	code    int
-	err     error
-	version bool
-	global  Global
-	level   levelValue
-	format  formatValue
-	check   Check
-	verify  revisionValue
-	bytes   sizeValue
-	list    revisionValue
-	resolve bool
+	stdout    io.Writer
+	stderr    io.Writer
+	handler   Handler
+	logger    *slog.Logger
+	code      int
+	err       error
+	version   bool
+	global    Global
+	level     levelValue
+	format    formatValue
+	check     Check
+	revisions revisionsValue
+	id        textValue
+	threads   threadsValue
+	repair    Repair
+	restore   Restore
+	revision  revisionValue
+	dir       textValue
+	bytes     budgetValue
+	report    textValue
+	list      List
+	backup    Backup
+	resolve   bool
 }
 
 func (p *parser) newRoot(build Build) *cobra.Command {
@@ -172,14 +234,6 @@ func (p *parser) newRoot(build Build) *cobra.Command {
 	flags.Var(&p.format, "log-format", "log format: text, json")
 	flags.BoolVar(&p.global.NoProgress, "no-progress", false, "disable progress output")
 	flags.BoolVar(&p.global.DryRun, "dry-run", false, "plan the run without changes")
-	check := p.leaf("check", "Check the storage integrity")
-	check.Flags().BoolVar(&p.check.Files, "files", false, "verify every file")
-	check.Flags().BoolVar(&p.check.Chunks, "chunks", false, "verify every chunk")
-	verify := p.leaf("verify", "Verify a revision by a test restore")
-	verify.Flags().Var(&p.verify, "revision", "revision to verify, 0 for the latest")
-	verify.Flags().Var(&p.bytes, "bytes", "amount of data to restore, such as 256M")
-	list := p.leaf("list", "List revisions in the storage")
-	list.Flags().Var(&p.list, "revision", "revision to list, 0 for all")
 	validate := p.leaf("validate", "Validate the configuration file")
 	validate.Flags().BoolVar(&p.resolve, "resolve", false, "resolve the secret references")
 	config := &cobra.Command{
@@ -193,9 +247,10 @@ func (p *parser) newRoot(build Build) *cobra.Command {
 	))
 	root.AddCommand(
 		p.leaf("init", "Initialize the storage"),
-		p.leaf("backup", "Back up the copy directory to the storage"),
+		p.backupCommand(),
 		p.leaf("prune", "Prune old revisions in the storage"),
-		check, verify, list, config,
+		p.checkCommand(), p.repairCommand(), p.restoreCommand(),
+		p.verifyCommand(), p.listCommand(), config,
 		&cobra.Command{
 			Use:   "version",
 			Short: "Print the version",
@@ -257,18 +312,115 @@ func (p *parser) leaf(use, short string) *cobra.Command {
 	return &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: p.run}
 }
 
-func (p *parser) run(cmd *cobra.Command, _ []string) error {
+func (p *parser) backupCommand() *cobra.Command {
+	cmd := p.leaf("backup", "Back up the copy directory to the storage")
+	cmd.Flags().BoolVar(&p.backup.AcceptLargeExpensiveDownloads,
+		"accept-large-expensive-downloads", false,
+		"allow the checks of backup that download large amounts of data")
+	return cmd
+}
+
+func (p *parser) checkCommand() *cobra.Command {
+	cmd := p.leaf("check", "Check the storage integrity")
+	p.checkFlags(cmd)
+	return cmd
+}
+
+func (p *parser) repairCommand() *cobra.Command {
+	cmd := p.leaf("repair", "Repair the storage")
+	p.checkFlags(cmd)
+	flags := cmd.Flags()
+	flags.BoolVar(&p.repair.Resurrect, "resurrect", false,
+		"turn referenced fossils back into chunks")
+	flags.BoolVar(&p.repair.Rewrite, "rewrite", false,
+		"rewrite chunks with recoverable corruption")
+	return cmd
+}
+
+// checkFlags declares the flags that check and repair share.
+func (p *parser) checkFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.Var(&p.revisions, "revision",
+		"the revision number of the snapshot or a range such as 3-7, repeatable")
+	flags.BoolVar(&p.check.All, "all", false, "check snapshots with any id")
+	flags.Var(&p.id, "id",
+		"check snapshots with the specified id rather than the default one")
+	flags.BoolVar(&p.check.Files, "files", false, "verify the integrity of every file")
+	flags.BoolVar(&p.check.Chunks, "chunks", false, "verify the integrity of every chunk")
+	flags.BoolVar(&p.check.Fossils, "fossils", false,
+		"search fossils if a chunk can't be found")
+	flags.BoolVar(&p.check.Stats, "stats", false,
+		"show deduplication statistics (imply --all and all revisions)")
+	flags.BoolVar(&p.check.Tabular, "tabular", false,
+		"show tabular usage and deduplication statistics "+
+			"(imply --stats, --all, and all revisions)")
+	flags.BoolVar(&p.check.Persist, "persist", false,
+		"continue processing despite chunk errors, reporting any affected "+
+			"(corrupted) files")
+	flags.Var(&p.threads, "threads", "number of threads used to verify chunks")
+}
+
+func (p *parser) restoreCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "restore [flags] [-- pattern...]",
+		Short: "Restore a revision into a directory",
+		Args:  patternsAfterDash,
+		RunE:  p.run,
+	}
+	flags := cmd.Flags()
+	flags.Var(&p.revision, "revision", "the revision number of the snapshot (required)")
+	flags.Var(&p.dir, "dir",
+		"directory to restore into, <restore_dir>/<revision> by default")
+	flags.BoolVar(&p.restore.Overwrite, "overwrite", false,
+		"overwrite existing files in the directory")
+	flags.BoolVar(&p.restore.Delete, "delete", false,
+		"delete files not in the snapshot")
+	flags.BoolVar(&p.restore.IgnoreOwner, "ignore-owner", false,
+		"do not set the original uid/gid on restored files")
+	flags.BoolVar(&p.restore.Hash, "hash", false,
+		"detect file differences by hash (rather than size and timestamp)")
+	flags.BoolVar(&p.restore.Persist, "persist", false,
+		"continue processing despite chunk errors or existing files "+
+			"(without --overwrite), reporting any affected files")
+	flags.Var(&p.threads, "threads", "number of downloading threads")
+	return cmd
+}
+
+func (p *parser) verifyCommand() *cobra.Command {
+	cmd := p.leaf("verify", "Verify a revision by a test restore")
+	flags := cmd.Flags()
+	flags.Var(&p.revision, "revision", "revision to verify, 0 for the latest")
+	flags.Var(&p.bytes, "bytes",
+		"amount of data to restore: a size such as 256M, a share such as 5%, or -1")
+	flags.Var(&p.report, "report", "file to write the report in JSON to")
+	return cmd
+}
+
+func (p *parser) listCommand() *cobra.Command {
+	cmd := p.leaf("list", "List revisions in the storage")
+	flags := cmd.Flags()
+	flags.Var(&p.revision, "revision", "revision to list, 0 for all")
+	flags.BoolVar(&p.list.Files, "files", false, "list the files of the revision")
+	return cmd
+}
+
+// patternsAfterDash accepts positional arguments only after --, as restore patterns.
+func patternsAfterDash(cmd *cobra.Command, args []string) error {
+	before := cmd.ArgsLenAtDash()
+	if before < 0 {
+		before = len(args)
+	}
+	if before > 0 {
+		return fmt.Errorf("pattern %q must follow --", args[0])
+	}
+	return nil
+}
+
+func (p *parser) run(cmd *cobra.Command, args []string) error {
 	flags := cmd.Flags()
 	inv := Invocation{
 		Command: strings.TrimPrefix(cmd.CommandPath(), project.Name+" "),
 		Global:  p.global,
-		Check:   p.check,
-		Verify: Verify{
-			Revision: int(p.verify),
-			Bytes:    p.bytes.bytes,
-			BytesSet: flags.Changed("bytes"),
-		},
-		List: List{Revision: int(p.list)},
 	}
 	inv.Global.LogLevel = p.level.level
 	inv.Global.LogFormat = logging.Format(p.format)
@@ -276,13 +428,67 @@ func (p *parser) run(cmd *cobra.Command, _ []string) error {
 	inv.Global.LogFormatSet = flags.Changed("log-format")
 	inv.Global.NoProgressSet = flags.Changed("no-progress")
 	inv.Global.DryRunSet = flags.Changed("dry-run")
-	inv.Check.FilesSet = flags.Changed("files")
-	inv.Check.ChunksSet = flags.Changed("chunks")
-	inv.ConfigValidate.Resolve = p.resolve
+	if err := p.commandFlags(cmd, args, &inv); err != nil {
+		return err
+	}
 	p.logger = logging.New(p.stderr, inv.Global.LogLevel, inv.Global.LogFormat)
 	env := Env{Stdout: p.stdout, Stderr: p.stderr, Logger: p.logger}
 	p.code = p.handler(cmd.Context(), inv, env)
 	return nil
+}
+
+// commandFlags fills the flags of the command of inv and checks their combinations.
+func (p *parser) commandFlags(cmd *cobra.Command, args []string, inv *Invocation) error {
+	flags := cmd.Flags()
+	switch inv.Command {
+	case "backup":
+		inv.Backup = p.backup
+	case "check":
+		inv.Check = p.checkValues(cmd)
+	case "repair":
+		inv.Repair = Repair{Check: p.checkValues(cmd), Resurrect: p.repair.Resurrect,
+			Rewrite: p.repair.Rewrite}
+		if !inv.Repair.Resurrect && !inv.Repair.Rewrite {
+			return errRepairAction
+		}
+	case "restore":
+		inv.Restore = p.restore
+		inv.Restore.Revision = int(p.revision)
+		inv.Restore.Dir = string(p.dir)
+		inv.Restore.Threads = int(p.threads)
+		inv.Restore.ThreadsSet = flags.Changed("threads")
+		inv.Restore.Patterns = append([]string(nil), args...)
+		if inv.Restore.Revision == 0 {
+			return errRevisionRequired
+		}
+		if inv.Restore.Delete && len(inv.Restore.Patterns) > 0 {
+			return errDeleteWithPatterns
+		}
+	case "verify":
+		inv.Verify = Verify{Revision: int(p.revision), Bytes: p.bytes.budget,
+			BytesSet: flags.Changed("bytes"), Report: string(p.report)}
+	case "list":
+		inv.List = List{Revision: int(p.revision), Files: p.list.Files}
+		if inv.List.Files && inv.List.Revision == 0 {
+			return errFilesRevision
+		}
+	case "config validate":
+		inv.ConfigValidate.Resolve = p.resolve
+	}
+	return nil
+}
+
+// checkValues returns the check flags of check or repair.
+func (p *parser) checkValues(cmd *cobra.Command) Check {
+	flags := cmd.Flags()
+	c := p.check
+	c.Revisions = []int(p.revisions)
+	c.ID = string(p.id)
+	c.FilesSet = flags.Changed("files")
+	c.ChunksSet = flags.Changed("chunks")
+	c.Threads = int(p.threads)
+	c.ThreadsSet = flags.Changed("threads")
+	return c
 }
 
 func requireCommand(_ *cobra.Command, _ []string) error {
@@ -347,21 +553,96 @@ func (v *revisionValue) Set(s string) error {
 	return nil
 }
 
-// sizeValue is the --bytes flag value parsed with units.ParseSize.
-type sizeValue struct {
-	text  string
-	bytes int64
+// revisionsValue is the repeated --revision flag value of check and repair. Each flag
+// adds a positive revision or every revision of an ascending range such as 3-7.
+type revisionsValue []int
+
+func (v *revisionsValue) String() string {
+	parts := make([]string, len(*v))
+	for i, n := range *v {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ",")
 }
 
-func (v *sizeValue) String() string { return v.text }
+func (v *revisionsValue) Type() string { return "revision" }
 
-func (v *sizeValue) Type() string { return "size" }
+func (v *revisionsValue) Set(s string) error {
+	start, end, isRange := strings.Cut(s, "-")
+	first, err := strconv.Atoi(start)
+	last := first
+	if err == nil && isRange {
+		last, err = strconv.Atoi(end)
+	}
+	// strconv.Atoi accepts a leading +, a revision has digits only.
+	if err != nil || strings.Contains(s, "+") || first < 1 || isRange && last <= first {
+		return fmt.Errorf("invalid revision %q: want a positive integer or an ascending "+
+			"range such as 3-7", s)
+	}
+	if last-first >= maxRange {
+		return fmt.Errorf("invalid revision %q: a range covers at most %d revisions",
+			s, maxRange)
+	}
+	// Counting from zero: n <= last never ends when last is math.MaxInt.
+	for n := range last - first + 1 {
+		*v = append(*v, first+n)
+	}
+	return nil
+}
 
-func (v *sizeValue) Set(s string) error {
-	n, err := units.ParseSize(s)
+// threadsValue is a positive --threads flag value.
+type threadsValue int
+
+func (v *threadsValue) String() string { return strconv.Itoa(int(*v)) }
+
+func (v *threadsValue) Type() string { return "int" }
+
+func (v *threadsValue) Set(s string) error {
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		return fmt.Errorf("invalid number of threads %q: want a positive integer", s)
+	}
+	*v = threadsValue(n)
+	return nil
+}
+
+// textValue is a string flag value that must not be empty when given.
+type textValue string
+
+func (v *textValue) String() string { return string(*v) }
+
+func (v *textValue) Type() string { return "string" }
+
+func (v *textValue) Set(s string) error {
+	if s == "" {
+		return errors.New("must not be empty")
+	}
+	*v = textValue(s)
+	return nil
+}
+
+// budgetValue is the --bytes flag value parsed with units.ParseBudget. A zero budget
+// and a share above 100% are rejected, as in the configuration.
+type budgetValue struct {
+	text   string
+	budget units.Budget
+}
+
+func (v *budgetValue) String() string { return v.text }
+
+func (v *budgetValue) Type() string { return "budget" }
+
+func (v *budgetValue) Set(s string) error {
+	budget, err := units.ParseBudget(s)
 	if err != nil {
 		return err
 	}
-	v.text, v.bytes = s, n
+	if budget.Kind != units.BudgetAll && budget.Value == 0 {
+		return fmt.Errorf("invalid budget %q: must be greater than zero", s)
+	}
+	if budget.Kind == units.BudgetShare && budget.Value > 100*100 {
+		return fmt.Errorf("invalid budget %q: must not exceed 100%%", s)
+	}
+	v.text, v.budget = s, budget
 	return nil
 }

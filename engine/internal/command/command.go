@@ -285,7 +285,7 @@ func commandAttrs(inv cli.Invocation, c *config.Config) []any {
 	case "verify":
 		bytes := units.Budget(c.Check.TestRestoreBytes).String()
 		if inv.Verify.BytesSet {
-			bytes = units.FormatSize(inv.Verify.Bytes)
+			bytes = inv.Verify.Bytes.String()
 		}
 		attrs = append(attrs, "revision", inv.Verify.Revision, "bytes", bytes)
 	case "list":
