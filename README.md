@@ -110,7 +110,7 @@ The workflow `build` has two stages: `checks`, then `build`.
 
 - `checks` runs nine jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres`, `mongo` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
   - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` and `mongo` run `sudo scripts/tests/podman.sh` first.
-  - Each job has its own `timeout-minutes`: `mongo` has `35` and `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
+  - Each job has its own `timeout-minutes`: `mongo` has `62` and `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
 - `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
   - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
   - A scheduled run builds without publishing.
@@ -294,10 +294,14 @@ A test that dies also leaves its directories in its temporary directory: the dat
 
 The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks.sh` run the tests `TestMongo.*` and `Test_.*` on a stand of MongoDB servers in rootless podman; `all` includes it. The helpers are in `engine/integration/mongo*.go`.
 
-- `MEGA_DOUB_IT_MONGO_VERSIONS` – the versions of the servers as `major.minor`, separated by spaces, `7.0 8.0` by default; CI uses the defaults. Every version is one server.
-- The image is `mirror.gcr.io/library/mongo` with the version as its tag. Every server is a replica set of one member, except the server of `TestMongoArchive_oplogErrors` without a replica set.
+- `MEGA_DOUB_IT_MONGO_VERSIONS` – the versions of the servers as `major.minor`, separated by spaces, `7.0 8.0` by default; CI uses the defaults.
+  - Every version gets its own servers; `TestMongoDumps`, `TestMongoRemote` and `TestMongoFreezeIT` run the versions in parallel.
+- The image is `mirror.gcr.io/library/mongo` with the version as its tag. A server is a replica set of one member, with two exceptions:
+  - the server of `TestMongoArchive_oplogErrors` has no replica set;
+  - `TestMongoRemote` also starts a replica set of three members and clean servers without a replica set for the restores of the oplog.
 - `TestMongoStand` checks the stand itself: the containers are named `mega-doub-it-mongo<version>-…` and carry the label `mega-doub-it`, and a test removes them when it ends.
-- `TMPDIR` is mounted read-only into every container except that of `TestMongoArchive_oplogErrors`.
+- `TMPDIR` is mounted read-only into every server container except that of `TestMongoArchive_oplogErrors`.
+  - The client container of `TestMongoRemote` mounts the directory of its scenario inside `TMPDIR` for writing and the binary read-only.
 - The stand and the PostgreSQL stand choose their own loopback port and publish it with `-p`, so `podman port` is never called.
   - If Podman cannot bind the port, the stand removes that container and starts a new one on another port, up to five attempts with a pause of at least one second between them.
   - Other failures end the start at once.
@@ -306,6 +310,16 @@ The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks
   - It checks that the marker and `fsyncLock` hold during `rsync`, that an insert in the window waits and succeeds after the thaw, and that a restored revision 1 starts as a second server with the documents of the window.
   - After `SIGKILL` the server stays locked with its marker; with the server unreachable the recovery fails and the backup exits with 1; the next backup recovers the freeze and writes a newer revision.
   - It needs `rsync`, the patched duplicacy CLI (`MEGA_DOUB_IT_PATCHED`) and rootless podman with `--userns=keep-id` for the data directory of the server.
+- `TestMongoDumps` backs up two databases with the three forms of the source `mongodb` into one revision: `bson` into directories, `bson` into `dump.archive` and `json`.
+  - It restores the revision with the patched duplicacy CLI (`MEGA_DOUB_IT_PATCHED`), loads the copies with `mongorestore` and `mongoimport` of the server into new databases and compares them with the source.
+  - A second `backup` without changes of the data must give the same files, the archive included.
+  - One database has an encoded name, so the load checks the restore of an encoded directory, see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy).
+- `TestMongoRemote` backs up the same three forms with `through: tunnel` over the SSH server of the tests.
+  - mega-doub runs in a separate podman container that reaches only the SSH port: a direct connection to any database port fails.
+  - With only the primary in `hosts`, `replica_set` and `read_preference: secondary`, the profiler of the replica set of three members shows the read of the collection on a secondary.
+  - On replica sets of one member with `through: direct` and `oplog: true`, in a directory and in an archive, it inserts documents during the dump.
+  - A restore of that revision with `--oplogReplay` on a clean server has all of them, a restore without it has none.
+  - A backup with one unreachable target exits with code `1` without secrets in the log and still writes the copy of the working target.
 
 ## Usage
 
@@ -1127,7 +1141,7 @@ The collections skipped at the start of the run are logged as `source item skipp
   - The archive dumps one collection at a time, so `parallel_collections` has no effect on it.
   - Without `oplog` a collection created during the dump may be missing from the copy.
   - Without `oplog` a collection created during the dump that mongodump reads but the selection leaves out is cut with a warning, silently in a database that existed at the start and is filtered out or internal.
-  - The archive of the whole server differs byte by byte between runs even for unchanged data, so deduplication is worse than with directories.
+  - Without `oplog` the source sorts the prelude of the archive, see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy); with `oplog: true` the archive differs between runs even for unchanged data.
   - The check of the archive covers only the header and the prelude; a cut of the body is caught by the dump error.
 - `format: json` exports every selected collection with mongoexport into `<database>/<collection>.json`: one document per line in canonical Extended JSON, both names encoded by the rule of the directory.
   - JSON keeps no indexes, collection options or view definitions; views are skipped with the reason `view: json keeps no definition`.
@@ -1165,10 +1179,17 @@ Restore a copy with the tools of MongoDB on the server of your choice; mega-doub
 Leave the database out of the path of `<uri>` and name the authentication database with `?authSource=admin`: a database in the path limits `mongorestore` to it, and `--oplogReplay` refuses it.
 
 - A directory of a database: `mongorestore --uri '<uri>' --db <database> --dir <copy>/<encoded database>`. The names of the directories are encoded, so restore each database by its real name.
-- An archive: `mongorestore --uri '<uri>' --archive=<copy>/dump.archive`.
+  - The names encode as `%XX` every byte out of `[A-Za-z0-9._-]`, a leading dot or underscore, a trailing dot and the dot of a trailing `.part` in any case.
+  - For example, the database `it_dumps_ёж` is the directory `it_dumps_%D1%91%D0%B6`.
+  - Without `--db`, point `--dir` at the copy and map the encoded name: `--nsInclude '<encoded database>.*' --nsFrom '<encoded database>.$coll$' --nsTo '<database>.$coll$'`.
+- An archive: `mongorestore --uri '<uri>' --archive=<copy>/dump.archive`. The archive keeps the real names.
+  - Without `oplog` the source writes the prelude in the order of the database and the collection, so its order no longer changes between runs.
+  - On the stand of the tests an unchanged server gives the same file; this is no guarantee for every server.
+  - With `oplog: true` mongodump writes them in its own order, and the archive differs from run to run.
 - A copy with `oplog: true`: add `--oplogReplay`; for the directory form point `--dir` at the source directory that holds `oplog.bson`.
   - `--db` is not allowed with `--oplogReplay`, so first rename every encoded directory to the real name of its database.
-- `format: json`: `mongoimport --uri '<uri>' --db <db> --collection <c> --file <file>`, one call per file; the names of the file are encoded.
+- `format: json`: `mongoimport --uri '<uri>' --db <db> --collection <c> --file <file>`, one call per file.
+  - The names of the file are encoded, so pass the real names: without `--collection` `mongoimport` takes the encoded name, such as `c%20%D0%B6` instead of `c ж`.
 
 ### MongoDB log
 
