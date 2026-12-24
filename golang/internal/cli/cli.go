@@ -26,6 +26,7 @@ var (
 	errFilesRevision      = errors.New("--files requires --revision")
 	errRepairAction       = errors.New("--resurrect or --rewrite is required")
 	errDeleteWithPatterns = errors.New("--delete cannot be used with patterns")
+	errDeleteWithPersist  = errors.New("--delete cannot be used with --persist")
 )
 
 // maxRange is the largest number of revisions that one range of --revision covers.
@@ -380,8 +381,7 @@ func (p *parser) restoreCommand() *cobra.Command {
 	flags.BoolVar(&p.restore.Hash, "hash", false,
 		"detect file differences by hash (rather than size and timestamp)")
 	flags.BoolVar(&p.restore.Persist, "persist", false,
-		"continue processing despite chunk errors or existing files "+
-			"(without --overwrite), reporting any affected files")
+		"continue processing despite chunk errors, reporting any affected files")
 	flags.Var(&p.threads, "threads", "number of downloading threads")
 	return cmd
 }
@@ -445,12 +445,14 @@ func (p *parser) commandFlags(cmd *cobra.Command, args []string, inv *Invocation
 		inv.Backup = p.backup
 	case "check":
 		inv.Check = p.checkValues(cmd)
+		return checkCombination(Repair{Check: inv.Check})
 	case "repair":
 		inv.Repair = Repair{Check: p.checkValues(cmd), Resurrect: p.repair.Resurrect,
 			Rewrite: p.repair.Rewrite}
 		if !inv.Repair.Resurrect && !inv.Repair.Rewrite {
 			return errRepairAction
 		}
+		return checkCombination(inv.Repair)
 	case "restore":
 		inv.Restore = p.restore
 		inv.Restore.Revision = int(p.revision)
@@ -464,6 +466,9 @@ func (p *parser) commandFlags(cmd *cobra.Command, args []string, inv *Invocation
 		if inv.Restore.Delete && len(inv.Restore.Patterns) > 0 {
 			return errDeleteWithPatterns
 		}
+		if inv.Restore.Delete && inv.Restore.Persist {
+			return errDeleteWithPersist
+		}
 	case "verify":
 		inv.Verify = Verify{Revision: int(p.revision), Bytes: p.bytes.budget,
 			BytesSet: flags.Changed("bytes"), Report: string(p.report)}
@@ -474,6 +479,22 @@ func (p *parser) commandFlags(cmd *cobra.Command, args []string, inv *Invocation
 		}
 	case "config validate":
 		inv.ConfigValidate.Resolve = p.resolve
+	}
+	return nil
+}
+
+// checkCombination returns the error of a combination of the flags of check and repair
+// that the session rejects too, but only after it opens the storage with the secrets.
+func checkCombination(r Repair) error {
+	switch {
+	case r.All && r.ID != "":
+		return errors.New("--all cannot be used with --id")
+	case (r.Stats || r.Tabular) && (len(r.Revisions) > 0 || r.ID != ""):
+		return errors.New("--stats and --tabular cannot be used with --revision or --id")
+	case r.Resurrect && r.Files:
+		return errors.New("--resurrect cannot be used with --files")
+	case r.Rewrite && !r.Files && !r.Chunks:
+		return errors.New("--rewrite requires --files or --chunks")
 	}
 	return nil
 }

@@ -20,37 +20,6 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/model"
 )
 
-func Test_handle_checkOptions(t *testing.T) {
-	type args struct {
-		flags []string
-	}
-	tests := []struct {
-		name string
-		args args
-		want int
-	}{
-		{"all and id", args{[]string{"check", "--all", "--id", "other"}}, 2},
-		{"stats and id", args{[]string{"repair", "--resurrect", "--stats", "--id=x"}}, 2},
-		{"table and revision", args{[]string{"check", "--tabular", "--revision=1"}}, 2},
-		{"files and fossils", args{[]string{"repair", "--files", "--resurrect"}}, 2},
-		{"no download", args{[]string{"repair", "--rewrite", "--dry-run"}}, 2},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			file := filepath.Join(t.TempDir(), "absent")
-			argv := slices.Concat(tt.args.flags, []string{"-c", file})
-			got, out, log := execute(t, Deps{}, argv...)
-			if got != tt.want || out != "" {
-				t.Errorf("exit %v, want %v and no stdout: %s", got, tt.want, out)
-			}
-			matchRecords(t, textRecords(log), []string{
-				`level=ERROR msg="invalid command options" command=` +
-					argv[0] + ` error=.+`,
-			})
-		})
-	}
-}
-
 func Test_handle_check(t *testing.T) {
 	type args struct {
 		flags []string

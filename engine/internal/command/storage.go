@@ -36,8 +36,8 @@ const operationInit = "init"
 // openSession opens the session of a run, a variable of the package for its tests.
 var openSession = dup.Open
 
-// withProgress is the option of the bar of backup, a variable of the package for its
-// tests.
+// withProgress is the option of the bar of backup and restore, a variable of the
+// package for its tests.
 var withProgress = dup.WithProgress
 
 // storageRun is a run of a command with the storage of the configuration: it takes the
@@ -45,9 +45,9 @@ var withProgress = dup.WithProgress
 // runs the work of the command with the session. resolver is the resolver of the run
 // with the secrets of the configuration in its cache, operation names the opening of the
 // session in the record storage operation failed, options follow the options of the
-// configuration, such as dup.WithInit, progress is the writer of the bar of backup, nil
-// without a bar, and prepare is the step of the command between the lock and the
-// opening, nil without one, which returns the exit code: 0 lets the run go on.
+// configuration, such as dup.WithInit, progress is the writer of the bar of backup and
+// restore, nil without a bar, and prepare is the step of the command between the lock
+// and the opening, nil without one, which returns the exit code: 0 lets the run go on.
 type storageRun struct {
 	logger    *slog.Logger
 	loaded    *config.Loaded
@@ -186,7 +186,8 @@ func (sr storageRun) sessionOptions(ctx context.Context) ([]dup.SessionOption, e
 // operation, id, the log ID of duplicacy when the error holds a *dup.Error, and error,
 // the full text of the error with the secrets replaced with ***, and the exit code 3. An
 // error that is dup.ErrRevisionNotFound is the record revision not found with the same
-// fields and the exit code 2.
+// fields and the exit code 2, and so is the record restore refused for an error that is
+// dup.ErrForbiddenDir or dup.ErrDirNotEmpty.
 func (sr storageRun) failed(ctx context.Context, f stepFailure) int {
 	if ctx.Err() != nil && (errors.Is(f.err, context.Canceled) ||
 		errors.Is(f.err, context.DeadlineExceeded)) {
@@ -203,6 +204,10 @@ func (sr storageRun) failed(ctx context.Context, f stepFailure) int {
 	attrs = append(attrs, "error", text)
 	if errors.Is(f.err, dup.ErrRevisionNotFound) {
 		sr.logger.Error(msgRevisionNotFound, attrs...)
+		return model.ExitConfig
+	}
+	if errors.Is(f.err, dup.ErrForbiddenDir) || errors.Is(f.err, dup.ErrDirNotEmpty) {
+		sr.logger.Error(msgRestoreRefused, attrs...)
 		return model.ExitConfig
 	}
 	sr.logger.Error(msgOperationFailed, attrs...)

@@ -77,16 +77,11 @@ func New(deps Deps) cli.Handler {
 	}
 }
 
-// handle rejects conflicting check and repair flags before loading the configuration.
+// handle runs the command of inv; cli.Execute has rejected the conflicting flags.
 // config show skips secrets; config validate resolves them only with --resolve.
 // prune requires prune.keep even with --dry-run.
 func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int {
 	check := requestedCheck(inv)
-	if problem := check.problem(); problem != "" {
-		env.Logger.Error("invalid command options", "command", inv.Command,
-			"error", problem)
-		return model.ExitConfig
-	}
 	loaded, err := config.Load(inv.Global.Config)
 	if err != nil {
 		logProblems(env.Logger, err)
@@ -156,6 +151,27 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 				return run.check(workCtx, check)
 			}
 			return run.list(workCtx, inv.List, env.Stdout)
+		}
+		if inv.Command == operationRestore {
+			// Even --dry-run logs only an absolute dir.
+			req, err := requestedRestore(inv, loaded.Config)
+			if err != nil {
+				env.Logger.Error(msgRestoreRefused, "operation", operationRestore,
+					"error", err.Error())
+				return model.ExitConfig
+			}
+			if !inv.Global.DryRun {
+				// The record has the dir of the request that the restore uses.
+				env.Logger.Info("command",
+					append(commandAttrs(inv, loaded.Config), req.attrs()...)...)
+				run := storageRun{logger: env.Logger, loaded: loaded, resolver: r}
+				if !noProgress(inv, loaded.Config) {
+					run.progress = env.Stderr
+				}
+				return run.restore(workCtx, req)
+			}
+			// --dry-run logs the fields of the same request.
+			return stub(inv, env, loaded.Config, req.attrs()...)
 		}
 		return stub(inv, env, loaded.Config)
 	}
@@ -262,9 +278,10 @@ func tokenFailure(loaded *config.Loaded, err *secret.TokenError) failure {
 
 // stub logs the invocation of a command that has no implementation yet or of a dry run
 // with the effective values of its flags and prints the safe configuration; a dry run
-// succeeds and a real run reports that the command is not implemented.
-func stub(inv cli.Invocation, env cli.Env, c *config.Config) int {
-	env.Logger.Info("command", commandAttrs(inv, c)...)
+// succeeds and a real run reports that the command is not implemented. attrs follow the
+// fields of commandAttrs in the record command.
+func stub(inv cli.Invocation, env cli.Env, c *config.Config, attrs ...any) int {
+	env.Logger.Info("command", append(commandAttrs(inv, c), attrs...)...)
 	if code := show(env, c); code != model.ExitOK {
 		return code
 	}

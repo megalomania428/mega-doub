@@ -170,15 +170,23 @@ func TestExecute(t *testing.T) {
 		},
 		{
 			name: "check with all flags",
-			args: args{args: []string{"check", "--revision", "7", "--revision=4-6", "--all",
-				"--id", "web", "--files", "--chunks", "--fossils", "--stats", "--tabular",
-				"--persist", "--threads", "8", "--revision", "5"}},
+			args: args{args: []string{"check", "--revision", "7", "--revision=4-6",
+				"--id", "web", "--files", "--chunks", "--fossils", "--persist",
+				"--threads", "8", "--revision", "5"}},
 			want: model.ExitStorage,
 			wantInv: &Invocation{Command: "check", Global: defaults, Check: Check{
-				Revisions: []int{7, 4, 5, 6, 5}, All: true, ID: "web", Files: true,
-				FilesSet: true, Chunks: true, ChunksSet: true, Fossils: true, Stats: true,
-				Tabular: true, Persist: true, Threads: 8, ThreadsSet: true,
+				Revisions: []int{7, 4, 5, 6, 5}, ID: "web", Files: true, FilesSet: true,
+				Chunks: true, ChunksSet: true, Fossils: true, Persist: true, Threads: 8,
+				ThreadsSet: true,
 			}},
+			records: 1,
+		},
+		{
+			name: "check all with the statistics",
+			args: args{args: []string{"check", "--all", "--stats", "--tabular"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "check", Global: defaults,
+				Check: Check{All: true, Stats: true, Tabular: true}},
 			records: 1,
 		},
 		{
@@ -219,13 +227,22 @@ func TestExecute(t *testing.T) {
 		},
 		{
 			name: "repair with rewrite and the check flags",
-			args: args{args: []string{"repair", "--rewrite", "--all", "--id", "db",
-				"--files", "--chunks", "--fossils", "--stats", "--tabular", "--persist"}},
+			args: args{args: []string{"repair", "--rewrite", "--all", "--files",
+				"--chunks", "--fossils", "--stats", "--tabular", "--persist"}},
 			want: model.ExitStorage,
 			wantInv: &Invocation{Command: "repair", Global: defaults, Repair: Repair{
-				Check: Check{All: true, ID: "db", Files: true, FilesSet: true, Chunks: true,
+				Check: Check{All: true, Files: true, FilesSet: true, Chunks: true,
 					ChunksSet: true, Fossils: true, Stats: true, Tabular: true, Persist: true},
 				Rewrite: true,
+			}},
+			records: 1,
+		},
+		{
+			name: "repair with rewrite and an id",
+			args: args{args: []string{"repair", "--rewrite", "--id", "db", "--chunks"}},
+			want: model.ExitStorage,
+			wantInv: &Invocation{Command: "repair", Global: defaults, Repair: Repair{
+				Check: Check{ID: "db", Chunks: true, ChunksSet: true}, Rewrite: true,
 			}},
 			records: 1,
 		},
@@ -488,6 +505,43 @@ func TestExecute(t *testing.T) {
 			records:    1,
 		},
 		{
+			name:       "check all with an id",
+			args:       args{args: []string{"check", "--all", "--id", "other"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--all cannot be used with --id"`),
+			records:    1,
+		},
+		{
+			name: "repair statistics with an id",
+			args: args{args: []string{"repair", "--resurrect", "--stats", "--id=x"}},
+			want: model.ExitConfig,
+			wantStderr: invalid(
+				`error="--stats and --tabular cannot be used with --revision or --id"`),
+			records: 1,
+		},
+		{
+			name: "check table with a revision",
+			args: args{args: []string{"check", "--tabular", "--revision=1"}},
+			want: model.ExitConfig,
+			wantStderr: invalid(
+				`error="--stats and --tabular cannot be used with --revision or --id"`),
+			records: 1,
+		},
+		{
+			name:       "repair resurrect with files",
+			args:       args{args: []string{"repair", "--files", "--resurrect"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--resurrect cannot be used with --files"`),
+			records:    1,
+		},
+		{
+			name:       "repair rewrite without a download",
+			args:       args{args: []string{"repair", "--rewrite", "--dry-run"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--rewrite requires --files or --chunks"`),
+			records:    1,
+		},
+		{
 			name:       "restore without a revision",
 			args:       args{args: []string{"restore", "--dir", "/srv/restore"}},
 			want:       model.ExitConfig,
@@ -507,6 +561,14 @@ func TestExecute(t *testing.T) {
 				"+a"}},
 			want:       model.ExitConfig,
 			wantStderr: invalid(`error="--delete cannot be used with patterns"`),
+			records:    1,
+		},
+		{
+			name: "restore delete with persist",
+			args: args{args: []string{"restore", "--revision", "1", "--delete",
+				"--persist"}},
+			want:       model.ExitConfig,
+			wantStderr: invalid(`error="--delete cannot be used with --persist"`),
 			records:    1,
 		},
 		{
@@ -825,7 +887,10 @@ func TestExecuteBoolFlags(t *testing.T) {
 		{[]string{"check", "--tabular"}, func(v *Invocation) { v.Check.Tabular = true }},
 		{[]string{"check", "--persist"}, func(v *Invocation) { v.Check.Persist = true }},
 		{[]string{"repair", "--resurrect"}, func(v *Invocation) { v.Repair.Resurrect = true }},
-		{[]string{"repair", "--rewrite"}, func(v *Invocation) { v.Repair.Rewrite = true }},
+		{[]string{"repair", "--rewrite", "--chunks"}, func(v *Invocation) {
+			v.Repair.Rewrite = true
+			v.Repair.Chunks, v.Repair.ChunksSet = true, true
+		}},
 		{[]string{"restore", "--overwrite"}, func(v *Invocation) {
 			v.Restore.Overwrite = true
 		}},

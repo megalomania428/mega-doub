@@ -34,22 +34,6 @@ func requestedCheck(inv cli.Invocation) checkRequest {
 	return checkRequest{}
 }
 
-// The session rejects these combinations too, but opening it would already access
-// the storage and require the secrets, even for an invalid invocation.
-func (r checkRequest) problem() string {
-	switch {
-	case r.All && r.ID != "":
-		return "--all cannot be used with --id"
-	case (r.Stats || r.Tabular) && (len(r.Revisions) > 0 || r.ID != ""):
-		return "--stats and --tabular cannot be used with --revision or --id"
-	case r.Resurrect && r.Files:
-		return "--resurrect cannot be used with --files"
-	case r.Rewrite && !r.Files && !r.Chunks:
-		return "--rewrite requires --files or --chunks"
-	}
-	return ""
-}
-
 func (r checkRequest) threads(c *config.Config) int {
 	if r.ThreadsSet {
 		return r.Threads
