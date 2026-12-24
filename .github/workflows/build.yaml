@@ -50,7 +50,7 @@ jobs:
           - check: postgres
             timeout: 15
           - check: mongo
-            timeout: 35
+            timeout: 62
           - check: gdrive
             timeout: 25
     steps:

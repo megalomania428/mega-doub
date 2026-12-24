@@ -30,6 +30,7 @@ const (
 // the copy, the state and the storage there, the binary that runs it and the patched
 // CLI that restores its revisions. The tests of the servers of MongoDB share it.
 type megaScenario struct {
+	client   *mongoServer // only for a binary running in a separate container
 	bin      string
 	patched  duplicacyCLI
 	base     storageConfig
@@ -98,11 +99,9 @@ func (s *megaScenario) start(t *testing.T, command string) *megaRun {
 	return startMega(t, s.bin, s.config, s.env, command)
 }
 
-// wait waits for the end of the command that start started and returns the records of
-// its stderr. A command still running after megaWaitTimeout is killed: the test waits
-// up to megaGoneTimeout for the processes that it started and stops with its stderr.
-// An exit code other than want stops the test with stderr; a secret in stdout or
-// stderr fails it.
+// wait checks the exit code and secrets and returns the records from stderr.
+// On timeout, remove the isolated client or wait for local descendants to exit
+// before reporting the redacted stderr.
 func (s *megaScenario) wait(t *testing.T, run *megaRun, want int) records {
 	t.Helper()
 	var started []procStat
@@ -117,6 +116,12 @@ func (s *megaScenario) wait(t *testing.T, run *megaRun, want int) records {
 	err := run.finish()
 	if !timer.Stop() {
 		<-fired
+		if s.client != nil {
+			// Killing podman exec alone would leave the binary running.
+			s.client.remove(t)
+			t.Fatalf("isolated %s timed out after %s:\n%s", run.command,
+				megaWaitTimeout, s.redact(run.stderr.String()))
+		}
 		if exitCode(err) == -1 {
 			// Every program of mega-doub has a process group of its own and outlives it.
 			if gone := awaitGone(started, time.Now().Add(megaGoneTimeout)); gone != nil {

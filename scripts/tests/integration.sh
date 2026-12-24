@@ -8,8 +8,8 @@ set -euo pipefail
 #   files: a collection with the files source over the local sshd of the test;
 #   postgres: the stand of PostgreSQL servers in rootless podman, whose client programs
 #     run in the container of the server of the same version;
-#   mongo: the stand of MongoDB servers in rootless podman, a replica set of one member
-#     per version of MEGA_DOUB_IT_MONGO_VERSIONS, 7.0 and 8.0 by default;
+#   mongo: single-member and three-member replica sets in rootless podman for each
+#     version of MEGA_DOUB_IT_MONGO_VERSIONS, 7.0 and 8.0 by default;
 #   rclone: the rclone sources on the rustfs of the script and on the sftp of the local
 #     sshd of the test;
 #   all, the default: the seven scenarios above.

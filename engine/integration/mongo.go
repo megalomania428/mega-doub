@@ -37,7 +37,7 @@ const (
 	mongoImage = "mirror.gcr.io/library/mongo"
 	// mongoMinMajor is the oldest major version of MongoDB that mega-doub supports.
 	mongoMinMajor = 7
-	// mongoReplicaSet is the name of the replica set of one member of every server.
+	// mongoReplicaSet names the single-member and three-member sets.
 	mongoReplicaSet = "rs0"
 	// mongoAdmin is the user with the role root of every server.
 	mongoAdmin = "admin"
@@ -113,6 +113,8 @@ type mongoCount struct {
 // mongoStand runs servers of MongoDB in containers of rootless podman; the client
 // programs of a server run in its container.
 type mongoStand struct {
+	triple    bool                   // three members in one container
+	gate      bool                   // test commands for the oplog scenario only
 	podman    string                 // the program podman
 	versions  []string               // versions of the servers, such as 7.0
 	pid       int                    // process ID of the test binary
@@ -122,10 +124,11 @@ type mongoStand struct {
 	timings   *serverTimings[string] // times of the new servers for the summary, or nil
 }
 
-// mongoServer is a server of MongoDB in a container: a replica set of one member at
-// loopback and the port of the host that the container publishes, which is the port of
-// the server in the container unless the server runs on a copy, see startCopy.
+// mongoServer tracks a single member, a three-member set or an auxiliary container.
+// A copy keeps its member port (see startCopy). A set publishes all three ports
+// unchanged, with the primary first.
 type mongoServer struct {
+	members        [3]int // ports of the three-member set only
 	stand          *mongoStand
 	version        string
 	name           string // name of the container
@@ -301,29 +304,26 @@ func (m *mongoServer) run(t *testing.T) (time.Duration, error) {
 	// the test ends without -v, and loses it when the binary is killed.
 	fmt.Fprintf(os.Stderr, "%s: starting MongoDB %s for test process %d\n", m.name,
 		m.version, s.pid)
-	t.Cleanup(func() { m.remove(t) })
 	port := strconv.Itoa(m.port)
 	publish := loopback + ":" + strconv.Itoa(m.published) + ":" + port
 	shared := s.tmp + ":" + s.tmp + ":ro"
-	args := []string{"run", "-d", "--name", m.name,
-		"--label", standLabel,
-		"--label", fmt.Sprintf("%s=%d", standLabelPID, s.pid),
-		"--label", fmt.Sprintf("%s=%d", standLabelStart, s.startTime),
-		// containers.conf can make host the default network, where -p does nothing.
-		"--network=pasta", "-p", publish,
-		// The directory belongs to the test: with SELinux enforcing the container would
-		// not read its labels, and relabeling it is not wanted.
-		"--security-opt", "label=disable",
-		"-v", shared}
+	// containers.conf can make host the default network, where -p does nothing.
+	args := []string{"--network=pasta", "-p", publish, "-v", shared}
 	if m.data != "" {
 		args = append(args, "-v", m.data+":"+mongoDataDir, mongoUserns)
 	}
-	args = append(args, "--entrypoint", "sh", mongoImage+":"+m.version, "-c",
-		mongoKeyScript, "sh", "mongod", "--replSet", mongoReplicaSet, "--keyFile",
-		mongoKeyFile, "--bind_ip_all", "--port", port, "--nounixsocket")
-	cmd := podmanCommand(context.Background(), s.podman, args...)
+	if s.triple {
+		args = m.setArgs(t, args)
+	} else {
+		args = append(args, "--entrypoint", "sh", mongoImage+":"+m.version, "-c",
+			mongoKeyScript, "sh", "mongod", "--replSet", mongoReplicaSet, "--keyFile",
+			mongoKeyFile, "--bind_ip_all", "--port", port, "--nounixsocket")
+		if s.gate {
+			args = append(args, "--setParameter", "enableTestCommands=1")
+		}
+	}
 	begin := time.Now()
-	if _, err := commandOutput("podman run "+m.name, cmd); err != nil {
+	if err := m.createAndStart(t, args); err != nil {
 		return 0, err
 	}
 	return time.Since(begin), nil
@@ -337,6 +337,15 @@ func (m *mongoServer) becomePrimary() (time.Duration, error) {
 	deadline := begin.Add(m.stand.ready)
 	if err := m.waitPing(deadline); err != nil {
 		return 0, err
+	}
+	if m.stand.triple {
+		for _, p := range m.members[1:] {
+			other := *m
+			other.port = p
+			if err := other.waitPing(deadline); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if err := m.initiate(deadline); err != nil {
 		return 0, err
@@ -359,17 +368,13 @@ func (m *mongoServer) waitPing(deadline time.Time) error {
 // initiate initiates the replica set of m through the localhost exception, which works
 // only before the first user exists, and waits for the writable primary until deadline.
 func (m *mongoServer) initiate(deadline time.Time) error {
-	member, err := json.Marshal(net.JoinHostPort(loopback, strconv.Itoa(m.port)))
-	if err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(context.Background(),
 		min(mongoCommandTimeout, time.Until(deadline)))
 	defer cancel()
-	_, err = commandOutput("rs.initiate of "+m.name, m.command(ctx, nil, "mongosh",
+	_, err := commandOutput("rs.initiate of "+m.name, m.command(ctx, nil, "mongosh",
 		"--quiet", "--norc", m.localURI(), "--eval",
-		fmt.Sprintf(`rs.initiate({_id: %q, members: [{_id: 0, host: %s}]})`,
-			mongoReplicaSet, member)))
+		fmt.Sprintf(`rs.initiate({_id: %q, members: [%s]})`,
+			mongoReplicaSet, m.memberList())))
 	if err != nil {
 		if time.Now().Before(deadline) {
 			return err

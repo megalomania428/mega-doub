@@ -37,7 +37,7 @@ const (
 	// mongoDumpsExcluded is the collection of both databases that collections_exclude
 	// skips.
 	mongoDumpsExcluded = "skip_me"
-	// mongoDumpsTarget is the target of the configuration, local.
+	// Both transports use the same target name for the shared restore checks.
 	mongoDumpsTarget = "here"
 	// mongoDumpsGap is the least time between the end of a backup and the start of the
 	// next: duplicacy takes a file of the same size whose time in seconds differs by at
@@ -211,15 +211,29 @@ func newMongoDumpsScenario(t *testing.T, s *mongoStand, version, bin string,
 // mongoDumpsA and mongoDumpsB without mongoDumpsSkip and without the collection
 // mongoDumpsExcluded.
 func (s *mongoDumpsScenario) targets() string {
+	return s.dumpTargets(nil)
+}
+
+func (s *mongoDumpsScenario) dumpTargets(ssh *sshServer) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "targets:\n  - name: %s\n    transport: local\n    sources:\n",
-		mongoDumpsTarget)
+	through := "direct"
+	if ssh == nil {
+		fmt.Fprintf(&b, "targets:\n  - name: %s\n    transport: local\n    sources:\n",
+			mongoDumpsTarget)
+	} else {
+		through = "tunnel"
+		var loop strings.Builder
+		mongoSSHTarget(&loop, ssh)
+		b.WriteString("targets:\n")
+		b.WriteString(strings.Replace(loop.String(), "name: loop",
+			"name: "+mongoDumpsTarget, 1))
+	}
 	for _, f := range mongoDumpsForms {
 		// editorconfig-checker-disable
 		fmt.Fprintf(&b, `      - id: %s
         type: mongodb
         hosts: %s
-        through: direct
+        through: %s
         user: %s
         password: %s
         databases_include: %s
@@ -228,7 +242,7 @@ func (s *mongoDumpsScenario) targets() string {
         %s
 `, f.source,
 			quoteList([]string{net.JoinHostPort(loopback, strconv.Itoa(s.server.port))}),
-			strconv.Quote(mongoBackup), strconv.Quote("env:"+mongoDumpsPasswordVariable),
+			through, strconv.Quote(mongoBackup), strconv.Quote("env:"+mongoDumpsPasswordVariable),
 			quoteList(mongoDumpsPatterns(mongoDumpsA, mongoDumpsB, mongoDumpsSkip)),
 			quoteList(mongoDumpsPatterns(mongoDumpsSkip)),
 			quoteList(mongoDumpsPatterns(mongoDumpsExcluded)), f.keys)
