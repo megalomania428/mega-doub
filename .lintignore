@@ -24,3 +24,13 @@
 /golang/pkg/artifact/testdata/plain-cut.sql
 /golang/pkg/artifact/testdata/plain.sql
 /golang/pkg/artifact/testdata/tree/file.txt
+/engine/pkg/artifact/mongo/testdata/bson-cut/items.bson
+/engine/pkg/artifact/mongo/testdata/bson-cut/items.metadata.json
+/engine/pkg/artifact/mongo/testdata/bson-good/items.bson
+/engine/pkg/artifact/mongo/testdata/bson-good/items.metadata.json
+/engine/pkg/artifact/mongo/testdata/bson-missing/items.bson
+/engine/pkg/artifact/mongo/testdata/cut-block.archive
+/engine/pkg/artifact/mongo/testdata/cut-data.archive
+/engine/pkg/artifact/mongo/testdata/dump.archive
+/engine/pkg/artifact/mongo/testdata/lines-bad.txt
+/engine/pkg/artifact/mongo/testdata/lines-good.txt

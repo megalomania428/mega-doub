@@ -41,6 +41,11 @@ const (
 var errNoDump = errors.New("the temporary directory of the database holds other " +
 	"files than the dump")
 
+// FileStem returns the escaped and possibly shortened collection name of mongodump.
+func FileStem(collection string) string {
+	return fileStem(collection)
+}
+
 // fileStem returns the file name of a collection without a suffix as mongodump makes
 // it (outputPath, mongo-tools 100.20.1): the escaped name; beyond maxStem bytes, its
 // start, %24 and the base64 SHA-1 of the name.
