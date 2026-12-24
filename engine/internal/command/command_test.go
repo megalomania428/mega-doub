@@ -194,8 +194,11 @@ func Test_handle_commands(t *testing.T) {
 		return slogValue(t, abs)
 	}
 	const (
-		run    = `dry_run=false log_level=info log_format=text no_progress=true`
-		dryRun = `dry_run=true log_level=info log_format=text no_progress=true`
+		run           = `dry_run=false log_level=info log_format=text no_progress=true`
+		dryRun        = `dry_run=true log_level=info log_format=text no_progress=true`
+		checkDefaults = ` all=false snapshot_id=command-main revisions=\[\]` +
+			` files=false chunks=false fossils=false stats=false tabular=false` +
+			` persist=false threads=4`
 	)
 	// command is the pattern of the command record of a stub on the file with the fields
 	// after config.
@@ -261,18 +264,20 @@ func Test_handle_commands(t *testing.T) {
 				`level=ERROR msg="invalid configuration" file=` +
 					path("noprune-problem.yaml") + ` line=3 column=21 ` +
 					`path=global\.parallel_targets error=.+`}},
-		{name: "check from the configuration", file: "auto.yaml", args: []string{"check"},
-			want: 3, show: true,
+		{name: "check ignores the schedule", file: "auto.yaml",
+			args: []string{"check", "--dry-run"}, want: 0, show: true,
 			wantRecords: []string{resolvedOne, command("check", "auto.yaml",
-				run+` files=true chunks=false enabled=false`), stopped("check", false)}},
+				dryRun+checkDefaults), stopped("check", true)}},
 		{name: "check flags over the configuration", file: "auto.yaml",
-			args: []string{"check", "--files=false", "--chunks"}, want: 3, show: true,
+			args: []string{"check", "--dry-run", "--files=false", "--chunks"},
+			want: 0, show: true,
 			wantRecords: []string{resolvedOne, command("check", "auto.yaml",
-				run+` files=false chunks=true enabled=false`), stopped("check", false)}},
+				dryRun+strings.Replace(checkDefaults, "chunks=false", "chunks=true", 1)),
+				stopped("check", true)}},
 		{name: "check enabled dry run", file: "never.yaml",
 			args: []string{"check", "--dry-run", "--no-progress=false"}, want: 0, show: true,
 			wantRecords: []string{filesWarning, resolvedOne, command("check", "never.yaml",
-				dryRun+` files=true chunks=false enabled=true`), stopped("check", true)}},
+				dryRun+checkDefaults), stopped("check", true)}},
 		{name: "verify bytes from the configuration", file: "auto.yaml",
 			args: []string{"verify"}, want: 3, show: true,
 			wantRecords: []string{resolvedOne,
@@ -400,7 +405,9 @@ func Test_handle_show(t *testing.T) {
 		{name: "config show", args: []string{"config", "show"}, want: 0},
 		{name: "backup dry run", args: []string{"backup", "--dry-run"}, want: 0},
 		{name: "prune dry run", args: []string{"prune", "--dry-run"}, want: 0},
-		{name: "check", args: []string{"check"}, want: 3},
+		{name: "check dry run", args: []string{"check", "--dry-run"}, want: 0},
+		{name: "repair dry run", args: []string{"repair", "--resurrect", "--dry-run"},
+			want: 0},
 		{name: "verify", args: []string{"verify"}, want: 3},
 		{name: "list dry run", args: []string{"list", "--dry-run"}, want: 0},
 	}
@@ -478,7 +485,8 @@ func Test_handle_canary(t *testing.T) {
 		vault:    vaultConfig,
 		unparsed: "---\nstorage:\n  url: 'sftp://u:fake-canary-url@h:bad/'\n" + valid,
 	})
-	commands := [][]string{{"backup", "--dry-run"}, {"prune", "--dry-run"}, {"check"},
+	commands := [][]string{{"backup", "--dry-run"}, {"prune", "--dry-run"},
+		{"check", "--dry-run"}, {"repair", "--resurrect", "--dry-run"},
 		{"verify"}, {"list", "--dry-run"}, {"config", "validate"}, {"config", "show"}}
 	tests := []struct {
 		name string

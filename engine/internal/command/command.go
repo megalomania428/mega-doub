@@ -77,17 +77,16 @@ func New(deps Deps) cli.Handler {
 	}
 }
 
-// handle loads and validates the configuration, configures the logger by it, resolves
-// the secrets of commandRefs and runs the command. config show does not resolve the
-// secrets, config validate does it only with --resolve. prune without prune.keep is a
-// problem of the configuration among the problems of Validate, also with --dry-run.
-// init, backup and prune without --dry-run write the record command and run with the
-// storage by storageRun.runCommand, list without --dry-run does it by storageRun.list,
-// the other commands and a dry run are stubs. global.timeout limits the commands of
-// timeLimited after the validation, the secrets and the command included; its expiry is
-// the record timed out and the exit code 4.
-// Interruption is reported by cli.Execute, the handler keeps its code.
+// handle rejects conflicting check and repair flags before loading the configuration.
+// config show skips secrets; config validate resolves them only with --resolve.
+// prune requires prune.keep even with --dry-run.
 func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int {
+	check := requestedCheck(inv)
+	if problem := check.problem(); problem != "" {
+		env.Logger.Error("invalid command options", "command", inv.Command,
+			"error", problem)
+		return model.ExitConfig
+	}
 	loaded, err := config.Load(inv.Global.Config)
 	if err != nil {
 		logProblems(env.Logger, err)
@@ -150,13 +149,19 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 			}
 			return run.runCommand(workCtx, inv.Command)
 		}
-		if inv.Command == "list" && !inv.Global.DryRun {
+		if (inv.Command == "list" || check.operation != "") && !inv.Global.DryRun {
 			env.Logger.Info("command", commandAttrs(inv, loaded.Config)...)
 			run := storageRun{logger: env.Logger, loaded: loaded, resolver: r}
+			if check.operation != "" {
+				return run.check(workCtx, check)
+			}
 			return run.list(workCtx, inv.List, env.Stdout)
 		}
 		return stub(inv, env, loaded.Config)
 	}
+	// The timeout covers secret resolution, not validation. Expiry logs timed out
+	// and returns 4. For a signal, cli.Execute reports the interruption and keeps
+	// the exit code of the handler.
 	if timeLimited(inv.Command) {
 		limit := timeLimit{timeout: time.Duration(loaded.Config.Global.Timeout),
 			logger: env.Logger}
@@ -280,15 +285,8 @@ func commandAttrs(inv cli.Invocation, c *config.Config) []any {
 	switch inv.Command {
 	case "prune":
 		attrs = append(attrs, "enabled", c.Prune.Enabled)
-	case "check":
-		files, chunks := c.Check.Files, c.Check.Chunks
-		if inv.Check.FilesSet {
-			files = inv.Check.Files
-		}
-		if inv.Check.ChunksSet {
-			chunks = inv.Check.Chunks
-		}
-		attrs = append(attrs, "files", files, "chunks", chunks, "enabled", c.Check.Enabled)
+	case operationCheck, operationRepair:
+		attrs = append(attrs, requestedCheck(inv).attrs(c)...)
 	case "verify":
 		bytes := units.Budget(c.Check.TestRestoreBytes).String()
 		if inv.Verify.BytesSet {
