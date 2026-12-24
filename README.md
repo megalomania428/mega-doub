@@ -4,27 +4,38 @@ Backup utility written in Go.
 
 ## Build
 
-Building and testing need two modules from the update-graves releases: `duplicacy.invalid/v3` and `rclone.invalid`. The latter replaces `github.com/rclone/rclone` from the release `rclone-v1.76.0p003`, and the code imports `github.com/rclone/rclone/…`.
+Building and testing need three modules from the update-graves releases: `duplicacy.invalid/v3`, `rclone.invalid` and `mongo-tools.invalid`. `rclone.invalid` replaces `github.com/rclone/rclone` from the release `rclone-v1.76.0p003`, and the code imports `github.com/rclone/rclone/…`.
 
-Each module comes from a file-based Go module proxy in a release archive, so `GOPROXY` lists both directories as `file://` and `GONOSUMDB` is `duplicacy.invalid,rclone.invalid`. Neither module may be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` prints both variables as `NAME=value` lines.
+`mongo-tools.invalid` replaces `github.com/mongodb/mongo-tools` from the release `mongo-tools-v100.20.1p002` as version `v0.100.20-1.p002`; the code still imports `github.com/mongodb/mongo-tools/…`.
+
+Each module comes from a file-based Go module proxy in a release archive, so `GOPROXY` lists the three directories as `file://` and `GONOSUMDB` is `duplicacy.invalid,rclone.invalid,mongo-tools.invalid`. No module may be in `GOPRIVATE` or `GONOPROXY`, as Go would then fetch it directly and fail. The script `scripts/module-proxy.sh` prints both variables as `NAME=value` lines.
 
 `scripts/module-proxy.sh` downloads and unpacks the archive of each module into `${RUNNER_TEMP:-/tmp}/mega-doub-modules` once, a later run reuses it, and a proxy that lost the module is downloaded again. The script needs `curl`, `tar` with `xz` support and GNU `mktemp`, `mv` and `flock`.
 
 `scripts/module-proxy.sh` refuses a `RUNNER_TEMP` that is not an absolute path of ASCII letters, digits, `/`, `.`, `_` and `-`; `RUNNER_TEMP` also moves the directory elsewhere, such as on a host where another user owns `/tmp/mega-doub-modules`.
 
-The Go code lives in two modules. `golang/` holds the packages without duplicacy and rclone and keeps its `go.mod` and `go.sum` in git. `engine/` holds the code that needs duplicacy or rclone: `cmd/mega-doub`, `internal/command`, `pkg/dup`, `pkg/rclonex`, `pkg/source/rclone` and the integration tests, which use the packages of `golang/` through a `replace` line.
+The Go code lives in two modules. `golang/` holds the packages without duplicacy, rclone and mongo-tools and keeps its `go.mod` and `go.sum` in git. `engine/` holds the code that needs them: `cmd/mega-doub`, `internal/command`, `pkg/dup`, `pkg/rclonex`, `pkg/source/rclone` and the integration tests, which use the packages of `golang/` through a `replace` line.
+
+`engine/` also holds the MongoDB packages `pkg/mongox`, `pkg/mongoconn`, `pkg/source/mongodb` and `pkg/freezer/mongofsync`.
 
 `engine/` depends on rclone v1.76.0 with all its backends. rclone raised the versions of modules that it shares with duplicacy, among them `google.golang.org/api` to v0.304.0 and `github.com/pkg/sftp` to v1.13.11. The binary for `linux/amd64` with the type `rclone` grew from 54931618 to 106389666 bytes, and its modules in `go version -m` from 110 to 250.
+
+`engine/` depends on mongo-tools `100.20.1` (pseudo-version `v0.0.0-20261102162629-99fd6bc7140e`) and on the driver `go.mongodb.org/mongo-driver/v2` v2.9.2. Both are required only in the generated `engine/go.mod` and `engine/go.sum`, never in `golang/`.
+
+- Licenses of the modules added to the binary: Apache-2.0 – mongo-tools, mongo-driver, xdg-go/scram, xdg-go/stringprep; MIT – go-safecast, golang-set, goccy/go-yaml; BSD-3-Clause – jessevdk/go-flags.
+- The import raised shared modules of duplicacy and rclone: `aws-sdk-go` v1.55.8 (S3 of duplicacy), `jmespath` v0.4.0 and `go-isatty` v0.0.24 (terminal of rclone).
+- The binary for `linux/amd64` grew from 110514338 bytes at `fa4e038`, before the registration of MongoDB, to 115994786 bytes with it, by 5480448 together with the other changes since `fa4e038`.
+- The global logger of mongo-tools is set up by `engine/pkg/mongox`: it writes `mongo output` records at the level `info` with the field `text`, see [MongoDB log](#mongodb-log).
 
 Importing the module does not create the config directory of rclone, and an invalid value of `RCLONE_<OPTION>` does not end the process: rclone logs the error. For `RCLONE_TRANSFERS=abc` it logs `Failed to load "main" default values`, and the options of the `main` block take their defaults.
 
 `engine/go.mod` and `engine/go.sum` are not in git, so the scanners of the repository check only the dependencies of `golang/`. `scripts/engine-mod.sh` generates both files with `go mod tidy` from a template in the script.
 
-The template requires `duplicacy.invalid/v3`, `github.com/rclone/rclone` and the module of `golang/`. After it the usual `go` commands work in `engine/`:
+The template requires `duplicacy.invalid/v3`, `github.com/rclone/rclone`, `github.com/mongodb/mongo-tools`, `go.mongodb.org/mongo-driver/v2` and the module of `golang/`. After it the usual `go` commands work in `engine/`:
 
 - `scripts/engine-mod.sh` runs again after a change of `golang/go.mod` or of the imports of `engine/`;
 - a dependency of `engine/` is a `require` line with an exact version in the template of `scripts/engine-mod.sh`, while `go get` in `engine/` changes only the generated file;
-- `scripts/engine-mod.sh` checks the integrity of both modules with the pinned lines of `go.sum`, and a new version of a module changes them together with `scripts/module-proxy.sh`;
+- `scripts/engine-mod.sh` checks the integrity of the three modules with the pinned lines of `go.sum`, and a new version of a module changes them together with `scripts/module-proxy.sh`;
 - before MegaLinter runs on a working copy, `engine/go.mod` and `engine/go.sum` are removed, otherwise its scanners find the dependencies of duplicacy and rclone.
 
 ```bash
@@ -41,7 +52,9 @@ The workflow `.github/workflows/build.yaml` runs the checks and the build throug
 
 [scripts/build.sh](scripts/build.sh) removes and recreates its directories `mega-doub-build` and `mega-doub-out` in `${RUNNER_TEMP:-/tmp}` on every run; `RUNNER_TEMP` moves them elsewhere, such as on a host where another user owns them in `/tmp`.
 
-[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, `github.com/rclone/rclone` or `rclone.invalid`, runs `scripts/engine-mod.sh` and then `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration` and `go test -race` in `golang/` and in `engine/`.
+[scripts/tests/go-checks.sh](scripts/tests/go-checks.sh) refuses `golang/go.mod` and `golang/go.sum` with `duplicacy.invalid`, `github.com/rclone/rclone`, `rclone.invalid`, `github.com/mongodb/mongo-tools`, `mongo-tools.invalid` or `go.mongodb.org/mongo-driver`.
+
+Then it runs `scripts/engine-mod.sh` and `go mod verify`, `gofmt -l`, `go build`, `go vet` without and with the build tag `integration`, `go vet` for `darwin` and `freebsd` and `go test -race` in `golang/` and in `engine/`.
 
 Then it runs [scripts/tests/engine-mod-test.sh](scripts/tests/engine-mod-test.sh), the tests of the generator, and last [scripts/tests/build-test.sh](scripts/tests/build-test.sh), the tests of the build scripts.
 
@@ -95,9 +108,9 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 The workflow `build` has two stages: `checks`, then `build`.
 
-- `checks` runs eight jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
-  - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` runs `sudo scripts/tests/podman.sh` first.
-  - Each job has its own `timeout-minutes`; `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
+- `checks` runs nine jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres`, `mongo` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
+  - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` and `mongo` run `sudo scripts/tests/podman.sh` first.
+  - Each job has its own `timeout-minutes`: `mongo` has `35` and `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
 - `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
   - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
   - A scheduled run builds without publishing.
@@ -105,7 +118,7 @@ The workflow `build` has two stages: `checks`, then `build`.
 #### CI scripts
 
 - `scripts/tests/binary-checks.sh <check>…` builds the platform of `go env GOOS` and `GOARCH` with `build.sh --no-archive`, then runs the checks in the given order and stops at the first failure.
-  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres` and `all`, the scenarios of `integration.sh`.
+  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres`, `mongo` and `all`, the scenarios of `integration.sh`.
   - An empty list or an unknown check ends with the code `2` before the build.
   - The Google Drive key is not passed to the build and to `smoke`.
 - `scripts/build.sh [--no-archive] [<os>/<arch>…]` builds the given platforms of its list, or all of them without arguments. With `--no-archive` it prints the paths of the binaries and makes no archives.
@@ -129,7 +142,7 @@ A platform added to `scripts/build.sh` must be added to one of the five groups o
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres` and `rclone`; `all` and a run without an argument run all six. The workflow runs a job per scenario, see [CI](#ci).
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres`, `mongo` and `rclone`; `all` and a run without an argument run all seven. The workflow runs a job per scenario, see [CI](#ci).
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -187,7 +200,7 @@ The output goes through gotestsum in the format `testdox`, or `github-actions` w
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored.
 
-With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
+With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres`, `mongo` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
 The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
@@ -212,6 +225,7 @@ MEGA_DOUB_IT_PAUSE=1 scripts/tests/integration.sh rustfs
 MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)" \
   scripts/tests/integration.sh gdrive
 scripts/tests/integration.sh postgres
+scripts/tests/integration.sh mongo
 scripts/tests/integration.sh rclone
 ```
 
@@ -276,6 +290,23 @@ A test binary that dies before its end, killed with `SIGKILL`, interrupted or st
 
 A test that dies also leaves its directories in its temporary directory: the data directories `TestPostgresStand…` and `TestPostgresDumps…` and the socket directories `pg…`. Give every run a temporary directory of its own (`TMPDIR`), as in CI, and remove it with `podman unshare rm -rf <directory>`.
 
+### MongoDB stand
+
+The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks.sh` run the tests `TestMongo.*` and `Test_.*` on a stand of MongoDB servers in rootless podman; `all` includes it. The helpers are in `engine/integration/mongo*.go`.
+
+- `MEGA_DOUB_IT_MONGO_VERSIONS` – the versions of the servers as `major.minor`, separated by spaces, `7.0 8.0` by default; CI uses the defaults. Every version is one server.
+- The image is `mirror.gcr.io/library/mongo` with the version as its tag. Every server is a replica set of one member, except the server of `TestMongoArchive_oplogErrors` without a replica set.
+- `TestMongoStand` checks the stand itself: the containers are named `mega-doub-it-mongo<version>-…` and carry the label `mega-doub-it`, and a test removes them when it ends.
+- `TMPDIR` is mounted read-only into every container except that of `TestMongoArchive_oplogErrors`.
+- The stand and the PostgreSQL stand choose their own loopback port and publish it with `-p`, so `podman port` is never called.
+  - If Podman cannot bind the port, the stand removes that container and starts a new one on another port, up to five attempts with a pause of at least one second between them.
+  - Other failures end the start at once.
+- The rustfs stand of `integration.sh` makes up to five start attempts on random ports with a pause of one second before each retry.
+- `TestMongoFreezeIT` backs up the data directory of a MongoDB server with the `files` source and the `mongo-fsynclock` hook, 7.0 and 8.0 in parallel, see [mongo-fsynclock](#mongo-fsynclock).
+  - It checks that the marker and `fsyncLock` hold during `rsync`, that an insert in the window waits and succeeds after the thaw, and that a restored revision 1 starts as a second server with the documents of the window.
+  - After `SIGKILL` the server stays locked with its marker; with the server unreachable the recovery fails and the backup exits with 1; the next backup recovers the freeze and writes a newer revision.
+  - It needs `rsync`, the patched duplicacy CLI (`MEGA_DOUB_IT_PATCHED`) and rootless podman with `--userns=keep-id` for the data directory of the server.
+
 ## Usage
 
 ```text
@@ -338,7 +369,8 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
 - Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too.
 - A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
-- The source types are [`files`](#files-source), [`rclone`](#rclone-source) and, see [PostgreSQL sources](#postgresql-sources), [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup).
+- The source types are [`files`](#files-source), [`rclone`](#rclone-source), [`mongodb`](#mongodb-source) and the PostgreSQL types:
+  - [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup), see [PostgreSQL sources](#postgresql-sources).
 - The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
 
@@ -367,7 +399,7 @@ Every reference that fails is logged at once as a separate record `level=ERROR m
 
 - Without targets nothing is collected and the run writes no records of the collection: it goes on with the steps of `backup`, see [Storage](#storage).
 - A failed source or target does not stop the run: its data stays in the copy directory, but step 4 of `backup` removes the `.part` files, see [Storage](#storage). A skipped source is not a failure.
-- After a failed source or target, or with a marker of a hook left, the run exits with `1` when the backup and, with `prune.enabled`, the prune succeed, see [Exit codes](#exit-codes).
+- After a failed source or target, or with a freeze marker or a marker of a hook left, the run exits with `1` when the backup and, with `prune.enabled`, the prune succeed, see [Exit codes](#exit-codes).
 - An entry of `global.copy_dir` or of the directory of a target without a target or a source in the configuration stays in the copy directory, except `.part` files that step 4 of `backup` removes, see [Storage](#storage).
 
 A signal or `global.timeout` during the collection stops it, and the run removes no `.part` files, does not back up and exits with `4`.
@@ -1019,6 +1051,147 @@ A line that belongs to no running source, such as one of a background job, gets 
 
 While a source runs, the record `rclone stats` at the level `info` comes once a minute with the fields `transferred_files`, `transferred_bytes`, `checks`, `deletes` and `errors`.
 
+## MongoDB source
+
+The source type `mongodb` dumps the databases of a MongoDB deployment with the mongodump and mongoexport code of mongo-tools inside the mega-doub process, so neither host needs the MongoDB tools. The freezer provider [`mongo-fsynclock`](#mongo-fsynclock) shares its connection fields.
+
+- The server is MongoDB 7.0 or newer, checked with `buildInfo`; after the check mega-doub logs the record `mongo server` with the fields `version` and `replica_set`, which is empty outside a replica set.
+- The fields of the source are the [connection fields](#mongodb-connection-fields) plus the fields of [Items of a MongoDB dump](#items-of-a-mongodb-dump) and [Formats and layout](#formats-and-layout).
+- The user needs the role `backup`; the user of the freezer needs `hostManager`, see [mongo-fsynclock](#mongo-fsynclock).
+
+### MongoDB connection fields
+
+MongoDB sources and the provider `mongo-fsynclock` share these keys. A key that is absent or `null` gets its default; for `uri` and `password` an empty string is the same as an absent key.
+
+- `hosts` – a list of `host:port` with a port from 1 to 65535; the host has letters, digits, `.`, `-`, `_`, or is an IPv6 address in brackets. Default: `127.0.0.1:27017`.
+- `uri` – a secret reference or a literal connection string that starts with `mongodb://` or `mongodb+srv://`; with it every other key except `through` is not allowed.
+  - The database in the path of `uri` is only the default of `authSource`.
+- `replica_set` – the replica set name. Without it the connection is direct only with a single host; with several `hosts` the driver finds the topology itself. Default: not set.
+- `through` – `tunnel` or `direct`; the default is `tunnel` with an `ssh` target and `direct` with a `local` target, see [MongoDB connection](#mongodb-connection).
+- `user` – the database user, a string that needs `password`; `password` – a secret reference that needs `user`.
+- `auth_db` – the authentication database. Default: `admin`.
+- `tls` – `true` or `false`. Default: `false`.
+- `tls_ca` – an absolute path of the CA file on the host of mega-doub, passed to the tools as is; it needs `tls: true`.
+- `read_preference` – `primary`, `primaryPreferred`, `secondary`, `secondaryPreferred` or `nearest`. Default: `secondary`, also without `readPreference` in `uri`, not the `primary` of the driver.
+
+```yaml
+hosts: [db1.example.com:27017]
+user: backup
+password: env:MONGO_PASSWORD
+tls: true
+tls_ca: /etc/ssl/certs/mongo-ca.pem
+```
+
+`config show` prints the effective values of `hosts`, `auth_db` and `tls` when `uri` is not used, for a source also `read_preference`, and `through` only when it is set.
+
+A literal `uri` is checked by `config validate`; a `uri` from a reference is checked when the run starts. A connection string with a user and without a password is rejected except for the mechanisms that need none.
+
+`mongodb+srv` works only with `through: direct`. With an `ssh` target and no `through` the effective value is `tunnel`, so such a `uri` is rejected when the run starts, not by `config validate`.
+
+An explicit `through: tunnel` with a literal `mongodb+srv` is reported by `config validate`. A failed DNS lookup of a `mongodb+srv` host is the error `mongodb+srv lookup failed`.
+
+From a `uri` the tools take the parameters as mongo-tools does: `compressors` and `socketTimeoutMS` have no effect, and timeouts are rounded up to whole seconds. `authMechanism=GSSAPI` is not supported and is rejected before any DNS lookup.
+
+- A `uri` is rejected when it has a `?` in the user info, a `#` after the user info, a parameter name that is not made of ASCII letters, digits and `_`, or an `authMechanism` that is not in upper case.
+- The log shows the connection as `scheme://[user@]hosts/?authSource=…&replicaSet=…&tls=true&readPreference=…`, never with a password or other parameters.
+
+### MongoDB connection
+
+- `through: tunnel` – every connection of the driver, including the connections to the members of a replica set, goes through the transport of the target.
+- `through: direct` – the connection is made from the mega-doub process.
+- With the `local` transport `tunnel` works as `direct`, and `config validate` and the run log a warning.
+- A replica set over SSH needs members declared by addresses that the target can reach, since the driver dials them through the target.
+- The default `read_preference: secondary` does not find the server of a replica set with a single member. Use `primaryPreferred` or `secondaryPreferred`, or connect without `replica_set`.
+
+### Items of a MongoDB dump
+
+- `databases_include`, `databases_exclude` – lists of regular expressions on the whole name of a database. All databases are included by default; `databases_exclude` is `local`, `config`, `admin` by default.
+- `collections_include`, `collections_exclude` – lists of regular expressions on the whole name of a collection, without the database. All collections are included by default, none excluded.
+- mongodump skips the system collections itself, so the source has no exclusion of `system.*` of its own; `system.js` of a regular database is dumped.
+- Views are kept as their definition without data, a time series collection as its buckets, and an empty collection as an empty `.bson` file.
+
+The collections skipped at the start of the run are logged as `source item skipped` with `item` `<database>.<collection>`. A database without a selected collection at the start is skipped with the reason `no collections selected`. No database to dump is the error `no items selected`.
+
+- Without an archive or `oplog` a database dumped by the run lists its collections again just before its dump and filters them without new skip records; a later collection may be missing, a new database is not dumped.
+- A database whose name is empty, is `.` or `..`, or holds a slash, a backslash or a NUL byte fails with an error about its name before anything is written; the other databases go on.
+- A collection dropped during the dump is a warning, or an empty or complete file, or a failed database, depending on the moment: a selected collection without files fails the database while the server still lists it.
+- `parallel_collections` – the collections of a database dumped at the same time, `4` by default, at least `1`; it applies only to the directory form.
+- `timeout` – the limit of the whole run of the source, `4h` by default, above zero; after it the source fails with `timeout <value> exceeded`.
+
+### Formats and layout
+
+- `format: bson`, the default, writes the directory `<copy_dir>/<target>/<source>/<database>/` with the `*.bson` and `*.metadata.json` files of mongodump under its names. The name of the database is encoded.
+  - A view has only its definition, `*.metadata.json`; a time series has `system.buckets.<name>.bson` before MongoDB 8.3.
+- `archive: true` writes one file `dump.archive` per source with the same selection. mongodump reads the whole server: the dropped data crosses the network but is not written.
+  - The role needs reading every database, as `backup` gives, even for a narrow selection.
+  - The archive dumps one collection at a time, so `parallel_collections` has no effect on it.
+  - Without `oplog` a collection created during the dump may be missing from the copy.
+  - Without `oplog` a collection created during the dump that mongodump reads but the selection leaves out is cut with a warning, silently in a database that existed at the start and is filtered out or internal.
+  - The archive of the whole server differs byte by byte between runs even for unchanged data, so deduplication is worse than with directories.
+  - The check of the archive covers only the header and the prelude; a cut of the body is caught by the dump error.
+- `format: json` exports every selected collection with mongoexport into `<database>/<collection>.json`: one document per line in canonical Extended JSON, both names encoded by the rule of the directory.
+  - JSON keeps no indexes, collection options or view definitions; views are skipped with the reason `view: json keeps no definition`.
+  - A time series collection exports its measurements by the logical name and imports as a regular collection.
+  - The collections of a database are exported one by one, so `parallel_collections` has no effect.
+  - A subdocument such as `{"$numberLong": "7"}` comes back from `mongoimport` as the number 7, as Extended JSON cannot tell it from a type wrapper.
+  - A first or last document with a field such as `{"$date": "2024-01-01"}` fails the check of the file and the database. Use `bson` for such data.
+- `archive` and `oplog` with `format: json` are a configuration problem at `format`.
+- A change of `format`, `archive` or `oplog` removes the form of the other mode after a successful run: `source item removed` with `item` `dump`, `oplog`, `prelude` or the name of the database.
+- A database is written into a `.part` directory that replaces the old one only after the checks. After a failed database the `.part` directory is removed.
+  - If the removal fails or the dump did not stop within its limit, the `.part` directory stays until the next run of the database.
+- While another dump of the same database runs, or an instance that did not stop keeps working, the database fails with `another dump of the database still runs`.
+  - Two paths that reach one directory through a link count as the same directory.
+
+### MongoDB oplog
+
+`oplog: true` dumps the whole server with its oplog for a consistent copy without a freeze, see [mongo-fsynclock](#mongo-fsynclock) for the other way.
+
+- `oplog` allows no selection: any non-empty list of the four above is a problem, whatever `archive` is, and the default `databases_exclude` is empty.
+- The copy holds `admin`, the allowed `config` collections and, of `local`, only the entries of `local.oplog.rs` written during the dump.
+- It needs a member of a replica set, not a sharded cluster: a shard node gives a copy of its own shard. Outside a replica set the error is `oplog requires a replica set member`.
+- The role needs the rights of `backup`, including reading `config.transactions` and `local.oplog.rs`.
+- With an archive or `oplog` these are not dumped, even when the selection picks them: `local`, the internal databases and the `config` collections other than those below.
+  - The `config` collections that stay are `chunks`, `collections`, `databases`, `settings`, `shards`, `tags` and `version`.
+  - Each one is a `source item skipped` record with the reason `not in a dump of the whole server`. The directory form dumps every collection of `config` that the selection picks; `config` is excluded by default.
+- With `oplog: true` and `archive: false` the directories of the databases lie in the root of the source directory next to `oplog.bson` and `prelude.json`, both with the mode `0600`.
+  - With `archive: true` the oplog and the prelude lie inside `dump.archive`.
+  - A failure or a cancel while the directories and the two files are replaced can leave a mix of old and new, and it is a source error.
+  - With `archive: true` everything that appears during the dump stays in the copy; the directory form keeps a new collection of a dumped database and removes a new database with a warning.
+
+### Restore of a MongoDB copy
+
+Restore a copy with the tools of MongoDB on the server of your choice; mega-doub has no restore command. `<uri>` is a connection string with a user that has the role `restore`; for `--oplogReplay` MongoDB requires a role with the action `anyAction` on the resource `anyResource`.
+
+Leave the database out of the path of `<uri>` and name the authentication database with `?authSource=admin`: a database in the path limits `mongorestore` to it, and `--oplogReplay` refuses it.
+
+- A directory of a database: `mongorestore --uri '<uri>' --db <database> --dir <copy>/<encoded database>`. The names of the directories are encoded, so restore each database by its real name.
+- An archive: `mongorestore --uri '<uri>' --archive=<copy>/dump.archive`.
+- A copy with `oplog: true`: add `--oplogReplay`; for the directory form point `--dir` at the source directory that holds `oplog.bson`.
+  - `--db` is not allowed with `--oplogReplay`, so first rename every encoded directory to the real name of its database.
+- `format: json`: `mongoimport --uri '<uri>' --db <db> --collection <c> --file <file>`, one call per file; the names of the file are encoded.
+
+### MongoDB log
+
+The `mongo output` records carry the messages of the tools. The records of a source keep its `target` and `source`; a record about a single database also has `item`.
+
+- Each message is one record `mongo output` with the field `text`; a multiline message stays one record, tabs and inner line breaks stay, the trailing CR and LF are removed.
+- `Always` and `Info` messages use the level `info`, `DebugLow` and `DebugHigh` use `debug`. For the records of a source the log level `debug` enables all four, `info` the first two, `warn` and `error` none.
+- In `text` and `item`, a URI that starts with `mongodb://` or `mongodb+srv://` in any letter case is replaced with `***` up to the next whitespace; attached punctuation goes with it.
+- The literal secrets of the source are replaced too, in every form that can appear outside a URI.
+- A call of the global logger of mongo-tools that no source owns has neither `target` nor `source`.
+- `backup` sets up this output only when the configuration has a `mongodb` source or the `mongo-fsynclock` provider, before the recovery of the freezes.
+  - `config validate`, `config show`, `--dry-run`, `init` and `prune` do not set it up.
+- The global logger writes at the verbosity Info when the log level is `info` or `debug`, and no record is above `info`.
+
+Records of the dump:
+
+- The records `source item completed`, `failed`, `skipped` and `removed` name a database or a collection in `item`; their other fields are in [Records of the PostgreSQL sources](#records-of-the-postgresql-sources).
+- `level=WARN msg="mongodump did not stop"` and `level=WARN msg="mongoexport did not stop"` after a cancel: the tool has one minute to stop, and the error of the database wraps the record.
+
+On a cancel mega-doub waits for the dump at most 1 minute; a tool that has not stopped by then keeps working in the background. A dump whose start returns after that limit does not begin.
+
+Known limitation: mongo-tools leaves a goroutine behind when writing a file fails.
+
 ## Hooks
 
 A target and a source of any type take the key `hooks`: the optional programs `pre`, `renew` and `post`, which freeze the data around the collection, and `max_freeze`. A source also takes `freeze`, see [Freeze](#freeze). The sources of a target run inside the hooks of the target.
@@ -1076,8 +1249,8 @@ The validation reports these problems: an empty `command` or an empty program, a
 
 `backup` runs `pre` of a target before its sources and `pre` of a source before its work. The sources of a target run in parallel up to `global.parallel_sources`, so the work of one source may start before `pre` of another. With `pre` or `freeze`, `post` runs after the freeze window ends, which may come before the end of the work; without them, `post` runs after the work. The backup of the copy directory follows the collection.
 
-- A target without `pre`, `renew` and `post`, or a source without them and without `freeze`, runs without hooks and markers. A marker exists only for a scope with both `pre` and `post`.
-- A source with `freeze` and without `pre` runs in a guard without a marker.
+- A target without `pre`, `renew` and `post`, or a source without them and without `freeze`, runs without hooks and markers. A marker of the hooks exists only for a scope with both `pre` and `post`.
+- A source with `freeze` and without `pre` runs in a guard without a marker of the hooks; a freezer that is a `Recoverer` still keeps its freeze marker `<source>.freeze`, see [Freeze](#freeze).
 - A failed `pre` runs `post` if it is set, fails its target or source; the exit code is `1` when the revision is created, see [Exit codes](#exit-codes).
 - A failed `pre` of a target fails its sources that have not run, and a stop by the hooks of a target fails its running sources.
 
@@ -1162,7 +1335,7 @@ A lock bound to a database session can not be a shell hook, it ends with the cli
 
 ### Freeze
 
-The key `hooks.freeze` of a source names a freezer provider and sets its fields at the level of `provider`; a target takes no `freeze`. The only provider of the binary is [`pg-backup`](#pg-backup).
+The key `hooks.freeze` of a source names a freezer provider and sets its fields at the level of `provider`; a target takes no `freeze`. The providers of the binary are [`pg-backup`](#pg-backup) and [`mongo-fsynclock`](#mongo-fsynclock); a provider is set in `hooks.freeze` of a source of any type, not only of the type that shares its connection fields.
 
 ```yaml
 hooks:
@@ -1173,10 +1346,12 @@ hooks:
 
 The order of a run is `pre`, `Freeze`, the work, `Thaw`, `post`.
 
-- `Freeze` runs after `pre`, the rewrite of the marker, the skip check and the interval check; if any of them fails, `post` runs without `Freeze`. Without `pre` and a marker `Freeze` runs at once.
+- `Freeze` runs after `pre`, the rewrite of the marker, the skip check and the interval check; if any of them fails, `post` runs without `Freeze`.
+  - Without `pre`, `Freeze` runs at once, after the freeze marker if the freezer keeps one.
 - `Thaw` runs only after a successful `Freeze`. If `Freeze` fails, also by a cancel, the window does not open and there is no `freeze window` record; the work and `Thaw` do not run, and `post` still runs.
   - The error is `freezer <name> freeze: <reason>`.
 - If `Thaw` fails, the error is `freezer <name> thaw: <reason>`. The join of the `Thaw` error and the `post` error, with every part once, is the result of the closing; it hides a skip.
+- If `Freeze` fails with a freeze marker and `Recover` fails too, the error is `freezer <name> freeze: <reason>` joined with `freezer <name> recovery: <reason>`, `post` runs, and the marker stays for the next run.
 - The reason is masked with the masks of the guard, including those that `pre` declared.
 - `Freeze` and `Thaw` run under the context of the work, `post` under a context that a cancel does not stop. A source with `hooks.freeze` gets the context of the work of its target.
   - It is also canceled when the work of the target returns, when the window of the target outlasts `max_freeze` or when a renewal of the target fails. `release` of the target does not cancel it.
@@ -1204,6 +1379,38 @@ The validation and the configuration:
 - The provider is built from its name for a source with `freeze` only. It gets the directory of the source as the directory of its result, and the label `mega-doub-<instance>-<run_id>`.
 - If it cannot be built, because it is unknown, its builder fails, its configuration is missing or it returns no freezer, there is no `pre`, no marker, no work and no `post`.
   - The source fails with `freezer <provider> freeze: <reason>`, never as a skip, and the record `freezer failed` has `phase=freeze` and the reason as it is.
+
+#### Freeze marker
+
+A freezer that implements `hook.Recoverer` keeps the marker `<state_dir>/hooks/<target>/<source>.freeze` from just before `Freeze` until a successful `Thaw` or a successful `Recover`: the `Recover` right after a failed `Freeze`, at the start of `Do` or at the start of the command.
+
+- A freezer without `Recover`, such as `pg-backup`, keeps no marker, and so does a source whose freezer is not a `Recoverer`, with or without `pre`.
+- The marker is a one-line JSON file of version 1 with the fields `version`, `provider`, `target`, `source`, `written`, `instance` and `run_id`.
+  - It is not a `*.json` file, so the recovery of the markers of the hooks does not see it.
+- A failed `Freeze` calls `Recover` at once, with the data of the marker that this same `Do` wrote, so a marker that can not be read does not skip `Recover`. A failed `Thaw` and a failed `Recover` leave the marker.
+- When `Recover` fails right after a failed `Freeze`, the source fails with the error of `Freeze` joined with `freezer <name> recovery: <reason>`, `post` still runs and the marker stays for the next run.
+  - The error `freeze of a previous run is not recovered` does not come from this case.
+- A source with `freeze` and without `pre` runs in a guard without the marker of the hooks.
+  - When the provider is a `Recoverer`, the guard still keeps the freeze marker; the marker of the hooks (`<source>.json`) needs a guard with `pre` and `post` together.
+
+#### Recovery of freezes
+
+The next `backup` recovers a marker that stays, in two places.
+
+- At the start of the command, before the markers of the hooks, `RecoverFreezes` walks `<state_dir>/hooks/<target>/<source>.freeze`.
+  - It builds the freezer from the current `hooks.freeze` of the source with the label `mega-doub-<instance>-<run_id>` of the marker and calls `Recover`.
+- At the start of `Do` of a source with a marker, `Recover` runs before `pre`. If it fails, the source fails with `freezer <name> recovery: <reason>` without hooks and work, and the marker stays.
+- A recovered freeze removes the marker and writes `freezer recovered`. A failed recovery keeps the marker and writes `freezer recovery failed`, see [Records of the hooks](#records-of-the-hooks).
+- A source whose marker the recovery at the start of the command has left then fails with `freeze of a previous run is not recovered` without hooks and work, and the other sources of the target run.
+- A marker of a target, a source or a provider that the configuration no longer has, or of a freezer without `Recover`, stays too.
+  - The error is `unknown target`, `unknown source`, `freezer is not configured`, `provider <x> differs from <y>` or `provider <x> can not recover a freeze`.
+  - The provider is checked first: a marker of another provider gives `provider <x> differs from <y>` also for a freezer without `Recover`.
+- The exit code of a run with a freeze marker left is `1`, also when no target is configured. A cancelled run gives the code `4`.
+  - After the cancellation a failure other than `context.Canceled` still writes `freezer recovery failed`.
+- A directory of the freeze markers that can not be read stops the recovery first: it writes `freezer recovery failed` with `error` only and gives the code `3`, and `marker recovery failed` is not written for it.
+- The directory can become unreadable between the walk of the freezes and the walk of the markers of the hooks (`hook.Recover`): then `marker recovery failed` is written with `error` only and the code is `3` too.
+- To remove a marker that stays by hand, bring the source and the provider back for one run so that the recovery can succeed, or release the freeze yourself and delete the marker file.
+- Recovery follows the current configuration of the source: if the connection of the source changed before the recovery, the freeze of the former server stays and must be released by hand.
 
 #### pg-backup
 
@@ -1377,6 +1584,45 @@ GRANT EXECUTE ON FUNCTION pg_backup_start(text, boolean), pg_backup_stop(boolean
   TO "<run_as>";
 ```
 
+#### mongo-fsynclock
+
+The provider `mongo-fsynclock` locks the writes of one MongoDB server with `fsyncLock` for the freeze and releases the lock with `fsyncUnlock` on the thaw. It goes into `hooks.freeze` of a source of any type, such as `files`, and takes the [connection fields](#mongodb-connection-fields) of one server.
+
+- These are problems of the validation: `replica_set`, more than one entry in `hosts`, `read_preference`, `mongodb+srv`, `loadBalanced=true` and `directConnection=false`; also a literal `uri` of more than one server.
+- A `uri` from a secret reference such as `env:` is checked only when the provider opens the server: `config validate` passes it, and the freeze fails if it names more than one server.
+- The locked server is the one whose files the source copies; it can be a secondary.
+- The server must be MongoDB 7.0.2 or newer: 7.0.0 and 7.0.1 ignore `forBackup`.
+- The role `hostManager` (actions `fsync` and `unlock`) is enough; `inprog` is not needed.
+- Writes to the server wait for the whole copy. Freeze a dedicated server or a secondary kept for copies, not the working primary.
+
+`Freeze` takes `fsyncLock` with the flag `forBackup` and waits for writing transactions for at most 90 seconds; after that it fails.
+
+The lock must be the only one on the server: another `fsyncLock`, including one of a second source of the same run, makes `Freeze` fail with an error.
+
+The server keeps the lock after the connection is lost and after mega-doub dies, and a restart of `mongod` releases it. So the freeze marker, written before `Freeze`, and the next run release it with one `fsyncUnlock` when the server shows the lock.
+
+- Do not take `fsyncLock` on the server by hand while a marker exists.
+- The server does not store the owner of the lock: a recovery that releases a lock releases one lock of the server, possibly a foreign one. This is why the lock must be the only one.
+
+The recovery acts only when the outcome of the lock is unknown:
+
+- a new process finds the marker of an earlier one;
+- the reply to `fsyncLock` is lost, or is an error other than `LockTimeout` (code 24) and a refusal of rights;
+- the reply to `fsyncUnlock` is lost or is an error.
+
+After the reply `LockTimeout` or a refusal of rights to `fsyncLock` and after a release that succeeded, the outcome is known: the recovery sends nothing and the marker is removed. Otherwise the recovery connects to the server and asks `currentOp`:
+
+- The connection or `currentOp` fails: the recovery ends with an error, the marker stays and the next run repeats the recovery.
+- The server shows the lock: the recovery sends one `fsyncUnlock`.
+  - The release succeeds, or the server replies that it is not locked: the marker is removed.
+  - The release fails otherwise: the recovery ends with an error, the marker stays and the next run repeats the recovery.
+- The server shows no lock and the reply to `fsyncLock` of this very process was lost: the recovery ends with an error and sends nothing, the marker stays.
+  - The request may still reach the server later; the next run checks again and releases the lock if it arrived.
+- The server shows no lock in every other case: the recovery sends nothing, ends successfully and the marker is removed.
+  - Such cases are the next run after a killed `fsyncLock`, a waiting `fsyncLock` that timed out, or an error reply to `fsyncLock`.
+
+If the recovery fails again and again, check the server, release the lock with `fsyncUnlock` or by a restart of `mongod`, and the next run removes the marker.
+
 ### Records of the hooks
 
 The field `source` is left out for a target.
@@ -1393,6 +1639,10 @@ The field `source` is left out for a target.
 - `level=ERROR msg="lease renewal failed"` with `target`, `source` and `error`;
 - `level=WARN msg="marker recovered"` with `target`, `source` and `marker`, the path of the marker;
 - `level=ERROR msg="marker recovery failed"` with `target`, `source`, `marker` and `error`, or with `error` only for a directory of the markers that can not be read.
+- `level=INFO msg="freezer recovered"` with `target`, `source`, `provider` and `marker_age_ms`, the whole milliseconds from `written` of the freeze marker, not less than 0.
+- `level=ERROR msg="freezer recovery failed"` with `target`, `source`, `provider`, the provider of the marker and empty when the marker can not be read, and `error` with the secrets masked.
+  - A directory of the freeze markers that can not be read gives `error` only and ends the recovery with the code `3` before the markers of the hooks.
+  - No record is written after the cancellation of the run when the error is `context.Canceled`.
 
 ## Storage
 
@@ -1407,6 +1657,7 @@ The limits of `duplicacy init` stay: the first initialization of a shared storag
 - logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command` and prints nothing to stdout;
 - takes the run lock, see [Output](#output), and opens the storage without initializing it, with the larger of `storage.threads` and, when the run prunes, `prune.threads` threads;
 - puts the file `lock` and the subdirectory `duplicacy` into `global.state_dir`, as `init` does, and `backup` also the markers of the hooks, see [Markers](#markers);
+  - `backup` also puts there the freeze markers of a freezer that is a `Recoverer`, see [Freeze](#freeze), all in `<state_dir>/hooks`;
 - needs `global.state_dir` and `global.copy_dir` that do not overlap a local storage, see [Configuration](#configuration).
 
 A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage.
@@ -1415,7 +1666,7 @@ With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the
 
 `backup` works under the run lock in this order:
 
-1. The post hooks of the markers that earlier runs have left are run, see [Markers](#markers), then a missing `global.copy_dir` and its missing parents are created with the mode `0700`; an existing directory keeps its mode.
+1. The freezes, then the post hooks of the markers of earlier runs are released and run, see [Freeze](#freeze), [Markers](#markers); a missing `global.copy_dir` and its parents get `0700`, an existing one keeps its mode.
 2. With targets the storage is opened and the session of mega-doub is closed at once, but a backend connection, such as SFTP, may stay open to the end of the run; a failed opening stops the run before the collection.
 3. With targets their data is collected, see [Collection](#collection).
 4. The `.part` files are removed from the copy directory, also those that the sources of this run have left.
@@ -1452,14 +1703,15 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 - `0` – success:
   - help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run;
   - `init` that has initialized the storage or found it initialized, and a completed `prune`;
-  - a completed `backup` with its prune if enabled, without failed sources and targets and without a marker of a hook left;
-- `1` – a source or a target has failed or a marker of a hook is left, while `backup` has created the revision and completed the prune if enabled; see [Collection](#collection) and [Markers](#markers);
-  - `source failed`, `target failed` and `marker recovery failed` tell the causes;
+  - a completed `backup` with its prune if enabled, without failed sources and targets and without a freeze marker or a marker of a hook left;
+- `1` – a source or a target has failed or a freeze marker or a marker of a hook is left, while `backup` has created the revision and completed the prune if enabled;
+  - see [Collection](#collection), [Freeze](#freeze) and [Markers](#markers);
+  - `source failed`, `target failed`, `freezer recovery failed` and `marker recovery failed` tell the causes;
 - `2` – invalid invocation or configuration: no command, unknown command or flag, extra argument, invalid flag value, unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep`, a secret that fails to resolve, a collection that the runner refuses to start, a failed write of the output or an output larger than 1048576 bytes;
-- `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`, also of the markers of the hooks of `backup`:
+- `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`, also of the freeze markers and of the markers of the hooks of `backup`:
   - a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, or a storage that is not initialized;
   - another run of the instance holding the run lock or a failure to take it;
-  - a directory of the markers of the hooks that can not be read, see [Markers](#markers);
+  - a directory of the freeze markers or of the markers of the hooks that can not be read, see [Freeze](#freeze) and [Markers](#markers);
   - also `check`, `verify` and `list`, which are not implemented yet;
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`, the collection included;
 - `5` and `6` are reserved for the failures of the protection and of the verification and are not returned yet.
@@ -1467,3 +1719,4 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
 When several codes apply, `4` wins over `3`, and `3` wins over `1`.
 
 <!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv subtests sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
+<!-- cspell:ignore fsynclock goccy jessevdk mongoexport mongoimport safecast subdocument userns -->

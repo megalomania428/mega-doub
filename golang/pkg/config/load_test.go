@@ -91,7 +91,10 @@ func defaults(targets ...config.Target) *config.Config {
 
 func exampleConfig() *config.Config {
 	postgres, runLocal, replicator, custom := "postgres", "local", "replicator", "custom"
-	backup, keepRemoved := "backup", false
+	backup, keepRemoved, tunnel := "backup", false, "tunnel"
+	mongoLogin := mongoConn{User: &backup, Password: "env:MEGA_DOUB_EXAMPLE_MONGO_PASSWORD"}
+	mongoSource := mongoLogin
+	mongoSource.Through = &tunnel
 	cfg := defaults(
 		config.Target{
 			TargetSettings: config.TargetSettings{
@@ -128,6 +131,15 @@ func exampleConfig() *config.Config {
 				Config: pgconn.Config{User: &replicator,
 					Password: "env:MEGA_DOUB_EXAMPLE_PG_REPLICATION_PASSWORD",
 					RunOn:    &runLocal},
+			}, mongodbStub{
+				SourceBase: config.SourceBase{Type: mongodbType, ID: "mongo-main",
+					Hooks: &config.Hooks{Freeze: &config.Freeze{Config: mongoFreezerStub{
+						FreezerBase: config.FreezerBase{Provider: mongoFsyncLock},
+						Conn:        mongoLogin,
+					}}}},
+				Conn:               mongoSource,
+				DatabasesInclude:   []string{"app_.*"},
+				CollectionsExclude: []string{"tmp_.*"},
 			}},
 		},
 		defaultTarget("local"),

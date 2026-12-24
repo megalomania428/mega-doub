@@ -1,6 +1,6 @@
 ---
 # cspell:ignore basebackup bwlimit dumpall pgdata postmaster psql tablespace tablespaces
-# cspell:ignore tblspc tpslimit
+# cspell:ignore fsynclock mongodump tblspc tpslimit
 # Example configuration of mega-doub, see the Configuration section of README.md.
 # Secrets are read from the environment variables of the env: references.
 # Templates hold anchors for reuse; a template is checked only where it is used.
@@ -91,6 +91,31 @@ targets:
         # wal_method is stream by default with run_on: local.
         user: replicator
         password: 'env:MEGA_DOUB_EXAMPLE_PG_REPLICATION_PASSWORD'
+      # A mongodb source dumps the databases with mongodump built into the
+      # mega-doub process, so neither host needs the MongoDB tools. through:
+      # tunnel is the default with transport ssh: every connection goes through
+      # the ssh connection of db01, so hosts keeps its default 127.0.0.1:27017
+      # of db01. The user needs the role backup.
+      - id: mongo-main
+        type: mongodb
+        through: tunnel
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_MONGO_PASSWORD'
+        # Regular expressions on the whole name; databases_exclude keeps its
+        # default local, config and admin.
+        databases_include: ['app_.*']
+        collections_exclude: ['tmp_.*']
+        hooks:
+          # mongo-fsynclock locks writes on this one server for the whole
+          # dump and needs the role hostManager besides backup. Writes to the
+          # server wait for the whole dump, so freeze a dedicated server or a
+          # secondary kept for copies, not the working primary. Without the
+          # freeze the dump is not consistent across collections; on a replica
+          # set oplog: true gives consistency instead, and it allows no selection.
+          freeze:
+            provider: mongo-fsynclock
+            user: backup
+            password: 'env:MEGA_DOUB_EXAMPLE_MONGO_PASSWORD'
   # A local target reads the files of this host and has no connection settings.
   - name: local
     transport: local

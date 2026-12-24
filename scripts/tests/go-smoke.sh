@@ -132,6 +132,22 @@ mongo_head=('---' 'global:' "  copy_dir: '${dir}/mongo/copy'"
     >"${mongo_dir}/replica-set.yaml" || exit 1
   expect 2 config validate -c "${mongo_dir}/replica-set.yaml"
 ) || exit 1
+# uri excludes the other connection fields such as user, and oplog dumps the whole server,
+# so it allows no selection of databases.
+(
+  mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+    "        uri: 'plain:mongodb://db.example.invalid:27017'" '        user: backup' \
+    >"${mongo_dir}/uri-user.yaml" || exit 1
+  expect 2 config validate -c "${mongo_dir}/uri-user.yaml"
+) || exit 1
+(
+  mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+    '        oplog: true' "        databases_include: ['app_.*']" \
+    >"${mongo_dir}/oplog-selection.yaml" || exit 1
+  expect 2 config validate -c "${mongo_dir}/oplog-selection.yaml"
+) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
 mapfile -t names < <(grep -oE 'env:MEGA_DOUB_EXAMPLE_[A-Za-z0-9_]+' \

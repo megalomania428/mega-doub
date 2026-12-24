@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/freezer/mongofsync"
+	"github.com/megalomania428/mega-doub/engine/pkg/source/mongodb"
 	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -363,6 +365,8 @@ func Test_handle_resolveExample(t *testing.T) {
 	pgbasebackup.Register()
 	pgbackup.Register()
 	rclone.Register()
+	mongofsync.Register()
+	mongodb.Register()
 	loaded, err := config.Load(example)
 	if err != nil {
 		t.Fatal(err)
@@ -382,8 +386,8 @@ func Test_handle_resolveExample(t *testing.T) {
 			if got != 0 {
 				t.Errorf("cli.Execute() = %v, want 0: %s", got, stderr)
 			}
-			if !strings.Contains(stderr, `msg="secrets resolved" count=8`) {
-				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=8", stderr)
+			if !strings.Contains(stderr, `msg="secrets resolved" count=10`) {
+				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=10", stderr)
 			}
 		})
 	}
