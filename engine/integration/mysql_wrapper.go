@@ -1,0 +1,79 @@
+//go:build integration && linux
+
+// Package integration is documented in manifest.go.
+package integration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// mysqlFindPrograms is the sh script that prints name=path for every program named by
+// its arguments that is in PATH, one per line.
+const mysqlFindPrograms = `for name in "$@"; do
+	if path=$(command -v "$name"); then
+		printf '%s=%s\n' "$name" "$path"
+	fi
+done`
+
+// wrapPrograms writes into the directory of the wrappers of m a wrapper for every
+// program of programs that the container has in PATH, run there as user, the user of
+// the container for "", see envWrapper; a program of required that the container has
+// not got is an error.
+func (m *mysqlServer) wrapPrograms(container, user string, programs,
+	required []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	// The environment of the server has the password of root.
+	env, err := containerEnvNames(ctx, m.stand.podman, container, mysqlEnvPrefix)
+	if err != nil {
+		return errors.New(m.redact(err.Error()))
+	}
+	args := append([]string{"exec", container, "sh", "-c", mysqlFindPrograms, "sh"},
+		programs...)
+	out, err := commandOutput("programs of "+container, podmanCommand(ctx,
+		m.stand.podman, args...))
+	if err != nil {
+		return err
+	}
+	paths, err := parseMysqlPrograms(out)
+	if err != nil {
+		return fmt.Errorf("%s: %w", container, err)
+	}
+	for _, name := range required {
+		if paths[name] == "" {
+			return fmt.Errorf("%s has no %s in PATH", container, name)
+		}
+	}
+	w := m.stand.wrap
+	w.user = user
+	for name, path := range paths {
+		script := w.script(container, path, env)
+		if err := os.WriteFile(filepath.Join(m.bin, name), []byte(script),
+			0o700); err != nil {
+			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
+		}
+	}
+	return nil
+}
+
+// parseMysqlPrograms returns the paths of the lines name=path of the output of
+// mysqlFindPrograms by the name; a path that is not absolute is an error.
+func parseMysqlPrograms(out string) (map[string]string, error) {
+	paths := map[string]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		if line == "" {
+			continue
+		}
+		name, path, found := strings.Cut(line, "=")
+		if !found || !strings.HasPrefix(path, "/") {
+			return nil, fmt.Errorf("program %q has no absolute path", line)
+		}
+		paths[name] = path
+	}
+	return paths, nil
+}

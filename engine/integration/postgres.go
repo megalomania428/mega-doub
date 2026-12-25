@@ -52,14 +52,11 @@ const (
 	pgReadyTimeout = 120 * time.Second
 	// pgCommandTimeout is how long one script of psql may take.
 	pgCommandTimeout = 5 * time.Minute
-	// pgSocketMax is the longest path of a socket file that the tests of mega-doub
-	// allow, below the 107 bytes of sun_path of Linux without its terminating zero.
-	pgSocketMax = 103
-	// pgLabelRun labels every container with MEGA_DOUB_IT_PG_RUN when it is set, so
-	// that the caller knows the label of its containers before the test starts.
-	pgLabelRun = standLabel + ".run"
+	// pgLabelRun labels every container with MEGA_DOUB_IT_PG_RUN when it is set, see
+	// standLabelRun.
+	pgLabelRun = standLabelRun
 	// pgRunMax is the longest MEGA_DOUB_IT_PG_RUN.
-	pgRunMax = 63
+	pgRunMax = standRunMax
 )
 
 // pgLocalRegistry is the name of a registry on the host, which has no '.' or ':'.
@@ -429,23 +426,10 @@ func (c *pgCluster) finish(t *testing.T, fresh bool, started time.Duration) erro
 	return nil
 }
 
-// pgSocketDir returns a new directory of the socket under the temporary directory of
-// the OS, removed when the test ends. A path of the socket file over pgSocketMax bytes
-// fails the test: the server could not bind it.
+// pgSocketDir returns a new directory of the socket of a cluster, see socketDir.
 func pgSocketDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "pg")
-	must(t, err)
-	t.Cleanup(func() {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Error(err)
-		}
-	})
-	if path := filepath.Join(dir, ".s.PGSQL."+pgPort); len(path) > pgSocketMax {
-		t.Fatalf("socket path %s is %d bytes, longer than %d: set a shorter TMPDIR", path,
-			len(path), pgSocketMax)
-	}
-	return dir
+	return socketDir(t, "pg", ".s.PGSQL."+pgPort)
 }
 
 // waitReady waits up to the time of the stand until pg_isready accepts connections on
@@ -504,16 +488,7 @@ func (c *pgCluster) discard() error {
 // Other containers of standLabel belong to other tests and stay.
 func (c *pgCluster) remove(t *testing.T) {
 	t.Helper()
-	if c.removed {
-		return
-	}
-	if t.Failed() && !c.logged {
-		c.logged = true
-		t.Logf("end of the log of %s:\n%s", c.name, c.logs())
-	}
-	if err := c.discard(); err != nil {
-		t.Errorf("%v", err)
-	}
+	removeLogged(t, c.name, c.removed, &c.logged, c.logs, c.discard)
 }
 
 // psql runs the script as the user over the socket in the database db with psql of the
@@ -748,13 +723,7 @@ func pgArchiveCommand(dir string) string {
 // PSQL_PAGER stay: the stand runs psql with -X, a script from stdin and no terminal, so
 // psql reads no startup file and uses no history or pager.
 func pgClientEnv(environ []string, extra ...string) []string {
-	env := make([]string, 0, len(environ)+len(extra))
-	for _, entry := range environ {
-		if key, _, _ := strings.Cut(entry, "="); !strings.HasPrefix(key, "PG") {
-			env = append(env, entry)
-		}
-	}
-	return append(env, extra...)
+	return envWithout("PG", environ, extra...)
 }
 
 // pgIdent returns name as a quoted identifier of SQL.
@@ -771,8 +740,7 @@ func pgDBName(name string) string {
 // validPgRun reports whether run is a value of MEGA_DOUB_IT_PG_RUN: empty, or up to
 // pgRunMax ASCII letters, digits, '.', '_' and '-'.
 func validPgRun(run string) bool {
-	return len(run) <= pgRunMax && strings.Trim(run,
-		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
+	return validStandRun(run)
 }
 
 // pgSummaryLine returns the line of the summary of scripts/tests/integration.sh for the

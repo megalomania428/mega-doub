@@ -2,9 +2,15 @@
 
 package integration
 
+// cspell:ignore awk fds readlink
+
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -266,6 +272,159 @@ func Test_portBusy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := portBusy(tt.args.err); got != tt.want {
 				t.Errorf("portBusy() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_parseMinorVersions(t *testing.T) {
+	type args struct {
+		list     string
+		minMajor int
+		minMinor int
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    []string
+		wantErr bool
+	}{
+		{
+			name: "MySQL",
+			args: args{list: "8.4 9.7", minMajor: 8, minMinor: 4},
+			want: []string{"8.4", "9.7"},
+		},
+		{
+			name: "newer minors and majors",
+			args: args{list: " 10.11\t11.0\n12.3 ", minMajor: 10, minMinor: 11},
+			want: []string{"10.11", "11.0", "12.3"},
+		},
+		{
+			name: "minor too long for int",
+			args: args{list: "7.99999999999999999999", minMajor: 7},
+			want: []string{"7.99999999999999999999"},
+		},
+		{
+			name:    "older minor",
+			args:    args{list: "8.3", minMajor: 8, minMinor: 4},
+			wantErr: true,
+		},
+		{
+			name:    "older major",
+			args:    args{list: "9.9", minMajor: 10, minMinor: 11},
+			wantErr: true,
+		},
+		{
+			name:    "leading zero",
+			args:    args{list: "08.4", minMajor: 8, minMinor: 4},
+			wantErr: true,
+		},
+		{
+			name:    "no minor",
+			args:    args{list: "8", minMajor: 8, minMinor: 4},
+			wantErr: true,
+		},
+		{
+			name:    "repeated",
+			args:    args{list: "8.4 8.4", minMajor: 8, minMinor: 4},
+			wantErr: true,
+		},
+		{
+			name:    "empty list",
+			args:    args{list: " ", minMajor: 8, minMinor: 4},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseMinorVersions(tt.args.list, tt.args.minMajor, tt.args.minMinor)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("parseMinorVersions() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("parseMinorVersions() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_envWrapper_script(t *testing.T) {
+	type fields struct {
+		user string
+		fds  bool
+	}
+	type args struct {
+		// descriptors are the descriptors 3, 4 and on of the caller, open for true
+		descriptors []bool
+	}
+	tests := []struct {
+		name   string
+		fields fields
+		args   args
+		want   []string
+	}{
+		{
+			name:   "no descriptors",
+			fields: fields{fds: true},
+			want:   []string{"exec", "-i", "c", "env", "prog", "a b"},
+		},
+		{
+			name:   "one descriptor",
+			fields: fields{fds: true},
+			args:   args{descriptors: []bool{true}},
+			want:   []string{"exec", "-i", "--preserve-fds=1", "c", "env", "prog", "a b"},
+		},
+		{
+			name:   "eight descriptors past the one of sh",
+			fields: fields{fds: true},
+			args:   args{descriptors: slices.Repeat([]bool{true}, 8)},
+			want:   []string{"exec", "-i", "--preserve-fds=8", "c", "env", "prog", "a b"},
+		},
+		{
+			name:   "closed descriptor ends the run",
+			fields: fields{fds: true},
+			args:   args{descriptors: []bool{true, false, true}},
+			want:   []string{"exec", "-i", "--preserve-fds=1", "c", "env", "prog", "a b"},
+		},
+		{
+			name: "descriptors off",
+			args: args{descriptors: []bool{true, true}},
+			want: []string{"exec", "-i", "c", "env", "prog", "a b"},
+		},
+		{
+			name:   "user",
+			fields: fields{user: "999:999", fds: true},
+			args:   args{descriptors: []bool{true}},
+			want: []string{"exec", "-i", "--user", "999:999", "--preserve-fds=1", "c", "env",
+				"prog", "a b"},
+		},
+	}
+	// The fake podman prints its arguments, one per line.
+	podman := fakeProgram(t, t.TempDir(), "podman", `printf '%s\n' "$@"`)
+	awk := requireProgram(t, "awk")
+	requireProgram(t, "readlink")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := envWrapper{podman: podman, awk: awk, prefix: "IT_WRAPPER_",
+				user: tt.fields.user, fds: tt.fields.fds}
+			path := filepath.Join(t.TempDir(), "prog")
+			must(t, os.WriteFile(path, []byte(w.script("c", "prog", nil)), 0o700))
+			cmd := exec.Command(path, "a b")
+			cmd.Env = envWithout(w.prefix, os.Environ())
+			for _, open := range tt.args.descriptors {
+				var f *os.File
+				if open {
+					var err error
+					f, err = os.Open(os.DevNull)
+					must(t, err)
+					t.Cleanup(func() { _ = f.Close() })
+				}
+				cmd.ExtraFiles = append(cmd.ExtraFiles, f)
+			}
+			got := strings.Split(strings.TrimSpace(string(output(t, cmd))), "\n")
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("envWrapper.script() runs podman %q, want %q", got, tt.want)
 			}
 		})
 	}

@@ -3,17 +3,20 @@
 // Package integration is documented in manifest.go.
 package integration
 
-// cspell:ignore subtests
+// cspell:ignore awk esac fds readlink subtests tesac
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,6 +58,18 @@ const (
 	// loopbackPortCandidates is how many candidate ports one start of runOnLoopbackPort
 	// may take before there is no allowed port.
 	loopbackPortCandidates = 32
+	// standLabelRun labels every container of a stand with the value of the run that the
+	// caller sets, so that the caller knows the label of its containers before the test
+	// starts.
+	standLabelRun = standLabel + ".run"
+	// standRunMax is the longest value of standLabelRun.
+	standRunMax = 63
+	// socketPathMax is the longest path of a socket file that the tests of mega-doub
+	// allow, below the 107 bytes of sun_path of Linux without its terminating zero.
+	socketPathMax = 103
+	// wrapperFailed is the exit code of a wrapper that fails before podman: the one that
+	// podman has for its own errors.
+	wrapperFailed = 125
 )
 
 // podmanCommand returns the command of the program podman with the arguments that the
@@ -360,4 +375,212 @@ func appendLine(path, line string) (err error) {
 	defer func() { err = errors.Join(err, f.Close()) }()
 	_, err = fmt.Fprintln(f, line)
 	return err
+}
+
+// minorVersionPattern is a version of a server of a stand: the major and the minor
+// version, decimal numbers without leading zeros.
+var minorVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// parseMinorVersions returns the versions of a list separated by white space, each a
+// major and a minor version such as 8.4; a version older than minMajor.minMinor, a
+// repeated version and an empty list are errors.
+func parseMinorVersions(list string, minMajor, minMinor int) ([]string, error) {
+	var versions []string
+	for field := range strings.FieldsSeq(list) {
+		match := minorVersionPattern.FindStringSubmatch(field)
+		if match == nil {
+			return nil, fmt.Errorf("version %q is not <major>.<minor> of decimal numbers "+
+				"without leading zeros", field)
+		}
+		older := fmt.Errorf("version %q is older than %d.%d", field, minMajor, minMinor)
+		major, err := strconv.Atoi(match[1])
+		if err != nil || major < minMajor {
+			return nil, older
+		}
+		// A minor too long for int is not older.
+		if minor, err := strconv.Atoi(match[2]); major == minMajor && err == nil &&
+			minor < minMinor {
+			return nil, older
+		}
+		if slices.Contains(versions, field) {
+			return nil, fmt.Errorf("version %q is repeated", field)
+		}
+		versions = append(versions, field)
+	}
+	if len(versions) == 0 {
+		return nil, errors.New("no versions")
+	}
+	return versions, nil
+}
+
+// validStandRun reports whether run is a value of standLabelRun: empty, or up to
+// standRunMax ASCII letters, digits, '.', '_' and '-'.
+func validStandRun(run string) bool {
+	return len(run) <= standRunMax && strings.Trim(run,
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == ""
+}
+
+// socketDir returns a new directory of a socket under the temporary directory of the
+// OS, named by pattern as os.MkdirTemp names it and removed when the test ends. A path
+// of the socket file over socketPathMax bytes fails the test: the server could not
+// bind it.
+func socketDir(t *testing.T, pattern, file string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", pattern)
+	must(t, err)
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	if path := filepath.Join(dir, file); len(path) > socketPathMax {
+		t.Fatalf("socket path %s is %d bytes, longer than %d: set a shorter TMPDIR", path,
+			len(path), socketPathMax)
+	}
+	return dir
+}
+
+// removeLogged removes the container name with discard unless removed, and prints the
+// end of its log from logs first, once, when the test has failed; logged keeps whether
+// it was printed. A failed removal fails the test, and the next call, such as the
+// Cleanup of the test, tries it again. Other containers of standLabel belong to other
+// tests and stay.
+func removeLogged(t *testing.T, name string, removed bool, logged *bool,
+	logs func() string, discard func() error) {
+	t.Helper()
+	if removed {
+		return
+	}
+	if t.Failed() && !*logged {
+		*logged = true
+		t.Logf("end of the log of %s:\n%s", name, logs())
+	}
+	if err := discard(); err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
+// envWithout returns environ without the variables whose names start with prefix and
+// with the variables extra at the end.
+func envWithout(prefix string, environ []string, extra ...string) []string {
+	env := make([]string, 0, len(environ)+len(extra))
+	for _, entry := range environ {
+		if key, _, _ := strings.Cut(entry, "="); !strings.HasPrefix(key, prefix) {
+			env = append(env, entry)
+		}
+	}
+	return append(env, extra...)
+}
+
+// parseEnvNames returns the names of the variables that start with prefix in envJSON,
+// the JSON array of NAME=value strings of .Config.Env of podman inspect, in its order.
+// JSON keeps a value with a line break inside one string, so no value gives a name.
+func parseEnvNames(envJSON, prefix string) ([]string, error) {
+	var env []string
+	if err := json.Unmarshal([]byte(envJSON), &env); err != nil {
+		return nil, fmt.Errorf("environment %q: %w", envJSON, err)
+	}
+	var names []string
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// containerEnvNames returns the names of the variables of the container name that start
+// with prefix, see parseEnvNames.
+func containerEnvNames(ctx context.Context, podman, name, prefix string) ([]string,
+	error) {
+	out, err := commandOutput("environment of "+name, podmanCommand(ctx, podman,
+		"inspect", "--format", "{{json .Config.Env}}", name))
+	if err != nil {
+		return nil, err
+	}
+	names, err := parseEnvNames(out, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return names, nil
+}
+
+// envWrapper writes the sh scripts that run a program in a container with podman exec
+// -i: the wrappers of the client programs of a stand.
+type envWrapper struct {
+	podman     string // the program podman
+	awk        string // the program awk of the scripts
+	runtimeDir string // XDG_RUNTIME_DIR of the test
+	runtimeSet bool   // the test has XDG_RUNTIME_DIR
+	prefix     string // start of the names of the variables that go into the container
+	user       string // user of the program in the container, "" for the user of the image
+	fds        bool   // pass the descriptors of the caller from 3 up, see script
+}
+
+// script returns the sh script that runs program, a name or a path, in the container
+// with podman exec -i and the arguments of the script. The variables of the environment
+// of the script whose names start with the prefix of w go into the container by name,
+// so that no value is in an argv, and the variables of the container with the prefix,
+// named by env, that the script has not got are removed there; stdin, stdout, stderr
+// and the exit code of the program, or of podman, such as 125 for an unknown container,
+// pass through. XDG_RUNTIME_DIR, which tells rootless podman where its containers run,
+// gets the value of the test, or is unset when the test has none: sudo and sshd do not
+// pass the variable of the test. With fds the descriptors 3, 4 and on that are open up
+// to the first closed one go into the container under the same numbers, such as a file
+// of options with a password; the descriptor of sh for the script itself ends the run.
+// A killed wrapper leaves its program running in the container until the program ends
+// or the container is removed.
+func (w envWrapper) script(container, program string, env []string) string {
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nset -f\n")
+	if w.fds {
+		// Counted first: the substitutions below open descriptors of their own for a
+		// moment. dash reads the script through a descriptor from 10 up, which ends a
+		// run of 7 or more descriptors of the caller.
+		fmt.Fprintf(&b, "self=$(readlink -f -- \"$0\") || exit %d\nfds=0\n", wrapperFailed)
+		b.WriteString("while fd=$((fds + 3)); [ -e \"/proc/$$/fd/$fd\" ] &&\n" +
+			"\t[ \"$(readlink -f -- \"/proc/$$/fd/$fd\")\" != \"$self\" ]; do\n" +
+			"\tfds=$((fds + 1))\ndone\n")
+	}
+	if w.runtimeSet {
+		fmt.Fprintf(&b, "XDG_RUNTIME_DIR=%s\nexport XDG_RUNTIME_DIR\n",
+			shellQuote(w.runtimeDir))
+	} else {
+		b.WriteString("unset XDG_RUNTIME_DIR\n")
+	}
+	fmt.Fprintf(&b, "names=$(%s %s) || exit %d\n", shellQuote(w.awk),
+		shellQuote(envNamesProgram(w.prefix)), wrapperFailed)
+	// The arguments of the script stay first while the arguments of podman are
+	// appended, then move behind them one by one.
+	b.WriteString("n=$#\nfor name in $names; do\n\tset -- \"$@\" --env \"$name\"\ndone\n")
+	if w.user != "" {
+		fmt.Fprintf(&b, "set -- \"$@\" --user %s\n", shellQuote(w.user))
+	}
+	if w.fds {
+		b.WriteString("[ \"$fds\" -eq 0 ] || set -- \"$@\" --preserve-fds=\"$fds\"\n")
+	}
+	fmt.Fprintf(&b, "set -- \"$@\" %s env\n", shellQuote(container))
+	if len(env) > 0 {
+		// A variable of the container is given when awk has printed its name.
+		quoted := make([]string, len(env))
+		for i, name := range env {
+			quoted[i] = shellQuote(name)
+		}
+		b.WriteString("nl='\n'\n")
+		fmt.Fprintf(&b, "for name in %s; do\n", strings.Join(quoted, " "))
+		b.WriteString("\tcase \"$nl$names$nl\" in\n\t*\"$nl$name$nl\"*) ;;\n" +
+			"\t*) set -- \"$@\" -u \"$name\" ;;\n\tesac\ndone\n")
+	}
+	fmt.Fprintf(&b, "set -- \"$@\" %s\n", shellQuote(program))
+	b.WriteString("while [ \"$n\" -gt 0 ]; do\n\tset -- \"$@\" \"$1\"\n\tshift\n" +
+		"\tn=$((n - 1))\ndone\n")
+	fmt.Fprintf(&b, "exec %s exec -i \"$@\"\n", shellQuote(w.podman))
+	return b.String()
+}
+
+// envNamesProgram returns the program of awk that prints the names of the variables of
+// its environment that start with prefix, one per line; prefix has only letters, digits
+// and '_'.
+func envNamesProgram(prefix string) string {
+	return "BEGIN { for (name in ENVIRON) if (name ~ /^" + prefix + "/) print name }"
 }
