@@ -132,7 +132,8 @@ targets:
         user: backup
         password: 'env:MEGA_DOUB_EXAMPLE_MONGO_PASSWORD'
         # Regular expressions on the whole name; databases_exclude keeps its
-        # default local, config and admin.
+        # default local and config. Without databases_include the copy would
+        # also hold admin with the users and roles.
         databases_include: ['app_.*']
         collections_exclude: ['tmp_.*']
         hooks:

@@ -111,12 +111,12 @@ func jsonProblems(archive, oplog *bool) []config.Problem {
 
 // runExport exports the selected databases of srv into dst with format json: a
 // database is the directory of its encoded name with the file <collection>.json of
-// every selected collection; skipped are the items that the selection of the databases
-// skipped. It never returns a nil report.
-func runExport(ctx context.Context, srv *mongoconn.Server, log *slog.Logger,
-	f *dump.Filter, dst string, databases []string,
+// every selected collection. ls lists the collections, see withAdmin; skipped are the
+// items that the selection of the databases skipped. It never returns a nil report.
+func runExport(ctx context.Context, srv *mongoconn.Server, ls lister,
+	log *slog.Logger, f *dump.Filter, dst string, databases []string,
 	skipped []source.SkippedItem) (*source.Report, error) {
-	e := exporter{srv: srv, filter: f, log: log,
+	e := exporter{srv: ls, filter: f, log: log,
 		steps: func(database, collection string, w io.Writer) steps {
 			return exportSteps(srv, log, database, collection, w)
 		}}
