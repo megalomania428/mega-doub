@@ -194,7 +194,6 @@ func Test_handle_commands(t *testing.T) {
 		return slogValue(t, abs)
 	}
 	const (
-		run           = `dry_run=false log_level=info log_format=text no_progress=true`
 		dryRun        = `dry_run=true log_level=info log_format=text no_progress=true`
 		checkDefaults = ` all=false snapshot_id=command-main revisions=\[\]` +
 			` files=false chunks=false fossils=false stats=false tabular=false` +
@@ -279,15 +278,15 @@ func Test_handle_commands(t *testing.T) {
 			wantRecords: []string{filesWarning, resolvedOne, command("check", "never.yaml",
 				dryRun+checkDefaults), stopped("check", true)}},
 		{name: "verify bytes from the configuration", file: "auto.yaml",
-			args: []string{"verify"}, want: 3, show: true,
+			args: []string{"verify", "--dry-run"}, want: 0, show: true,
 			wantRecords: []string{resolvedOne,
-				command("verify", "auto.yaml", run+` revision=0 bytes=100`),
-				stopped("verify", false)}},
+				command("verify", "auto.yaml", dryRun+` revision=0 bytes=100 report=""`),
+				stopped("verify", true)}},
 		{name: "verify zero bytes", file: "auto.yaml",
 			args: []string{"verify", "--dry-run", "--revision", "2", "--bytes", "0.5%"}, want: 0,
 			show: true,
 			wantRecords: []string{resolvedOne,
-				command("verify", "auto.yaml", dryRun+` revision=2 bytes=0.5%`),
+				command("verify", "auto.yaml", dryRun+` revision=2 bytes=0.5% report=""`),
 				stopped("verify", true)}},
 		{name: "list files dry run", file: "auto.yaml",
 			args: []string{"list", "--dry-run", "--revision", "3", "--files"}, want: 0, show: true,
@@ -408,7 +407,7 @@ func Test_handle_show(t *testing.T) {
 		{name: "check dry run", args: []string{"check", "--dry-run"}, want: 0},
 		{name: "repair dry run", args: []string{"repair", "--resurrect", "--dry-run"},
 			want: 0},
-		{name: "verify", args: []string{"verify"}, want: 3},
+		{name: "verify dry run", args: []string{"verify", "--dry-run"}, want: 0},
 		{name: "list dry run", args: []string{"list", "--dry-run"}, want: 0},
 	}
 	for _, tt := range tests {
@@ -447,7 +446,7 @@ func Test_handle_output(t *testing.T) {
 		{name: "backup dry run", args: []string{"backup", "--dry-run"},
 			wantRecords: []string{resolvedOne,
 				`level=INFO msg=command command=backup .+`, failed}},
-		{name: "verify", args: []string{"verify"},
+		{name: "verify dry run", args: []string{"verify", "--dry-run"},
 			wantRecords: []string{resolvedOne,
 				`level=INFO msg=command command=verify .+`, failed}},
 	}
@@ -487,7 +486,8 @@ func Test_handle_canary(t *testing.T) {
 	})
 	commands := [][]string{{"backup", "--dry-run"}, {"prune", "--dry-run"},
 		{"check", "--dry-run"}, {"repair", "--resurrect", "--dry-run"},
-		{"verify"}, {"list", "--dry-run"}, {"config", "validate"}, {"config", "show"}}
+		{"verify", "--dry-run"}, {"list", "--dry-run"}, {"config", "validate"},
+		{"config", "show"}}
 	tests := []struct {
 		name string
 		path string

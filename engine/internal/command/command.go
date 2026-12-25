@@ -9,10 +9,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/megalomania428/mega-doub/engine/pkg/artifact/mongo"
 	"github.com/megalomania428/mega-doub/engine/pkg/freezer/mongofsync"
 	"github.com/megalomania428/mega-doub/engine/pkg/mongox"
 	"github.com/megalomania428/mega-doub/engine/pkg/source/mongodb"
@@ -50,7 +52,7 @@ type Deps struct {
 
 // New returns the handler of all commands with the given dependencies. It registers the
 // source types and the freezer providers of the binary, which the configuration needs to
-// load.
+// load, and the checks of the artifacts of MongoDB for verify.
 func New(deps Deps) cli.Handler {
 	files.Register()
 	pgdump.Register()
@@ -60,6 +62,7 @@ func New(deps Deps) cli.Handler {
 	mongofsync.Register()
 	rclone.Register()
 	mongodb.Register()
+	mongo.Register()
 	if deps.NewResolver == nil {
 		deps.NewResolver = secret.New
 	}
@@ -110,6 +113,15 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 	c := loaded.Config
 	if inv.Command == "prune" && !c.Prune.Enabled && len(c.Prune.Keep) == 0 {
 		result.Add(loaded.Problem("prune.keep", "required by the command prune"))
+	}
+	// Without --bytes verify takes check.test_restore_bytes, which Validate checks only
+	// for the test restore of backup.
+	if inv.Command == operationVerify && !inv.Verify.BytesSet &&
+		(!c.Check.Enabled || !c.Check.TestRestore) {
+		problem := verifyBudgetProblem(units.Budget(c.Check.TestRestoreBytes))
+		if problem != "" {
+			result.Add(loaded.Problem("check.test_restore_bytes", problem))
+		}
 	}
 	logResult(env.Logger, result)
 	if len(result.Problems) > 0 {
@@ -172,6 +184,30 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 			}
 			// --dry-run logs the fields of the same request.
 			return stub(inv, env, loaded.Config, req.attrs()...)
+		}
+		if inv.Command == operationVerify {
+			// Even --dry-run logs only an absolute report.
+			if inv.Verify.Report != "" {
+				abs, err := filepath.Abs(inv.Verify.Report)
+				if err != nil {
+					env.Logger.Error(msgReportFailed, "report", inv.Verify.Report,
+						"error", err.Error())
+					return model.ExitConfig
+				}
+				inv.Verify.Report = abs
+			}
+			if !inv.Global.DryRun {
+				env.Logger.Info("command", commandAttrs(inv, loaded.Config)...)
+				run := storageRun{logger: env.Logger, loaded: loaded, resolver: r}
+				if !noProgress(inv, loaded.Config) {
+					run.progress = env.Stderr
+				}
+				budget := units.Budget(loaded.Config.Check.TestRestoreBytes)
+				if inv.Verify.BytesSet {
+					budget = inv.Verify.Bytes
+				}
+				return run.verify(workCtx, inv.Verify.Revision, budget, inv.Verify.Report)
+			}
 		}
 		return stub(inv, env, loaded.Config)
 	}
@@ -309,7 +345,8 @@ func commandAttrs(inv cli.Invocation, c *config.Config) []any {
 		if inv.Verify.BytesSet {
 			bytes = inv.Verify.Bytes.String()
 		}
-		attrs = append(attrs, "revision", inv.Verify.Revision, "bytes", bytes)
+		attrs = append(attrs, "revision", inv.Verify.Revision, "bytes", bytes,
+			"report", inv.Verify.Report)
 	case "list":
 		attrs = append(attrs, "revision", inv.List.Revision, "files", inv.List.Files)
 	}

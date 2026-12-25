@@ -625,6 +625,12 @@ func RemoveAll(path string) error {
 	return removeAll(path)
 }
 
+// Unlock gives the owner the mode 0700 on the directory name and on the directories
+// under it, symbolic links not followed; it skips what it cannot change or list.
+func Unlock(name string) {
+	unlock(name)
+}
+
 // unlock sets the mode 0700 on the directory name and on the directories under it; it
 // skips what it cannot change or list. It works from open directories by entry names,
 // so a path longer than PATH_MAX is no obstacle.
