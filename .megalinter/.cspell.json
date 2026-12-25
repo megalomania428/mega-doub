@@ -21,6 +21,7 @@
     "rustfs",
     "testdata",
     "testfreezer",
-    "testsource"
+    "testsource",
+    "xbstream"
   ]
 }
