@@ -83,7 +83,7 @@ func TestConfig_MarshalYAML(t *testing.T) {
 			want: map[string]any{"type": "mongodb", "id": "mongo-main",
 				"hosts": []any{mongoconn.DefaultHost}, "auth_db": "admin", "tls": false,
 				"read_preference": "secondary", "databases_include": []any{},
-				"databases_exclude":   []any{"local", "config", "admin"},
+				"databases_exclude":   []any{"local", "config"},
 				"collections_include": []any{}, "collections_exclude": []any{},
 				"format": "bson", "archive": false, "oplog": false,
 				"parallel_collections": 4, "timeout": "4h0m0s"},
@@ -149,7 +149,7 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 func TestNewSource(t *testing.T) {
 	s := newSource(Config{SourceBase: base})
 	want := &Source{id: "mongo-main", databasesInclude: []string{},
-		databasesExclude:   []string{"local", "config", "admin"},
+		databasesExclude:   []string{"local", "config"},
 		collectionsInclude: []string{}, collectionsExclude: []string{},
 		format: formatBSON, parallelCollections: 4, timeout: 4 * time.Hour}
 	if !reflect.DeepEqual(s, want) {

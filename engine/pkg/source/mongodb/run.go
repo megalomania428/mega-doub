@@ -91,25 +91,31 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 			return nil, err
 		}
 	}
-	// The databases go through databases_include and databases_exclude.
+	// The databases go through databases_include and databases_exclude; without oplog a
+	// selected admin that the server does not list fails, see withAdmin.
+	var ls lister = srv
+	if !s.oplog {
+		databases, ls = withAdmin(databaseFilter, srv, databases)
+	}
 	selected, skipped := databaseFilter.Select(databases)
 	dst = filepath.Clean(dst)
 	switch {
 	case s.format == formatJSON:
-		report, err = runExport(runCtx, srv, log, collectionFilter, dst, selected, skipped)
+		report, err = runExport(runCtx, srv, ls, log, collectionFilter, dst, selected,
+			skipped)
 		// The files of the archive and oplog modes go after a run without a failed
 		// database, as with bson in directories.
 		if err == nil {
 			removeFiles(log, report, dst, archiveFile, oplogFile, preludeFile)
 		}
 	case s.archive:
-		report, err = s.runArchive(runCtx, srv, collectionFilter, log, dst, selected,
+		report, err = s.runArchive(runCtx, srv, ls, collectionFilter, log, dst, selected,
 			skipped)
 	case s.oplog:
 		report, err = s.runOplog(runCtx, srv, collectionFilter, log, dst, selected,
 			skipped)
 	default:
-		d := dumper{srv: srv, filter: collectionFilter, log: log,
+		d := dumper{srv: ls, filter: collectionFilter, log: log,
 			steps: func(database, out string, p plan) steps {
 				md := newInstance(srv, log, database, out, p, s.parallelCollections,
 					s.conn.URI != "")
@@ -177,6 +183,46 @@ type lister interface {
 	Collections(ctx context.Context, database string) ([]mongoconn.Collection, error)
 }
 
+// adminDatabase holds the users and the roles of the server.
+const adminDatabase = "admin"
+
+// errHiddenAdmin fails the database admin that the selection takes but listDatabases
+// did not return: every server has it, so the user may not list it.
+var errHiddenAdmin = errors.New("listDatabases did not return the database: the " +
+	"user needs the action listDatabases, as the role backup has, or " +
+	"databases_exclude: [local, config, admin]")
+
+// hiddenLister fails the list of the collections of admin with errHiddenAdmin.
+type hiddenLister struct{ lister }
+
+// Collections returns errHiddenAdmin for admin and the list of the lister otherwise.
+func (l hiddenLister) Collections(ctx context.Context,
+	database string) ([]mongoconn.Collection, error) {
+	if database == adminDatabase {
+		return nil, errHiddenAdmin
+	}
+	return l.lister.Collections(ctx, database)
+}
+
+// withAdmin returns the databases and the lister of the plans. A user without the
+// action listDatabases gets only the databases that it may read, so a selected admin
+// missing from databases joins them with hiddenLister, whose plan of admin fails,
+// instead of a copy without the users and the roles. Without another selected
+// database admin does not join: the run fails with no items selected and keeps the
+// copy, as with admin excluded. databases stays unchanged.
+func withAdmin(f *dump.Filter, srv lister, databases []string) ([]string, lister) {
+	if slices.Contains(databases, adminDatabase) {
+		return databases, srv
+	}
+	if selected, _ := f.Select(databases); len(selected) == 0 {
+		return databases, srv
+	}
+	if selected, _ := f.Select([]string{adminDatabase}); len(selected) == 0 {
+		return databases, srv
+	}
+	return append(slices.Clone(databases), adminDatabase), hiddenLister{lister: srv}
+}
+
 // planDatabases lists the collections of every database and returns the databases to
 // dump, the plans and the skipped items. A bad name or a failed list is the error of a
 // plan; an empty plan is skipped.
@@ -207,6 +253,12 @@ func planDatabases(ctx context.Context, srv lister, f *dump.Filter,
 			continue
 		}
 		items = append(items, database)
+	}
+	// A hidden admin alone would run a copy of no database, see withAdmin: without it
+	// the run fails with no items selected and keeps the copy.
+	if len(items) == 1 && errors.Is(plans[adminDatabase].err, errHiddenAdmin) {
+		delete(plans, adminDatabase)
+		items = nil
 	}
 	return items, plans, skipped
 }

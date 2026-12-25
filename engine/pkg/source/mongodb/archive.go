@@ -47,17 +47,17 @@ var (
 )
 
 // runArchive dumps the selected databases into dst/dump.archive with one MongoDump of
-// the whole server; the filter cuts its stream to the selection, except with oplog. It
-// never returns a nil report.
-func (s *Source) runArchive(ctx context.Context, srv *mongoconn.Server, f *dump.Filter,
-	log *slog.Logger, dst string, databases []string, skipped []source.SkippedItem) (
-	*source.Report, error) {
+// the whole server; the filter cuts its stream to the selection, except with oplog. ls
+// lists the collections of the plans, see withAdmin. It never returns a nil report.
+func (s *Source) runArchive(ctx context.Context, srv *mongoconn.Server, ls lister,
+	f *dump.Filter, log *slog.Logger, dst string, databases []string,
+	skipped []source.SkippedItem) (*source.Report, error) {
 	// A namespace of a database outside listed appeared during the dump.
 	listed := slices.Clone(databases)
 	for _, item := range skipped {
 		listed = append(listed, item.Name)
 	}
-	items, plans, skipped := planWhole(ctx, srv, f, databases, skipped)
+	items, plans, skipped := planWhole(ctx, ls, f, databases, skipped)
 	if len(items) == 0 {
 		return &source.Report{SkippedItems: skipped}, dump.ErrNoItems
 	}
