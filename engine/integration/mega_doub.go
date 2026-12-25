@@ -41,6 +41,7 @@ type storageConfig struct {
 	snapshotID string   // storage.snapshot_id
 	keys       []string // sorted names of storage.keys
 	demo       bool     // keep the progress bars of backup
+	restoreDir string   // global.restore_dir, the default of mega-doub when empty
 }
 
 // yaml returns the configuration as YAML. The password and the keys are env:
@@ -50,6 +51,9 @@ func (c storageConfig) yaml() string {
 	b.WriteString("---\nglobal:\n")
 	fmt.Fprintf(&b, "  copy_dir: %s\n", strconv.Quote(filepath.Join(c.dir, "copy")))
 	fmt.Fprintf(&b, "  state_dir: %s\n", strconv.Quote(filepath.Join(c.dir, "state")))
+	if c.restoreDir != "" {
+		fmt.Fprintf(&b, "  restore_dir: %s\n", strconv.Quote(c.restoreDir))
+	}
 	if !c.demo {
 		b.WriteString("  progress: []\n")
 	}
@@ -128,10 +132,11 @@ type megaDoub struct {
 	commands *commandLog // runs since the last pause
 }
 
-// run runs the command with JSON log records and returns the records of its stderr. A
-// failed run gives an error with the whole stderr.
-func (m *megaDoub) run(command string) (records, error) {
-	args := []string{"--config", m.config, "--log-format", "json", command}
+// run runs the command with its flags and JSON log records and returns the records of
+// its stderr. A failed run gives an error that wraps *exec.ExitError and holds the whole
+// stderr.
+func (m *megaDoub) run(command string, flags ...string) (records, error) {
+	args := append([]string{"--config", m.config, "--log-format", "json", command}, flags...)
 	cmd := exec.Command(m.bin, args...)
 	cmd.Env = m.env
 	dir, _ := os.Getwd()

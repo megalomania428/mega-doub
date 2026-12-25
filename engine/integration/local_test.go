@@ -7,7 +7,11 @@ import (
 	"testing"
 )
 
-// TestLocal runs the scenario on a storage in a local directory.
+// TestLocal runs the commands of mega-doub, each against its own storage in a local
+// directory, then the scenario on a storage in a local directory.
 func TestLocal(t *testing.T) {
-	runScenario(t, WithStorageURL(filepath.Join(t.TempDir(), "storage")))
+	t.Run("commands", runLocalCommands)
+	t.Run("scenario", func(t *testing.T) {
+		runScenario(t, WithStorageURL(filepath.Join(t.TempDir(), "storage")))
+	})
 }

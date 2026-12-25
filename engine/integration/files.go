@@ -8,7 +8,6 @@ package integration
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -263,58 +262,10 @@ func parseJournal(data []byte) ([]hookCall, error) {
 	return calls, nil
 }
 
-// find returns the records with the message msg whose string fields have the values of
-// match, as maps of the fields; an empty value also matches a record without the field.
-func (r records) find(msg string, match map[string]string) []map[string]any {
-	var found []map[string]any
-	for _, rec := range r {
-		if rec.msg != msg {
-			continue
-		}
-		var fields map[string]any
-		if json.Unmarshal(rec.raw, &fields) != nil {
-			continue
-		}
-		if matches(fields, match) {
-			found = append(found, fields)
-		}
-	}
-	return found
-}
-
-// matches reports whether the string fields have the values of match; an empty value
-// also matches a missing field.
-func matches(fields map[string]any, match map[string]string) bool {
-	for key, want := range match {
-		value, present := fields[key]
-		if !present && want == "" {
-			continue
-		}
-		s, ok := value.(string)
-		if !ok || s != want {
-			return false
-		}
-	}
-	return true
-}
-
 // recordTime returns the field time of a record.
 func recordTime(fields map[string]any) (time.Time, error) {
 	s, _ := fields["time"].(string)
 	return time.Parse(time.RFC3339Nano, s)
-}
-
-// exitCode returns the exit code of a finished run: 0 without an error, the code of an
-// *exec.ExitError, which is -1 for a process that a signal has ended, and -1 otherwise.
-func exitCode(err error) int {
-	if err == nil {
-		return 0
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		return exit.ExitCode()
-	}
-	return -1
 }
 
 // indexCall returns the index of the first call of the phase, the target and the source

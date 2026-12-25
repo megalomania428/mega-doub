@@ -980,15 +980,6 @@ func (s *dumpsScenario) noSecret(t *testing.T, root string) {
 	must(t, err)
 }
 
-// wantRecord fails the test when recs have no record with the message msg and the
-// fields of match.
-func wantRecord(t *testing.T, recs records, msg string, match map[string]string) {
-	t.Helper()
-	if len(recs.find(msg, match)) == 0 {
-		t.Errorf("no record %q with %v", msg, match)
-	}
-}
-
 // artifactName returns the name of the artifact of the database db with the suffix
 // form, the file name of the item that mega-doub encodes.
 func artifactName(t *testing.T, db, form string) string {

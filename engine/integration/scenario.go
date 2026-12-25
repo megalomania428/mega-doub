@@ -144,7 +144,9 @@ func runScenario(t *testing.T, opts ...Option) {
 func newScenario(t *testing.T, o scenarioOptions) *scenario {
 	t.Helper()
 	clis := duplicacyCLIs(t)
-	name := strings.ToLower(strings.TrimPrefix(t.Name(), "Test"))
+	// The scenario of a subtest, TestLocal/scenario, takes the name of its test.
+	test, _, _ := strings.Cut(t.Name(), "/")
+	name := strings.ToLower(strings.TrimPrefix(test, "Test"))
 	id := fmt.Sprintf("it-%s-%d-%d", name, time.Now().UnixNano(), os.Getpid())
 	password := "fake-" + id + "-password"
 	work := t.TempDir()
