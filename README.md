@@ -330,11 +330,13 @@ mega-doub [global flags] <command> [flags]
 Commands:
 
 - `init` – initialize the storage, see [Storage](#storage);
-- `backup` – collect the data of the targets into `global.copy_dir`, back it up to the storage and prune the storage when `prune.enabled` is set, see [Collection](#collection) and [Storage](#storage);
+- `backup [--accept-large-expensive-downloads]` – collect the data of the targets, back it up, prune when `prune.enabled` is set and run the checks, see [Storage](#storage) and [Checks of backup](#checks-of-backup);
 - `prune` – prune old revisions in the storage by `prune.keep`, see [Storage](#storage);
-- `check [--files] [--chunks]` – check the storage integrity, optionally every file or every chunk;
-- `verify [--revision N] [--bytes SIZE]` – verify a revision by a test restore: revision `0` is the latest one, `SIZE` is a number with an optional `K`, `M`, `G` or `T` suffix;
-- `list [--revision N]` – list revisions in the storage, revision `0` lists all of them;
+- `list [--revision N] [--files]` – list the revisions of the storage or the files of a revision, see [list](#list);
+- `check [flags]` – check the revisions of the storage by their metadata, chunks or files, see [check and repair](#check-and-repair);
+- `repair [--resurrect] [--rewrite] [flags]` – repair the storage with at least one of the two and the flags of `check`, see [check and repair](#check-and-repair);
+- `restore --revision N [flags] [-- PATTERN...]` – restore a revision or a part of it into a directory, see [restore](#restore);
+- `verify [--revision N] [--bytes BUDGET] [--report PATH]` – check that a revision restores by a test restore of a part of it, see [verify](#verify);
 - `config validate [--resolve]` – validate the configuration file, with `--resolve` also resolve the secrets, see [Secrets](#secrets);
 - `config show` – print the effective configuration of the file, without the overrides of `global.retry` from the environment, with the secrets masked, see [Output](#output);
 - `version` – print `mega-doub <version> (<commit>)`, same as `--version` given without a command;
@@ -346,7 +348,7 @@ Global flags are accepted before and after the command name:
 - `--log-level` – `debug`, `info`, `warn` or `error`, `info` by default;
 - `--log-format` – `text` or `json`, `text` by default;
 - `--no-progress` – draw no progress bar, whatever `global.progress` holds;
-- `--dry-run` – plan the run without changes; for now `init`, `backup`, `prune`, `check`, `verify` and `list` only resolve the secrets, log their invocation and print the configuration, see [Output](#output).
+- `--dry-run` – plan the run without changes: resolve the secrets, log `command`, print the configuration, log `dry run, nothing to do` and exit with `0`; the storage is not opened, see [Output](#output).
 
 ## Configuration
 
@@ -356,28 +358,52 @@ The configuration is one YAML document, `/usr/local/etc/mega-doub/main.yaml` by 
 - Loading is strict: an unknown key at any level and a repeated key in one mapping are errors, also for keys that come from an alias or `<<`.
 - Anchors, aliases and the merge key `<<` are allowed anywhere; nesting deeper than 64 levels and excessive alias expansion are errors. The `templates` section holds anchors: a template is checked only where it is used, an unused one is not checked.
 - `<<` takes one alias or a list such as `<<: [*a, *b]`; two `<<` keys in one mapping are an error. A local key overrides the same key from `<<`, an earlier template of the list overrides a later one. A repeated template name in `templates` is not detected.
-- A missing key and an explicit `null` select the default; an explicit `0`, `false` or `''` is kept. `global.copy_dir` and `global.state_dir` default to `/var/lib/mega-doub/copy/<instance>` and `/var/lib/mega-doub/state/<instance>`.
+- A missing key and an explicit `null` select the default; an explicit `0`, `false` or `''` is kept.
+- `global.copy_dir`, `global.state_dir` and `global.restore_dir` default to `/var/lib/mega-doub/{copy,state,restore}/<instance>`, three directories next to each other.
+  - `global.restore_dir` is the directory of restores: `restore` without `--dir` writes into `<restore_dir>/<revision>`, and `verify` uses a temporary `.verify-<random>` in it.
+  - An explicit empty string is an error: `must be an absolute path`.
 - Durations need a unit, such as `30s` or `12h`; only `0` is allowed without one. Sizes take an optional `K`, `M`, `G` or `T` suffix, a plain number is bytes.
 - Booleans are `true`, `false`, `yes`, `no`, `on` and `off` in lower case, capitalized or in upper case, and `y`, `Y`, `n`, `N`; `1`, `0` and a quoted `'true'` are errors.
 - `global.log_level` and `global.log_format` take the values of `--log-level` and `--log-format`; a flag given explicitly wins over the file.
-- `global.progress` is the list of the elements of the progress bar of `backup`, in any order: `bytes` – the bytes done and the total, `elapsed` – the time since the start, `rate` – the speed, `bar` – the bar itself, `percent` – the share done and `eta` – the time left. The bar shows the elements in this order whatever the order of the list, the default is all six, and `prune` draws no bar. An empty list `[]` and `--no-progress` turn the bar off, and `--no-progress=false` does not turn on the bar of an empty list. A string, such as the former `auto`, `always` or `never`, is an error of loading that asks for a list, and an unknown or a repeated element is a problem of the validation at the element, such as `global.progress[1]`.
+- `global.progress` is the list of the elements of the progress bar of `backup`, `restore` and `verify`, in any order; the default is all six.
+  - `bytes` – the bytes done and the total, `elapsed` – the time since the start, `rate` – the speed, `bar` – the bar itself, `percent` – the share done and `eta` – the time left.
+  - The bar shows the elements in this order whatever the order of the list, and the other commands draw no bar.
+  - An empty list `[]` and `--no-progress` turn the bar off, and `--no-progress=false` does not turn on the bar of an empty list.
+  - A string, such as the former `auto`, `always` or `never`, is an error of loading that asks for a list.
+  - An unknown or a repeated element is a problem of the validation at the element, such as `global.progress[1]`.
 - `global.retry` defaults to the values of go-lib-ci: `max_retries_time: 111s`, `backoff_initial: 1s`, `backoff_step: 1s`, `backoff_step_attempts: 3` and `backoff_cap: 7s`; explicit values are kept as written. As in go-lib-ci, `max_retries_time: 0` selects the default, a negative value disables the retries and a positive one limits the total wait between the attempts of one request, the time of the attempts is not counted; a `backoff_*` value of `0` or below selects its default. The schedule applies to every request to Vault, see [Secrets](#secrets).
 - The environment variables `MAX_RETRIES_TIME`, `BACKOFF_INITIAL`, `BACKOFF_STEP`, `BACKOFF_STEP_ATTEMPTS` and `BACKOFF_CAP` override `global.retry.max_retries_time`, `backoff_initial`, `backoff_step`, `backoff_step_attempts` and `backoff_cap`: the environment wins over the file, which wins over the default, and an empty variable counts as unset. They are read with every file that is read, `config show` included, and take a Go duration, such as `30s` or `-1s`, or an integer for `BACKOFF_STEP_ATTEMPTS`. The same rules apply: `MAX_RETRIES_TIME=0s` selects the default of go-lib-ci (111 seconds), a negative value disables the retries and a `BACKOFF_*` value of `0` or below selects its default.
-- `global.timeout`, `12h` by default, limits a run of `init`, `backup` and `prune` from the end of the validation of the file: the resolution of the secrets and the work of the command count. When it runs out, the run stops as on a signal, logs `level=ERROR msg="timed out"` with the field `timeout`, the effective value such as `12h0m0s`, instead of `interrupted` and exits with `4`; a signal is logged as `interrupted` as before, and a signal that comes after the expiry adds that record. A signal or the timeout stops the wait between the attempts of a request to the storage at once and a backup or a prune at the next check of duplicacy, which may take a while; a request that comes while a backup uploads its revision at the end or while a prune changes the storage in its final step does not stop them: they complete, and the run still exits with `4`. The limit and a signal stop the work cooperatively, so a write of the output that nobody reads delays the exit until the write ends.
+- `global.timeout`, `12h` by default, limits `init`, `backup`, `prune`, `list`, `check`, `repair` and `verify` from the end of the validation of the file: the resolution of the secrets and the work of the command count.
+  - `restore` has no limit: only a signal stops it, with the exit code `4`.
+  - When the limit runs out, the run stops as on a signal, logs `level=ERROR msg="timed out"` with the field `timeout`, the effective value such as `12h0m0s`, instead of `interrupted` and exits with `4`.
+  - A signal is logged as `interrupted` as before, and a signal that comes after the expiry adds that record.
+  - A signal or the timeout stops the wait between the attempts of a request to the storage at once and a backup or a prune at the next check of duplicacy, which may take a while.
+  - A request that comes while a backup uploads its revision at the end or while a prune changes the storage in its final step does not stop them: they complete, and the run still exits with `4`.
+  - The limit and a signal stop the work cooperatively, so a write of the output that nobody reads delays the exit until the write ends.
 
 Every problem of the file is logged at once as a separate record `level=ERROR msg="invalid configuration"` with the fields `file` (absolute path), `line`, `column`, `path` and `error`, ordered by position with the problems without a position last in the order they are found, and the exit code is `2`. An environment variable of `global.retry` that does not parse is such a problem too: its `file` is `<env NAME>`, such as `file="<env MAX_RETRIES_TIME>"`, its `path` is the key it overrides, such as `global.retry.max_retries_time`, it has no position, and the file is not validated then. After the file loads, every variable of `global.retry` taken from the environment is logged before the records of the validation as `level=DEBUG msg="retry option from environment"` with the fields `variable` and `value`, the value as written. The path names the key where it is used, with list indexes, such as `targets[1].sources[0].port`, `prune.keep[2]` or `storage.keys.b2_id`; a key with characters other than ASCII letters, digits, `_` and `-` is quoted in brackets as a Go string, such as `storage.keys["a.b"]` or `storage.keys[""]` for an empty one. The position is where the key or the value is written: a key or a value that comes from a template through `<<` and a value given by an alias are reported at their line in the template or at the anchor, once for every place that uses them, or once without a path when the path is not known, while an alias written as a key is reported where it is written. A field without a value is left out: a problem without a known position has no `line` and `column`, a problem whose path is not certain, such as a value of an alias used by fields of different types, has no `path`. `mega-doub config validate` checks the file and, when it has no problems and with `--resolve` all its secrets resolve, logs `level=INFO msg="configuration is valid"` with the absolute path in the field `config`; the `command` record of the other commands carries the same path.
 
 A file that loads is validated next, a file that fails to load is not. The problems of the validation are logged all at once in the same way and give the exit code `2`; a problem of a field is reported at its value, an explicit `null` included, or at the key of the nearest present ancestor when the field is missing; a problem of `global.retry` that a value from the environment causes has the `file` `<env NAME>` of the variable and no position. Warnings are logged before the problems as `level=WARN msg="configuration warning"` with the same fields and `warning` instead of `error`, they do not change the exit code. The rules:
 
 - `global.instance` matches `^[A-Za-z0-9_-]+$`, `global.parallel_targets` and `global.parallel_sources` are at least `1`, every element of `global.progress` is one of `bytes`, `elapsed`, `rate`, `bar`, `percent` and `eta` and is not repeated, `global.timeout` is above zero; an empty string is checked like any other value.
-- `global.copy_dir` and `global.state_dir` are absolute paths that are neither equal nor inside each other. They are compared as written after cleaning, without resolving links and with letter case: `/a/copy` and `/a/copy2` pass, while `copy_dir: /` holds any `state_dir`. A local storage, the path of a valid `storage.url` that is an absolute path or follows `flat://` or `samba://`, is compared the same way with each of the two directories that is an absolute path: it is neither equal to it, nor inside it, nor holds it, since a backup would put the storage or the state of the run into the archive. Every such directory gives its own problem at `storage.url`, the copy directory first: `must differ from global.copy_dir`, `must not be inside global.copy_dir` or `must not hold global.copy_dir`, and the same with `global.state_dir`; a storage URL of another form is not compared.
+- `global.copy_dir` and `global.state_dir` are absolute paths that are neither equal nor inside each other.
+  - They are compared as written after cleaning, without resolving links and with letter case: `/a/copy` and `/a/copy2` pass, while `copy_dir: /` holds any `state_dir`.
+- `global.restore_dir` is an absolute path that is neither equal to `global.copy_dir` or `global.state_dir`, nor inside either of them, nor holds either of them; the problems are reported at `global.restore_dir`.
+- A local storage, the path of a valid `storage.url` that is an absolute path or follows `flat://` or `samba://`, is compared the same way with each of the three directories that is an absolute path.
+  - A backup would put the storage or the state of the run into the archive, and a restore would write into the storage.
+  - It is neither equal to the directory, nor inside it, nor holds it. Every such directory gives its own problem at `storage.url`, in the order `global.copy_dir`, `global.state_dir`, `global.restore_dir`.
+  - The problem is `must differ from <key>`, `must not be inside <key>` or `must not hold <key>`, with the key of the directory, such as `global.copy_dir`, as `<key>`.
+  - A storage URL of another form is not compared.
 - `global.retry`, with the overrides from the environment applied: the effective `backoff_cap`, after the defaults replace the values of `0` and below, is not less than the effective `backoff_initial`, and `(backoff_cap / backoff_step + 1) * backoff_step_attempts` of the effective values with integer division fits a signed 64-bit integer; there are no other limits.
 - An empty string in a required field is reported as `required` only, without the checks of its format; an empty string in an optional field, such as `vault.address` or `vault.ca_file`, means it is not set.
 - `vault.address` and `vault.token` are required when a secret reference starts with `vault:`, except `vault.token` itself and the fields that a local target does not allow; a malformed `vault:` reference counts too. `vault.address`, when set, is an `http` or `https` URL with a host, an optional port from `1` to `65535`, an optional path `/` and without user information, query and fragment; only the first broken rule is reported, without the address. An `http` address gives the warning `vault token is sent in clear text`. `vault.token` is not a `vault:` reference, `vault.timeout` is above zero and `vault.ca_file`, when set, is an absolute path.
 - `storage.name` is not empty and not `ssh` in any letter case. `storage.url` has a form that duplicacy creates a storage from: an absolute path, such as `/srv/backup`, or `flat://` or `samba://` followed by an absolute path, such as `flat:///srv/backup`, for a local storage that is not the root directory; or a URL `<type>://[<user>@]<host>[/<path>]` of the type `sftp`, `sftpc`, `s3`, `s3c`, `minio`, `minios`, `wasabi`, `dropbox`, `b2`, `b2-custom`, `azure`, `acd`, `gcs`, `gcd`, `one`, `odb`, `hubic`, `swift`, `webdav`, `webdav-http`, `fabric`, `storj` or `smb` in lower case, such as `b2://bucket/prefix` or `sftp://user@host/path`. `sftp` and `sftpc` need a path, `azure` a container, such as `azure://account/container`, `webdav`, `webdav-http` and `smb` a user, `smb` a share followed by `/`, such as `smb://user@host/share/` or `smb://user@host/share/path`, and `b2-custom` a bucket after the download host, such as `b2-custom://host/bucket`; the values of the host and the port are not checked, an empty host is a form error, and a path of `sftp` and `sftpc` is not made of slashes only. The user information has no password, an empty one included, and a colon in the user, such as the Swift name `tenant:user`, counts as a password and is rejected: the password of a user is a key of `storage.keys`, such as `ssh_password`. Only the first broken rule is reported, the URL is never logged. `storage.snapshot_id` matches `^[A-Za-z0-9_-]+$`, `storage.password` is required, `storage.threads` is at least `1`, and every key of `storage.keys` and its value are not empty.
 - With a valid `storage.url`, `storage.keys` has only the keys of its type, named without the prefix of `storage.name`, and all the required ones: `b2` and `b2-custom` require `b2_id` and `b2_key`; `s3`, `s3c`, `minio` and `minios` – `s3_id` and `s3_secret`; `wasabi` – `wasabi_key` and `wasabi_secret`; `azure` – `azure_key`; `gcs` – `gcs_token`; `gcd` – `gcd_token`; `dropbox` – `dropbox_token`; `acd` – `acd_token`; `hubic` – `hubic_token`; `swift` – `swift_key`; `webdav` and `webdav-http` – `webdav_password`; `fabric` – `fabric_token`; `storj` – `storj_key` and `storj_passphrase`; `smb` – `smb_password`; `one` – `one_token` with the optional `one_client_id` and `one_client_secret`, `odb` – `odb_token` with the optional `odb_client_id` and `odb_client_secret`. `sftp` and `sftpc` take the optional `ssh_password`, `ssh_key_file` and `ssh_passphrase`, a local storage takes no keys. A missing required key is reported at its path, such as `storage.keys.b2_id`, at the key `keys` or `storage`, and a key of another type or `password`, which is `storage.password`, at the key itself. `ssh_key_file`, `gcs_token`, `gcd_token`, `acd_token`, `hubic_token`, `one_token` and `odb_token` hold paths of files: an `env:`, `vault:` or `plain:` reference gives the path, while a `file:` reference gives the content of its file. The values of the keys and the storage itself are not checked, nor is the length of `storage.password`: duplicacy requires a storage password of at least 8 bytes when it creates the storage.
 - Every element of `prune.keep` is `n:m` without spaces: keep one snapshot every `n` days for the snapshots older than `m` days, `n` of `0` removes them. Both numbers fit an integer, `m` is at least `1` and strictly decreases along the list, while `n` is not ordered; an element gets at most one problem. The format is always checked, a non-empty `prune.keep` is required when `prune.enabled` is set; `prune.threads` is at least `1`. The command `prune` requires a non-empty `prune.keep` also when `prune.enabled` is not set: without it `prune`, `--dry-run` included, logs `level=ERROR msg="invalid configuration"` with the fields `file`, `line` and `column` of the value or of the nearest present key, `path=prune.keep` and `error="required by the command prune"` before the secrets are resolved and exits with `2`. `prune.exclusive: true` gives the warning `exclusive prune removes the chunks at once, it is safe only when nothing else uses the storage`: an exclusive prune deletes the unreferenced chunks at once instead of keeping them as fossils, so it must run only while no backup of another instance or computer writes to the storage.
-- `check.every` is not negative and is above zero when `check.enabled` is set; `check.test_restore_bytes` is not negative, `0` is allowed.
+- `check.every` is not negative and is above zero when `check.enabled` is set; `check.threads` and `check.chunks_max_revisions` are at least `1`.
+- An explicit `check.test_restore_every`, `check.chunks_every` or `check.files_every` is above zero while `check.enabled` and its level are set; a period taken from `check.every` is reported at `check.every` only.
+- A budget `check.test_restore_bytes` of `0` or a share above `100%` is a problem while `check.enabled` and `check.test_restore` are set, see [Checks of backup](#checks-of-backup).
+- A budget `-1` of the enabled level 3, `check.chunks: true` and `check.files: true` while `check.enabled` is set are warnings about the cost; they name the flag `--accept-large-expensive-downloads`.
 - An empty or missing `targets` gives the warning `no targets configured`. Every target has a `name` that matches `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, so `.`, `..` and a name starting with `.` or `-` fail, unique among the targets, and a `transport` of `local` or `ssh`. A target without sources gives the warning `target "<name>" has no sources`.
 - An `ssh` target requires `host`, `user` and `known_hosts`, an absolute path; `port` is from `1` to `65535`, `connect_timeout` is above zero and `auth` is a non-empty list of `agent`, `key` and `password` without repeats. `key` is required when `auth` has `key` and `password` when it has `password`; a `key` or a `password` without its method is allowed, a non-empty `key_passphrase` requires `key` in `auth`.
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
@@ -398,7 +424,11 @@ A secret field – `vault.token`, `storage.password`, the values of `storage.key
 - `vault:<mount>/<path>/<key>` – the key of a secret of the Vault KV version 2 engine at `vault.address`;
 - a string without a prefix is taken as `plain:` with the warning `value without prefix is treated as plain`, so a typo in a prefix, such as `evn:X`, gives a plain value with this warning.
 
-The commands `init`, `backup`, `prune`, `check`, `verify` and `list`, also with `--dry-run`, resolve every reference after the validation and before anything else; `config validate --resolve` does the same after the validation, while `config validate` without the flag and `config show` do not resolve. The reference in `vault.token` is not resolved with them: the Vault client resolves it at the first `vault:` reference, so without `vault:` references `vault.token` is not read and Vault gets no request. The references are resolved one by one in a fixed order of the fields of the configuration, which does not depend on the order of the sections in the file, a value is read once per run and is never written to the log or the output, while a failure is not remembered, so a later request of the same reference reads its source again; the Vault client below has two exceptions:
+The commands `init`, `backup` and `prune` resolve every reference after the validation and before anything else, also with `--dry-run`. The commands that read the storage, `list`, `check`, `repair`, `restore` and `verify`, resolve only the references of `storage.*` and `vault.*`.
+
+`config validate --resolve` resolves every reference after the validation, while `config validate` without the flag and `config show` do not resolve. The reference in `vault.token` is not resolved with them: the Vault client resolves it at the first `vault:` reference, so without `vault:` references `vault.token` is not read and Vault gets no request.
+
+The references are resolved one by one in a fixed order of the fields of the configuration, which does not depend on the order of the sections in the file. A value is read once per run and is never written to the log or the output, while a failure is not remembered, so a later request of the same reference reads its source again; the Vault client below has two exceptions:
 
 - `plain:` and a string without a prefix give the value as it is;
 - `env:` gives the value of the variable as it is, the surrounding whitespace included; a variable that is not set or is empty is an error;
@@ -1174,7 +1204,9 @@ The collections skipped at the start of the run are logged as `source item skipp
 
 ### Restore of a MongoDB copy
 
-Restore a copy with the tools of MongoDB on the server of your choice; mega-doub has no restore command. `<uri>` is a connection string with a user that has the role `restore`; for `--oplogReplay` MongoDB requires a role with the action `anyAction` on the resource `anyResource`.
+First restore the copy into a directory with `mega-doub restore`, see [restore](#restore), then load it with the tools of MongoDB on the server of your choice.
+
+`<uri>` is a connection string with a user that has the role `restore`; for `--oplogReplay` MongoDB requires a role with the action `anyAction` on the resource `anyResource`.
 
 Leave the database out of the path of `<uri>` and name the authentication database with `?authSource=admin`: a database in the path limits `mongorestore` to it, and `--oplogReplay` refuses it.
 
@@ -1667,9 +1699,27 @@ The field `source` is left out for a target.
 
 ## Storage
 
-`mega-doub init` initializes the storage of `storage.url` as `duplicacy init` does without flags: a storage without a config gets a config encrypted with `storage.password` with the default chunk sizes of duplicacy and the subdirectories `chunks` and `snapshots`, and the run logs `level=INFO msg="storage initialized"`; a storage that has a config is only opened with the password and stays as it is, and the run logs `level=INFO msg="storage already initialized"`, so a repeated `init` changes nothing. Both records have the fields `instance` and `storage`, the URL of the storage without the password of its user information, and the exit code is `0`. duplicacy requires a storage password of at least 8 bytes when it creates the config. Without `--dry-run`, `init` logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command` as the stubs do, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage with `storage.threads` threads; it does not create or change `global.copy_dir`, while `global.state_dir` gets the file `lock` and the subdirectory `duplicacy` with the settings of duplicacy. With `--dry-run` it behaves as the stubs with `--dry-run` and touches neither the lock, nor `global.state_dir`, nor the storage.
+`mega-doub init` initializes the storage of `storage.url` as `duplicacy init` does without flags. A storage without a config gets a config encrypted with `storage.password` with the default chunk sizes of duplicacy and the subdirectories `chunks` and `snapshots`, and the run logs `level=INFO msg="storage initialized"`.
 
-Every attempt of `init`, `backup` and `prune` to open the storage that fails with a transient error, such as a refused connection, is logged as `level=WARN msg="storage request failed"` with the fields `operation`, `storage init <storage.name>` for all three commands, `attempt` and `error` and is retried on the schedule of `global.retry`. A failure of the opening – a wrong password, a config that cannot be read, a permanent error of the storage or the retries running out – is logged as `level=ERROR msg="storage operation failed"` with the fields `operation`, `init` for `init` and `open` for `backup` and `prune`, `id`, the log ID of duplicacy when the error comes from duplicacy, and `error`, the full error with its cause and the values of the secrets replaced with `***`, and the exit code is `3`. A signal or `global.timeout` during the opening stops the wait between the attempts at once, but an attempt that is already running is not interrupted: the run waits for it to return and holds the run lock meanwhile, then exits with `4` and the record `interrupted` or `timed out` instead of `storage operation failed`, so a storage that has accepted the connection and does not answer may delay the exit.
+A storage that has a config is only opened with the password and stays as it is, and the run logs `level=INFO msg="storage already initialized"`, so a repeated `init` changes nothing. Both records have the fields `instance` and `storage`, the URL of the storage without the password of its user information, and the exit code is `0`.
+
+duplicacy requires a storage password of at least 8 bytes when it creates the config.
+
+Without `--dry-run`, `init` logs `level=INFO msg="secrets resolved"` and `level=INFO msg=command`, prints nothing to stdout, takes the run lock, see [Output](#output), and opens the storage with `storage.threads` threads.
+
+`init` does not create or change `global.copy_dir`, while `global.state_dir` gets the file `lock` and the subdirectory `duplicacy` with the settings of duplicacy.
+
+With `--dry-run` it logs `command`, prints the configuration, logs `dry run, nothing to do` and touches neither the lock, nor `global.state_dir`, nor the storage, see [Output](#output).
+
+Every attempt of `init`, `backup`, `prune` and of the commands that read the storage to open it that fails with a transient error, such as a refused connection, is logged as `level=WARN msg="storage request failed"` with the fields `operation`, `storage init <storage.name>`, `attempt` and `error`, and is retried on the schedule of `global.retry`.
+
+A failure of the opening – a wrong password, a config that cannot be read, a permanent error of the storage or the retries running out – is logged as `level=ERROR msg="storage operation failed"` with the fields `operation`, `init` for `init` and `open` for the other commands, `id` and `error`.
+
+The field `id` is the log ID of duplicacy when the error comes from duplicacy, and `error` is the full error with its cause and the values of the secrets replaced with `***`. The exit code is `3`.
+
+A signal or `global.timeout` during the opening stops the wait between the attempts at once, but an attempt that is already running is not interrupted: the run waits for it to return, then exits with `4` and the record `interrupted` or `timed out` instead of `storage operation failed`.
+
+A run that takes the run lock holds it meanwhile, so a storage that has accepted the connection and does not answer may delay the exit.
 
 The limits of `duplicacy init` stay: the first initialization of a shared storage must be made once and from one host, and a backend that answers an error with a missing config gets its config overwritten, which makes the old content unreadable: S3 and S3C on the statuses 403 and 404, Azure on an error with 404 in its text, and Storj on any error. A run whose attempt writes the config and then fails with a transient error before the write is confirmed, such as a lost response of the upload or a dropped connection while a subdirectory is created, finds the config at its next attempt, creates the missing subdirectories and logs `storage already initialized`. A run that stops after the config is written and before the subdirectories are created – by a signal, `global.timeout`, the retries running out or a permanent error – leaves the config without them, and a later `init` finds the config and does not create them, as `duplicacy init` does not: they have to be created by hand.
 
@@ -1683,7 +1733,7 @@ The limits of `duplicacy init` stay: the first initialization of a shared storag
 
 A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage.
 
-With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the lock, nor `global.state_dir`, nor `global.copy_dir`, nor the storage.
+With `--dry-run` both log `command`, print the configuration, log `dry run, nothing to do` and touch neither the lock, nor `global.state_dir`, nor `global.copy_dir`, nor the storage.
 
 `backup` works under the run lock in this order:
 
@@ -1692,6 +1742,7 @@ With `--dry-run` both behave as the stubs with `--dry-run` and touch neither the
 3. With targets their data is collected, see [Collection](#collection).
 4. The `.part` files are removed from the copy directory, also those that the sources of this run have left.
 5. The storage is opened, with targets for the second time, the copy directory is backed up and, with `prune.enabled`, the storage is pruned.
+6. With a new revision the checks of the section `check` run in the same session, see [Checks of backup](#checks-of-backup).
 
 The creation and the removal are the preparation of `global.copy_dir`. The removal takes every entry of the directory and its subdirectories whose name ends with `.part` in this letter case, an incomplete file of a source, unless it is a directory; the other entries stay.
 
@@ -1709,13 +1760,416 @@ With `prune.enabled` the backup is followed by a prune.
 
 A failure of the preparation or of the backup is logged as `level=ERROR msg="storage operation failed"` with `operation=backup`, a failure of the prune with `operation=prune`, and the exit code is `3`; a failure of the backup or of the prune has the fields `id` and `error` as above, while a failure of the preparation has no field `id` and its `error` is the text of the file system error with the prefix `prepare copy directory:` and a space, in which the values of secrets are not replaced; when the backup succeeds and its prune fails, the record `backup completed` stays. A signal or `global.timeout` stops the preparation before its next entry and a backup or a prune at the next check of duplicacy with the exit code `4` and without `storage operation failed`; a backup or a prune that completes after them logs its record and exits with `4`, and a backup then does not start its prune.
 
+## Checks and restore
+
+`list`, `check`, `repair`, `restore` and `verify` read the storage of `storage.url`. They need an initialized storage: without its config the command logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage` and `hint` and exits with `3`.
+
+- They resolve only the secrets of `storage.*` and `vault.*`, so a secret of a target or of a source, such as a `vault:` reference to an unreachable Vault, does not matter to them.
+- `list`, `check`, `verify` and `restore` take no run lock and work next to a running `backup`; `repair` takes the run lock as `prune` does, see [Output](#output).
+- `global.timeout` limits `list`, `check`, `repair` and `verify`, while `restore` has no limit: only a signal stops it, and the exit code is `4`.
+- A revision that does not exist is the record `revision not found` with the exit code `2`; a failure of the storage is `storage operation failed` with `3`.
+  - Both records have the fields `operation` and `error`, and `id` only when the error comes from duplicacy: `list --revision N` of a missing revision has no `id`.
+- A transient error of the storage in a short read of a list or of metadata is retried on the schedule of `global.retry`; a whole check or restore is never repeated.
+- `--dry-run` resolves the secrets, logs `command`, prints the configuration, logs `dry run, nothing to do` and exits with `0`; the storage is not opened.
+- `list`, `check`, `verify` and `restore` never change the stored data: the config, the chunks, the fossils and the files of the revisions stay as they are.
+  - Opening the storage may create empty service directories, including a missing local root.
+
+### list
+
+```text
+mega-doub list [--revision N [--files]]
+```
+
+`mega-doub list` writes a table to stdout: a header line and one line per row, with the columns separated by two spaces. The log records go to stderr.
+
+- Without flags it lists the revisions of `storage.snapshot_id` in the columns `REVISION TIME TAG FILES BYTES`.
+  - The time is RFC 3339 in the local zone; an empty tag and a zero count of files or bytes are shown as `-`.
+- `--revision N` lists only the revision `N` in the same columns, and `--revision 0` is the same as no flag.
+- `--revision N --files` lists the entries of the revision in the columns `MODE SIZE TIME PATH`; `--files` without a positive revision is an invocation error.
+  - `MODE` is written like `-rw-r--r--`, with `d` for a directory and `L` for a link; `SIZE` is in bytes and `TIME` is RFC 3339 in the local zone.
+  - `PATH` is relative to `global.copy_dir`, as the patterns of `restore` expect it, and a directory ends with `/`. The entries are read with one thread.
+- A cell with a control character, such as a tab in a tag or a path, or with bytes that are not UTF-8 is printed as a quoted string, so every row stays on one line.
+- No revisions without `--revision` is `level=ERROR msg="no revisions"` with the fields `instance`, `storage` and `snapshot_id`, the exit code `3` and an empty stdout.
+- A failed write of the table is `level=ERROR msg="output write failed"` with the field `error` and the exit code `2`; a part of the table may be written.
+  - A write that is blocked cannot be interrupted by a signal, and a closed pipe may end the process with `SIGPIPE`.
+
+### check and repair
+
+```text
+mega-doub check [--revision N|A-B]... [--all] [--id SNAPSHOT_ID] [--files] [--chunks]
+  [--fossils] [--stats] [--tabular] [--persist] [--threads N]
+mega-doub repair [--resurrect] [--rewrite] [flags of check]
+```
+
+`mega-doub check` checks the revisions that it selects and leaves stdout empty; `repair` takes the same flags and, after the check, repairs what it can.
+
+#### Selection
+
+- Without `--revision` and `--all` the command takes all revisions of `storage.snapshot_id`; `--id` takes another `snapshot_id` of the storage.
+- `--revision` is repeatable, and each occurrence is a number from `1` or an ascending range `A-B` of at most 65536 revisions, such as `--revision 2 --revision 4-6`.
+- `--all` takes every `snapshot_id` of the storage with all its revisions or with the ones of `--revision`; it cannot be used with `--id`.
+  - A revision of `--revision` that one of them lacks is `revision not found` with the exit code `2`.
+- `--stats` and `--tabular` cover all `snapshot_id` values and all revisions, so they take neither `--revision` nor `--id`.
+  - `--tabular` wins over `--stats`.
+  - The statistics are in the field `text` of the records `level=INFO msg=duplicacy` with `id=SNAPSHOT_CHECK`, and a higher log level hides them.
+  - `--tabular` puts the whole table into one record with escaped line breaks.
+  - With `--files` the counts and sizes of unique chunks are unreliable: the values of a revision are zero and the totals may overstate the uniqueness.
+
+#### Depth
+
+- Without `--files` and `--chunks` the check looks only at the metadata and tells whether every chunk exists; no data is downloaded.
+- `--chunks` downloads and verifies every chunk once. The chunks that the cache `verified_chunks` of `global.state_dir` already holds are skipped, and the new successes are added to it.
+- `--files` restores every file of every selected revision in memory and wins over `--chunks`.
+- A manual `--chunks` or `--files` needs no consent flag and does not depend on the schedule of the checks of `backup`.
+- `--fossils` looks for a missing chunk among the fossils and does not bring them back.
+- `--persist` goes on after a chunk or a file that fails, if it can, and reports the damage at the end; it promises neither a result nor the end of the check.
+- `--threads` is the number of threads, `check.threads` by default.
+
+#### Records of check and repair
+
+- `level=INFO msg="check completed"` has the fields `check_level` (`presence`, `chunks` or `files`), `revisions`, `missing_chunks`, `corrupted_chunks`, `empty_chunks`, `corrupted_files` and `duration_ms`.
+  - The exit code is `0`.
+  - The same result without damage but with no revision to check is a success too.
+- Damage that the check has found is `level=ERROR msg="check failed"` with the same fields and `error`, and the exit code is `6`; the counts may be partial, and a zero may mean that no value was reported.
+  - Missing, corrupted and empty chunks are counted once per chunk, corrupted files once per revision: a file damaged in two revisions counts twice.
+- A storage error without a result is `storage operation failed` and the exit code `3`, even if the check has seen damage before the error; no counters are logged then.
+- An unknown `snapshot_id` is the exit code `3`, and a revision that does not exist is `2`. A signal or a timeout gives `4` and keeps a result that is already logged.
+- Incompatible flags are rejected before the configuration is read, also with `--dry-run`: `level=ERROR msg="invalid invocation"` with the fields `error` and `hint` and the exit code `2`.
+  - The combinations are `--all` with `--id`, `--stats` or `--tabular` with `--revision` or `--id`, `--resurrect` with `--files` and `--rewrite` without `--files` and `--chunks`.
+- The record `command` has the fields `all`, `snapshot_id` for one ID, `revisions` (sorted, unique, empty for all), `files`, `chunks`, `fossils`, `stats`, `tabular`, `persist` and `threads`.
+  - `repair` adds `resurrect` and `rewrite`.
+  - With both `--files` and `--chunks`, both fields stay `true`.
+
+#### Paths of the state
+
+- Before a local storage is opened, `check` and `repair` look for symbolic links in `global.state_dir` and in the cache that lead into the storage.
+  - An overlap or a path that cannot be resolved is the exit code `3` before the run lock and the session; the paths must stay stable during the run.
+  - `--dry-run` does not run this check.
+
+#### repair
+
+- `mega-doub repair` requires `--resurrect`, `--rewrite` or both; without them it is `--resurrect or --rewrite is required` and the exit code `2`.
+- `--resurrect` turns the fossils that revisions reference back into chunks, implies `--fossils` and cannot be used with `--files`.
+- `--rewrite` rewrites chunks that erasure coding has recovered and requires `--chunks` or `--files`; both repairs together need `--chunks` and no `--files`.
+- `repair` takes the run lock of `prune`: when another run holds it, the command logs `another run is in progress` and exits with `3` at once, without waiting.
+- After the session is open and before the first repair, `repair` logs `level=WARN msg="repair may modify storage"` with the instance, the URL of the storage without secrets, the selection and the flags of the repair.
+  - `--dry-run` shows the configuration, opens no session, takes no lock and logs no warning.
+- `level=INFO msg="repair completed"` has the fields `resurrected`, `rewritten` and `duration_ms`.
+- `level=ERROR msg="repair failed"` has the fields `check_level`, the counters of the damage as in `check failed`, `resurrected`, `rewritten` and `error`.
+  - The damage that is left after the repair is the exit code `6`; the other errors of the storage are `3`.
+
+### restore
+
+```text
+mega-doub restore --revision N [--dir DIR] [--overwrite] [--delete] [--ignore-owner]
+  [--hash] [--persist] [--threads N] [-- PATTERN...]
+```
+
+`mega-doub restore` writes the files of the revision `N` of `storage.snapshot_id` into a directory. Without `--revision` it is `--revision is required` and the exit code `2`.
+
+#### Directory
+
+- Without `--dir` the directory is `<global.restore_dir>/<revision>`. A relative `--dir` is made absolute from the current directory, and the record `command` holds the absolute path.
+  - A missing directory is created with its parents and the mode `0700`.
+  - A current directory that is not available is `restore refused` with the exit code `2`, also with `--dry-run`.
+- A directory that has entries is refused without `--overwrite` before the files are restored: `level=ERROR msg="restore refused"` and the exit code `2`.
+  - With `--persist` the lists of the files are downloaded before this check, and a failure to download them is `storage operation failed` with `3`.
+- The command also refuses a directory that is equal to `global.copy_dir`, `global.state_dir` or the directory of a local storage, is inside one of them or holds one of them.
+  - The paths are compared as written, after cleaning: symbolic links, also the directory itself or its parents, are not resolved, and duplicacy follows the links inside the directory.
+  - This refusal is `restore refused` with the exit code `2` and comes before anything is written.
+  - `--dry-run` does not check the directory, since it opens no storage.
+- A `.duplicacy` directory that the restore has created in the directory is removed at the end when it is empty; one that existed before stays.
+
+#### Patterns
+
+- Patterns come after `--` and have the syntax of the filters of duplicacy: `+` includes, `-` excludes, a bare path includes, `i:` and `e:` are regular expressions, and `@<file>` reads patterns from a file.
+- A leading `--` or `++` of a pattern is cut to one sign. A pattern before `--` is an invocation error: `pattern ... must follow --`.
+- The paths are the ones of `list --files`. With only including patterns, a path that none of them matches is excluded.
+- A symbolic link inside a directory that the target lacks needs that directory selected too, such as `+sub/` with `+sub/link`; otherwise the restore fails with `3`.
+- Patterns without a filter, such as only empty lines and comments, are an error, since they would restore the whole revision.
+- Without patterns the whole revision is restored.
+  - A revision whose regular files are all empty makes duplicacy fail with the exit code `3`; patterns that select none of these files restore nothing.
+
+#### Files
+
+- Without `--hash` a regular file that has the size of the revision and a modification time within one second of it is taken as unchanged and skipped without reading.
+  - With `--hash` an existing file is read and skipped only when its hash equals that of the revision; otherwise it is rewritten and the chunks that it already has are reused.
+  - An empty file of the same time is skipped in both modes. Directories and symbolic links are not skipped, and their metadata is restored.
+- `--overwrite` allows a directory that has entries and rewrites the files that differ from the revision; extra files stay.
+- `--delete` removes the entries of the directory that the revision lacks, after the files are restored. An entry that cannot be removed, such as a directory that is not empty, stays without an error.
+  - `--delete` with patterns is `--delete cannot be used with patterns`, and with `--persist` it is an invocation error; both give the exit code `2`.
+- `--ignore-owner` does not set the user and the group of the revision on the restored entries; without it they are set.
+- `--threads` is the number of download threads, `storage.threads` by default.
+
+#### --persist and errors
+
+- `--persist` goes on after a file with a broken or missing chunk or a wrong hash, counts it in `failed_files` and restores the other files; such a file stays in the directory as far as it is written.
+  - With `--persist` the lists of the files of the revision are checked before the directory is changed, and a chunk of them that cannot be downloaded fails the command without a result.
+- Without `--persist` the first broken chunk ends the restore with `storage operation failed` and the exit code `3`, without the counts of the files.
+- Any other failure ends the restore with and without `--persist` as `storage operation failed` with `3`.
+  - Such are a failure to create a file, a directory or a symbolic link, to open a file for writing or to write it, to remove or rename the old file, or to set the owner, the mode or the time.
+  - A failure to open an existing file for reading, such as with `--hash`, is not such a failure: the restore goes on.
+  - The entries that are restored before the failure stay, the one that fails may stay partly written, and none of the later ones is restored.
+- A cancellation stops before the next file, not within one; the files that are already written stay.
+- A repeated run into the same directory is refused without `--overwrite` once the directory has entries; a run that has written nothing, such as with patterns that match no file, leaves it empty.
+
+#### Records of restore
+
+- `level=INFO msg="restore completed"` and `level=ERROR msg="restore failed"` have the fields `revision`, `dir`, `files`, `bytes`, `failed_files` and `duration_ms`; `restore failed` also has `error`.
+  - `files` and `bytes` count the regular files that the restore has written, not the skipped ones; `failed_files` counts the files that `--persist` went on after.
+- The exit codes are `0` for `restore completed`, `2` for an invocation, `restore refused` and a missing revision, `3` for the storage, `4` for a signal, also one after the result, and `6` for files that are not restored.
+- `--dry-run` writes the record `command` with the fields of the request and the absolute `dir`, prints the configuration, logs `dry run, nothing to do` and restores nothing.
+- The progress bar follows `global.progress` and `--no-progress`, see [Output](#output).
+
+### verify
+
+```text
+mega-doub verify [--revision N] [--bytes BUDGET] [--report PATH]
+```
+
+`mega-doub verify` checks that the storage restores. It restores a part of a revision, compares it with the metadata and checks the artifacts, see [Artifact checks](#artifact-checks).
+
+- `--revision` is the revision to check, the latest one by default.
+- The restore goes into `<global.restore_dir>/.verify-<random>`, created under the real path of `global.restore_dir`, where links and `..` are resolved.
+  - The directory is removed after success, failure, cancellation and an error; after `SIGKILL` or the OOM killer it stays and has to be removed by hand.
+
+#### Budget
+
+- `--bytes` is the budget for the volume of the restored files: a size such as `256M`, a share of the volume of the revision such as `5%` or `-1` for the whole revision. The default is `check.test_restore_bytes`.
+  - A share has at most two decimals, such as `0.25%`.
+  - The share is rounded down. The volume of the revision is its size from the metadata, otherwise the sum of the sizes of its regular files.
+  - The budget counts regular files only: links and directories cost nothing.
+- `0` and a share above `100%` are errors: the flag gives `invalid invocation`, and the value of the configuration is a problem of the configuration found before the storage is opened; both are the exit code `2`.
+- The budget is spent first on fresh artifacts, in the order target, source and kind: a fresh artifact is the latest one of a source and a kind, and it is taken whole while its regular files fit the remaining budget.
+  - An artifact that does not fit is skipped with the record `artifact skipped` (`reason="exceeds the remaining budget"`) and a line in `warnings`.
+  - The rest of the budget goes to random regular files outside the chosen artifacts: the files are shuffled and each one that fits is taken.
+- The budget `-1` restores the whole revision without patterns, and no artifact is skipped by the budget; a budget that covers every regular file does the same.
+  - With such a budget every entry of the revision is compared and every artifact is checked or reported.
+  - The share `100%` covers every file only while the size from the metadata is not below the sum of their sizes. It is below when duplicacy could not read some files at the backup, and `-1` always takes everything.
+- Any other budget gives duplicacy the patterns of the chosen entries. They go by directories, at most 1000 paths in a pattern, and a fresh artifact that is a link gets a pattern for the directories above it too.
+  - A file name that is not valid UTF-8 is matched with the replacement character, so a pattern may match a path that differs only in such bytes.
+  - An exclusion of a nested artifact whose pattern also matches a chosen entry is dropped: that artifact is restored beyond the budget and is not checked.
+- duplicacy tries the patterns one by one for every entry, so they cost time, and the restore of a very large number of files is slow.
+  - On a local storage with 100000 files of 100 bytes under `<target>/<source>/`, `--bytes 99%` took 145 s and 470 MB in 1000 directories and 219 s and 490 MB with each file in its own directory.
+  - `--bytes -1` took 131 s and 185 s, and `--bytes 10%` took 20 s, in the first layout.
+
+#### Checks and result
+
+- Every chosen entry is compared with the revision: a regular file by existence, type and size, a link and a directory by existence and type. A mismatch is the record `artifact failed` with `path` and `kind`.
+  - A directory of the restore that its owner cannot search, which a tree from an archive may hold, gets the mode `0700` before the comparison and is not a failure.
+- Then the checks of the artifacts run over the artifacts whose files are all chosen.
+- An artifact of an unknown format version is not a failure: it is the record `artifact skipped` with the `reason` and a line in `warnings`, under any budget, `-1` included.
+- When nothing with content is chosen (only empty files, links or directories), nothing is restored and the covered artifacts are skipped with `reason="nothing restored"`.
+  - The record `nothing verified` is logged and the exit code is `0`.
+- The final record is `level=INFO msg="verify completed"` or `level=ERROR msg="verify failed"`.
+  - The fields are `revision`, `revision_bytes`, `budget`, `budget_bytes`, `files`, `bytes`, `failed_files`, `restore_failed_files`, `artifacts`, `artifacts_failed`, `artifacts_skipped`, `warnings` and `duration_ms`.
+  - `warnings` counts every record `artifact skipped`, the record `nothing verified` and a failed removal of the directory `.verify-*`.
+- The exit codes:
+  - `0` for no failures, also with skipped artifacts and `nothing verified`;
+  - `6` for a mismatch of the comparison, a file that the restore did not restore or a failed check of an artifact;
+  - `4` for a cancellation or `global.timeout`, also during the write of the report;
+  - `2` for a revision that does not exist, `restore refused`, a bad budget of the configuration and a failed write of the report when the result is `0` otherwise;
+  - `3` for an empty storage without `--revision`, a storage error and a failure to remove the directory `.verify-*` when the result is `0` otherwise.
+
+#### Report
+
+- `--report PATH` writes the result as JSON through a temporary file with the mode `0600` in the directory of the report; an existing file is replaced, and a relative path is relative to the current directory.
+- The keys are `revision`, `revision_bytes`, `budget`, `budget_bytes`, `files`, `bytes`, `failed_files`, `restore_failed_files`, `artifacts`, `files_failed`, `warnings`, `duration_ms` and `result`.
+  - An element of `artifacts` has `target`, `source`, `path`, `kind`, `size`, `result` and `error` or `reason`; an element of `files_failed` has `path` and `error`. An empty list is `[]`.
+- The report is written after the final record with the exit codes `0`, `6` and `3` for a failed removal of the directory.
+  - It is not written on a cancellation before the new file replaces the old one, also during its own write (the old file stays and no temporary file is left), and not on an error before the result.
+  - A cancellation while the directory is synced after the replacement leaves the new report with the exit code `4`.
+- `--dry-run` logs the request with the absolute path of the report, prints the configuration, logs `dry run, nothing to do` and restores nothing.
+
+### Artifact checks
+
+`verify` and the test restore of `backup` check each restored artifact by its kind. The kind comes from the type of the source in the configuration and the path `<target>/<source>/…` of the file, and the record of a failure has the field `kind`.
+
+- A check that fails is the record `artifact failed` with the fields `path`, `kind` and `error`; an artifact of an unknown format version is `artifact skipped` with `path` and `reason`.
+- `tree` is a `files` or `rclone` source, an unpacked `pg_dump` (`<db>.dir`) and an unpacked `pg_basebackup` (`base`, `basebackup`): the directory has at least one entry.
+  - Partial files `*.part` right in it, such as those of rclone, do not count.
+- `pg-plain` is `pg_dump` in the plain format (`<db>.sql`): the line `-- PostgreSQL database dump complete` with the lines `--` before and after it is in the last 4 KiB.
+- `pg-cluster` is `pg_dumpall` (`cluster.sql`) and the globals of `pg_dump` (`_globals.sql`): the line `-- PostgreSQL database cluster dump complete` with the lines `--` before and after it is in the last 4 KiB.
+  - The check of a SQL dump looks only at the end of the file and does not parse the data.
+- `pg-custom` is `pg_dump` in the custom format (`<db>.dump`): the whole file is read and every entry of its table of contents with data has its data block.
+  - The archive versions 1.14 to 1.16 (PostgreSQL 15 to 18) are read; a newer version is skipped.
+- `tar` is `<db>.tar`, `base.tar` and the archives in `basebackup`: every entry is read and the archive ends with at least two zero blocks and only zeros after them.
+- `unknown` is any other file, also one of a source that is no longer in the configuration: it is not empty.
+
+#### MongoDB artifacts
+
+The checks of a `mongodb` source read the stored copy without a server or a restore. A database directory is one artifact (`mongo-database`), and the root files `dump.archive`, `oplog.bson` and `prelude.json` are separate artifacts.
+
+- Only regular files are read. Links, subdirectories, files other than `.bson` and `.json` and a mix of formats of collection data in one database directory are errors. An empty database directory is accepted.
+- The checks are structural: the loss of complete trailing documents may go unnoticed, as may the loss of all files of a database, and the meaning of indexes and collection options is not checked.
+- The driver does not guarantee that damaged array indexes or invalid UTF-8 in user values are found, and readable damage outside a CRC-64 of an archive stream may go unnoticed.
+- File names are decoded once: `%2500` becomes the literal `%00`, not a NUL byte. NUL bytes and invalid UTF-8 in the checked database and collection names, archive declarations included, are errors.
+- JSON lines, metadata objects and `prelude.json` are at most 128 MiB each.
+- The checks write no log records; the error is part of `artifact failed`. It may name the file, the JSON line or the BSON document, but never the decoder text or the content.
+
+##### Format recognition
+
+A JSON export can hold collections named `prelude` or `x.metadata`, so a database directory is classified by its files and their endings.
+
+- A directory with a `.bson` file is a BSON dump. In a dump a `prelude.json` or `*.metadata.json` file that is empty or ends with a line feed is an error.
+- Without `.bson`, a nonempty `prelude.json` or `*.metadata.json` file with no final line feed identifies a BSON dump; otherwise the directory is a JSON export.
+- The root `prelude.json` is checked separately, and a database directory with only a valid dump prelude is accepted.
+- Without other evidence of a dump, an empty `prelude.json` or `*.metadata.json` file looks like an empty collection export, so a truncation to zero may go unnoticed.
+- An export without a final line feed that matches a valid service object, such as a lone prelude or view, may be taken for a dump.
+
+##### BSON directories and root files
+
+- Each `*.bson` file needs a matching `*.metadata.json`; long names and the names of time series are resolved as `mongodump` writes them.
+- The exact key `collectionName` must name the collection; a key with other capitalization does not count.
+- A view has only a metadata file. Any other type of a collection, an unknown string type included, needs a data file; this does not mean that the type is understood.
+- BSON documents are decoded to the end of the file. The limit is 16 MiB per document, also in an archive, and 16 MiB plus 16 KiB for `oplog.bson`.
+- `oplog.bson` is a stream of BSON documents without metadata, and an empty file is valid.
+- `prelude.json` is one JSON object. `ServerVersion` is a valid server version or `unknown`; `ToolVersion` is not compared and may be absent or empty.
+
+##### Archive and JSON exports
+
+- In `dump.archive` the prelude and the declarations of the namespaces are checked: the namespaces are valid and unique, and a database name has no dots. A declaration may omit the content of the metadata.
+- Each stream is read to its end marker, and the CRC-64 of every stream is checked, empty streams included.
+- The database and the collection in each block must match their declaration separately; a dot cannot move from a collection name into a database name.
+- The archive field `version` is the format version, not `ServerVersion`. A missing, empty or unreadable version is an error, and so is a damaged `0.1` prelude.
+  - A readable nonempty version other than `0.1` leaves the archive unchecked and not marked as damaged, wherever the field appears in the header, even if the rest of the prelude is unreadable.
+  - A corrupted version string may have the same result, so this is not evidence of integrity.
+  - When the prelude cannot be decoded, the header is read again separately, and an error of that read may be reported as an invalid prelude.
+- In a JSON export each line is an Extended JSON document decoded in the mode `canonicalOnly=true` of the driver, and each line ends with a line feed; a missing final line feed is a truncation.
+  - The mode does not check the spelling of numbers strictly: a plain number such as `1` may pass without a type wrapper.
+
+### Checks of backup
+
+After `backup` has created a revision, it runs the checks of the section `check` in the same session and under the same run lock. The order is the revision, `prune` when `prune.enabled` is set, then the levels by their numbers.
+
+- There are no checks when no revision is created, when the run is interrupted after `backup` or `prune`, with `--dry-run` and with `check.enabled: false`; a level that is off writes nothing.
+- A failed `prune` (the exit code `3`) does not cancel the checks, and a failed level does not stop the next ones; an interrupted run stops them with `4`.
+- `global.timeout` covers the checks: its expiry is the record `timed out` and the exit code `4`.
+
+#### Levels
+
+- Level 1, `after_backup`: the chunks of the new revision exist, nothing is downloaded; it runs on every `backup`.
+- Level 2, `all_revisions`: the chunks of all revisions of `storage.snapshot_id` exist; it runs once per `every`.
+- Level 3, `test_restore`: a test restore of the latest revision with the checks of its artifacts, as `verify`, with the budget `test_restore_bytes`; it runs once per `test_restore_every`.
+- Level 4, `chunks`: the check `--chunks` of all revisions of `storage.snapshot_id`; the revisions of other snapshot IDs of the storage are not checked. It runs once per `chunks_every`.
+  - The pass is always incremental: duplicacy checks only the chunks that `verified_chunks` does not hold yet and adds them to it, and mega-doub never resets the cache.
+- Level 5, `files`: the check `--files` of the new revision, which downloads and restores each file; it runs once per `files_every`.
+- Levels 1, 2, 4 and 5 run with `check.threads` threads and `--persist`: the check goes on after a failed chunk or file and reports all the damage at the end.
+- The field `check_level` of the records of a level is the name of its key: `after_backup`, `all_revisions`, `test_restore`, `chunks` or `files`.
+
+#### State and period
+
+- The state is in `<global.state_dir>/check.json` with the mode `0600`, written atomically after every successful level: the last success of each level and the revision that level 4 has covered.
+  - Level 4 `chunks_revision` is the number of the revision that the last successful check of level 4 covered.
+  - `last_success` is an RFC 3339 time, the start of the `backup` command, the same for all levels of one run. A failed level does not update its time.
+- A missing file is an empty state. These are ignored as an empty state: a symbolic link, an unreadable file, a file that is not regular and another `version`.
+  - So are extra fields, an unknown level, a level without `last_success`, `chunks` without `chunks_revision` and data after the state.
+  - The ignored state is the record `level=WARN msg="check state ignored"` and an empty state.
+  - A failed write is `level=ERROR msg="check state write failed"` and does not change the exit code.
+- A level is due when the time since its `last_success` is at least its period minus 5%; a `last_success` later than the start of the command also makes it due.
+- A level that is not due is the record `level=INFO msg="check skipped"` with `check_level`, `reason="the period has not passed"` and `last_success`.
+  - The period is checked before the cost, so such a level needs no consent and writes no `ERROR`.
+
+#### Expensive levels
+
+These levels may download a lot of data, which is paid on a storage with paid traffic, so `backup` runs them only with `mega-doub backup --accept-large-expensive-downloads`:
+
+- Level 5 always: `checking the files downloads the whole new revision`.
+- Level 3 with the budget `-1`: `the test restore downloads the whole revision`.
+- Level 4 when one of these holds:
+  - the cache `verified_chunks` is empty: `no verified chunks`, or unreadable: `the verified chunks are unreadable: <error>`;
+  - `check.json` has no successful check of level 4, or its `chunks_revision` is not below the new revision, as after the storage is initialized again: `no successful chunks check`;
+  - more than `chunks_max_revisions` new revisions have appeared since: `more than <N> new revisions`.
+
+Without the flag the level logs `level=ERROR msg="check skipped"` with the fields `check_level`, `reason` and `hint`, and the exit code is `6` regardless of `fail_run`.
+
+- The backup itself is made, the successes of the earlier levels are recorded as usual, and the time and `chunks_revision` of the skipped level in `check.json` do not change.
+- The `hint` is `run 'mega-doub backup --accept-large-expensive-downloads' to allow it`.
+- The manual `check --chunks` and `check --files` need no flag.
+
+#### Records of the checks of backup
+
+- `level=INFO msg="check completed"` means that the level passed, and `check.json` is written right after it.
+  - It has `check_level`, the counts of the check and `duration_ms`; `test_restore` has the fields of `verify completed`.
+  - For `test_restore`, nothing verified is a success.
+- `level=ERROR msg="check failed"` means damage, no revision (`no revision was checked`), files that are not restored or do not match, or a failed artifact.
+  - It has the field `error`: the error of the check, `no revision was checked` or, for `test_restore`, the counts of failures.
+- A level that fails without a result writes the usual `storage operation failed`, or `revision not found` when the revision is gone, with the field `check_level`.
+- A failed level, `check failed` or an error of the operation, changes the exit code to `6` only with `fail_run: true`; with `fail_run: false` the code stays.
+- A failure to remove the directory of the test restore is `level=ERROR msg="test restore cleanup failed"` with the exit code `3`, also after a failed restore.
+- The exit code of `backup` is the highest-ranked outcome in the order `4`, `3`, `1`, `6`, `0`: a failed check never replaces `4`, `3` or `1`.
+  - A remark without a failure, such as an artifact larger than the budget, is a warning of the report and does not change the code.
+
+#### The section check
+
+The section `check` has these keys, and `config show` prints all of them with the effective values.
+
+- `enabled` – `false` turns off all the checks of `backup`. Default: `true`.
+- `every` – the period of level 2 and the default of the `*_every` keys. Default: `168h`.
+- `threads` – the number of threads of the checks, at least `1`. Default: `4`.
+- `fail_run` – with `true` a failed level makes the exit code of `backup` at least `6`; with `false` it is an `error` record and the code stays. Default: `false`.
+- `after_backup` – level 1. Default: `true`.
+- `all_revisions` – level 2. Default: `true`.
+- `test_restore` – level 3. Default: `false`.
+- `test_restore_bytes` – the budget of level 3, in the syntax of `--bytes` of `verify`. Default: `256M`.
+  - `config show` prints it in a canonical form: a size with the largest suffix that divides it exactly (`1024` as `1K`, `1536K` stays), a share without trailing zeros (`5.50%` as `5.5%`), and `'-1'`.
+  - A size below `1K` or not divisible by `1024` is printed as quoted digits such as `'100'`, and other negative values do not load.
+- `test_restore_every` – the period of level 3. Default: the value of `every`.
+- `chunks` – level 4. Default: `false`.
+- `chunks_every` – the period of level 4. Default: the value of `every`.
+- `chunks_max_revisions` – the number of new revisions after which level 4 needs the consent flag, at least `1`. Default: `7`.
+- `files` – level 5. Default: `false`.
+- `files_every` – the period of level 5. Default: the value of `every`.
+
+A missing key and `null` select the default. `chunks` and `files` are the levels of `backup`, not the defaults of the flags of the command `check`. The rules and the warnings are in [Configuration](#configuration).
+
+### Restore of databases
+
+`mega-doub restore` gives files. The databases are restored by the programs of their servers on the server of your choice, from the directory that `restore` has written.
+
+- `pg_dump` `plain`, `<database>.sql`: `psql` into a new empty database, such as `psql --dbname <database> --set ON_ERROR_STOP=1 --file <database>.sql`.
+- `pg_dump` `custom`, `<database>.dump`, and `tar`, `<database>.tar`: `pg_restore --dbname <database> <file>`.
+- `pg_dump` with `unpack`, the directory `<database>.dir`: `pg_restore --jobs <N> --dbname <database> <database>.dir`.
+- `_globals.sql` of `pg_dump` and `cluster.sql` of `pg_dumpall`: `psql --file <file>`, the roles before the databases.
+- `pg_basebackup`: the data directory is `base` with the WAL in `base/pg_wal`, or `base.tar` with the WAL in it or, with `stream` and `run_on: local`, in `pg_wal.tar`; see [pg_basebackup](#pg_basebackup).
+  - A copy with `wal_method: none` restores only with the WAL from a separate archive.
+- `mongodb`: see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy).
+- `files` and `rclone`: the files are restored as they are.
+- The password of PostgreSQL goes into `PGPASSWORD` or a password file, never into the command line.
+
 ## Output
 
-`mega-doub config show` prints the configuration of the file that the commands use, except the overrides of `global.retry` from the environment, as one YAML document that starts with `---`: the defaults are filled in, the anchors and `<<` are resolved, the `templates` section is left out and a `local` target has no ssh fields. The keys follow the order of the configuration above and the keys of `storage.keys` are sorted, durations are written as `12h0m0s` and sizes as `1536K` or `256M`; a size that looks like a number is quoted, such as `'0'` or `'100'`, and is read back with or without quotes. The commands `check`, `verify` and `list` are stubs for now, and so are `init`, `backup` and `prune` with `--dry-run`: each checks the file the same way, resolves the secrets as described in [Secrets](#secrets), logs `level=INFO msg="secrets resolved"` and then `level=INFO msg=command` with the fields `command`, `config`, `dry_run`, `log_level`, `log_format`, `no_progress`, the effective values of the flags of the command and `enabled` for `prune` and `check`, and prints the same output. With `--dry-run` it then logs `level=INFO msg="dry run, nothing to do"` and exits with `0`, otherwise it logs `level=ERROR msg="command is not implemented yet"` and exits with `3`. `init`, `backup` and `prune` without `--dry-run` log the same records `secrets resolved` and `command` but print nothing, see [Storage](#storage). `mega-doub config validate` prints nothing to stdout and writes no `msg=command` record: it logs the warnings and the problems of the file, with `--resolve` the records of the secrets, and, for a valid file whose secrets resolve when `--resolve` is given, `level=INFO msg="configuration is valid"`. `mega-doub config show` does not resolve the secrets. Every command writes a record only when its level is not below the log level: `warn` leaves out the `INFO` records, `error` leaves out the warnings too. An invalid file and a secret that fails to resolve give no output, a failed write of the output and an output larger than the limit of 1 MiB (1048576 bytes) for a configuration file, which would not load again and is not printed, are logged as `level=ERROR msg="output write failed"` with the field `error` and give the exit code `2`.
+`mega-doub config show` prints the configuration of the file that the commands use, except the overrides of `global.retry` from the environment, as one YAML document that starts with `---`: the defaults are filled in, the anchors and `<<` are resolved, the `templates` section is left out and a `local` target has no ssh fields.
 
-The progress bar of `backup` goes to stderr next to the log records but not through the logger: its lines are not records and have no `level`, `msg` or JSON form. On a terminal the bar is redrawn in place, without one, as under systemd or cron, it is printed as lines of text from time to time, so `progress: []` is recommended for a run without a terminal; the log records stay the same. `init`, `prune`, the stubs and every dry run draw no bar; the field `no_progress` of the record `command` is `true` when `--no-progress` or `--no-progress=true` is given or `global.progress` is empty, whatever the value of the flag, and `false` only when `global.progress` is not empty and the flag is absent or `--no-progress=false`.
+The keys follow the order of the configuration above and the keys of `storage.keys` are sorted, durations are written as `12h0m0s` and sizes as `1536K` or `256M`; a size that looks like a number is quoted, such as `'0'` or `'100'`, and is read back with or without quotes.
 
-A run of `init`, `backup` or `prune` without `--dry-run` takes the run lock of its instance: the file `lock` in `global.state_dir`. The directory and its missing parents are created with the mode `0700`, an existing directory keeps its mode, and the file is created with the mode `0600`. The lock is a `flock` on the file held until the run ends, so the system releases it when a run is killed too; the file keeps the process ID of the last holder and a newline and is never removed. While one run holds the lock, another run of the same instance on the same host stops at once: it logs `level=ERROR msg="another run is in progress"` with the fields `lock`, the path of the file, and `pid`, the process ID read from the file, usually of the holder but right after the holder changes possibly of the previous run, or `0` when the file holds no valid number, and exits with `3`. A symbolic link or anything but a regular file in place of the lock file and any other failure to take the lock, such as a missing permission or `global.state_dir` under a regular file, fail the run: it logs `level=ERROR msg="lock failed"` with the fields `lock` and `error` and exits with `3`. The lock is released when the run ends; a failure to release it is logged as `level=WARN msg="lock release failed"` with the same fields and does not change the exit code. The lock does not cover other hosts that share the storage.
+With `--dry-run`, `init`, `backup`, `prune`, `list`, `check`, `repair`, `restore` and `verify` check the file the same way and resolve the secrets as described in [Secrets](#secrets). They log `level=INFO msg="secrets resolved"` and `level=INFO msg=command`, print the same output as `config show`, log `level=INFO msg="dry run, nothing to do"` and exit with `0`.
+
+The record `command` has the fields `command`, `config`, `dry_run`, `log_level`, `log_format`, `no_progress` and the effective values of the flags of the command; `prune` also has `enabled`, and `backup` does not log `--accept-large-expensive-downloads`.
+
+Without `--dry-run` the commands log the same records `secrets resolved` and `command`, and only `list` prints its table to stdout, see [Storage](#storage) and [Checks and restore](#checks-and-restore).
+
+`mega-doub config validate` prints nothing to stdout and writes no `msg=command` record: it logs the warnings and the problems of the file, with `--resolve` the records of the secrets, and, for a valid file whose secrets resolve when `--resolve` is given, `level=INFO msg="configuration is valid"`. `mega-doub config show` does not resolve the secrets.
+
+Every command writes a record only when its level is not below the log level: `warn` leaves out the `INFO` records, `error` leaves out the warnings too.
+
+An invalid file and a secret that fails to resolve give no output. A failed write of the output and an output larger than the limit of 1 MiB (1048576 bytes) for a configuration file, which would not load again and is not printed, are logged as `level=ERROR msg="output write failed"` with the field `error` and give the exit code `2`.
+
+The progress bar of `backup`, `restore` and `verify` goes to stderr next to the log records but not through the logger: its lines are not records and have no `level`, `msg` or JSON form.
+
+On a terminal the bar is redrawn in place, without one, as under systemd or cron, it is printed as lines of text from time to time, so `progress: []` is recommended for a run without a terminal; the log records stay the same.
+
+`init`, `prune`, `list`, `check`, `repair` and every dry run draw no bar. The field `no_progress` of the record `command` is `true` when `--no-progress` or `--no-progress=true` is given or `global.progress` is empty, whatever the value of the flag, and `false` only when `global.progress` is not empty and the flag is absent or `--no-progress=false`.
+
+A run of `init`, `backup`, `prune` or `repair` without `--dry-run` takes the run lock of its instance: the file `lock` in `global.state_dir`. The other commands take no lock. The directory and its missing parents are created with the mode `0700`, an existing directory keeps its mode, and the file is created with the mode `0600`.
+
+The lock is a `flock` on the file held until the run ends, so the system releases it when a run is killed too; the file keeps the process ID of the last holder and a newline and is never removed.
+
+While one run holds the lock, another run of the same instance on the same host stops at once: it logs `level=ERROR msg="another run is in progress"` with the fields `lock`, the path of the file, and `pid`, the process ID read from the file, usually of the holder but right after the holder changes possibly of the previous run, or `0` when the file holds no valid number, and exits with `3`.
+
+A symbolic link or anything but a regular file in place of the lock file and any other failure to take the lock, such as a missing permission or `global.state_dir` under a regular file, fail the run: it logs `level=ERROR msg="lock failed"` with the fields `lock` and `error` and exits with `3`.
+
+The lock is released when the run ends; a failure to release it is logged as `level=WARN msg="lock release failed"` with the same fields and does not change the exit code. The lock does not cover other hosts that share the storage.
 
 The output masks the secrets: a non-empty `plain:` reference and a value without a prefix become `plain:***`, while the `env:`, `file:` and `vault:` references are printed as they are. The output with `plain:***` is not meant to be run as it is: the value of such a secret becomes `***`. A password in the user information of `storage.url` or `vault.address`, an empty one included, is a problem of the validation, so a file with it is never printed. The user information ends before the first `/`, `?` or `#` after `://` and the password follows its first `:`, so these characters in a password must be percent-encoded, such as `%23` for `#`: otherwise the rest of the password is read as the host, the path, the query or the fragment and the password is not found. Secrets in the query or the fragment of a URL are not supported.
 
@@ -1725,19 +2179,27 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
   - help, version, a valid configuration for `config validate`, with `--resolve` only when all its secrets resolve, the output of `config show`, a dry run;
   - `init` that has initialized the storage or found it initialized, and a completed `prune`;
   - a completed `backup` with its prune if enabled, without failed sources and targets and without a freeze marker or a marker of a hook left;
+  - a completed `list`, `check`, `repair`, `restore` or `verify`, also `verify` with `nothing verified`;
 - `1` – a source or a target has failed or a freeze marker or a marker of a hook is left, while `backup` has created the revision and completed the prune if enabled;
   - see [Collection](#collection), [Freeze](#freeze) and [Markers](#markers);
   - `source failed`, `target failed`, `freezer recovery failed` and `marker recovery failed` tell the causes;
-- `2` – invalid invocation or configuration: no command, unknown command or flag, extra argument, invalid flag value, unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep`, a secret that fails to resolve, a collection that the runner refuses to start, a failed write of the output or an output larger than 1048576 bytes;
-- `3` – a failure of the storage or of the run lock of `init`, `backup` and `prune`, also of the freeze markers and of the markers of the hooks of `backup`:
+- `2` – invalid invocation or configuration, or a refused request:
+  - no command, unknown command or flag, extra argument, invalid flag value or an incompatible combination of flags;
+  - an unreadable or invalid configuration file, an environment variable of `global.retry` that does not parse, `prune` without `prune.keep` and a secret that fails to resolve;
+  - a collection that the runner refuses to start, a failed write of the output or an output larger than 1048576 bytes;
+  - `restore refused` and `revision not found` of the commands that read the storage;
+- `3` – a failure of the storage or of the run lock of `init`, `backup`, `prune` and `repair`, also of the freeze markers and of the markers of the hooks of `backup`, and of the commands that read the storage:
   - a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, or a storage that is not initialized;
   - another run of the instance holding the run lock or a failure to take it;
   - a directory of the freeze markers or of the markers of the hooks that can not be read, see [Freeze](#freeze) and [Markers](#markers);
-  - also `check`, `verify` and `list`, which are not implemented yet;
-- `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup` or `prune`, the collection included;
-- `5` and `6` are reserved for the failures of the protection and of the verification and are not returned yet.
+  - a failed operation of the storage of `list`, `check`, `repair`, `restore` and `verify`, and `list` of a storage with no revisions;
+- `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup`, `prune`, `list`, `check`, `repair` or `verify`, the collection and the checks of `backup` included;
+- `5` is reserved for the failures of the protection and is not returned yet;
+- `6` – a failed check or restore, see [Checks and restore](#checks-and-restore):
+  - damage that `check` has found or `repair` has left, files that `restore` has not restored and a failed `verify`;
+  - a failed check of `backup`, always when the consent flag is missing for an expensive level, and with `check.fail_run` for the other failed levels.
 
-When several codes apply, `4` wins over `3`, and `3` wins over `1`.
+When several codes apply to `backup`, the order is `4`, `3`, `1`, `6`, `0`: `4` wins over `3`, `3` wins over `1` and `1` wins over `6`.
 
 <!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv subtests sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
 <!-- cspell:ignore fsynclock goccy jessevdk mongoexport mongoimport safecast subdocument userns -->

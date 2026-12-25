@@ -14,8 +14,11 @@ templates:
     known_hosts: /etc/ssh/ssh_known_hosts
     connect_timeout: 10s
 global:
-  # Directories default to /var/lib/mega-doub/{copy,state}/<instance>.
+  # Directories default to /var/lib/mega-doub/{copy,state,restore}/<instance>.
   instance: example
+  # restore writes into <restore_dir>/<revision> without --dir, and a test restore into
+  # <restore_dir>/.verify-<random>, which it removes at the end.
+  restore_dir: /var/lib/mega-doub/restore/example
 storage:
   url: 'b2://example-bucket/mega-doub'
   snapshot_id: example-main
@@ -23,6 +26,33 @@ storage:
   keys:
     b2_id: 'env:MEGA_DOUB_EXAMPLE_B2_ID'
     b2_key: 'env:MEGA_DOUB_EXAMPLE_B2_KEY'
+# The checks of backup run after its prune when the run has created a revision; a level
+# runs when its period has passed since its last success.
+check:
+  enabled: true
+  every: 168h
+  threads: 4
+  # A failed level is an error record; fail_run: true also makes backup exit with 6.
+  fail_run: false
+  # Level 1, every backup: the chunks of the new revision exist, nothing is downloaded.
+  after_backup: true
+  # Level 2, once per every: the chunks of every revision of snapshot_id exist.
+  all_revisions: true
+  # Level 3: a test restore of the latest revision with the checks of the artifacts.
+  # The budget is a size, a share of the revision such as 5% or -1 for all of it.
+  test_restore: true
+  test_restore_bytes: 256M
+  test_restore_every: 168h
+  # Level 4 downloads the chunks of the revisions of snapshot_id that are not verified
+  # yet; when backup needs --accept-large-expensive-downloads for it, see Checks of
+  # backup in README.md.
+  chunks: false
+  chunks_every: 168h
+  chunks_max_revisions: 7
+  # Level 5 downloads and restores each file of the new revision, backup runs it only
+  # with --accept-large-expensive-downloads.
+  files: false
+  files_every: 168h
 targets:
   # Keys of the template are merged with <<, a local key overrides the template.
   - <<: *ssh-root

@@ -148,6 +148,7 @@ func exampleConfig() *config.Config {
 	cfg.Global.CopyDir = "/var/lib/mega-doub/copy/example"
 	cfg.Global.StateDir = "/var/lib/mega-doub/state/example"
 	cfg.Global.RestoreDir = "/var/lib/mega-doub/restore/example"
+	cfg.Check.TestRestore = true
 	cfg.Targets[1].Transport = "local"
 	cfg.Targets[1].Sources = []config.SourceConfig{files.Config{
 		SourceBase: config.SourceBase{Type: files.Type, ID: "www"},

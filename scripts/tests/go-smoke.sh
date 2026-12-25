@@ -57,6 +57,22 @@ expect 2 config validate -c testdata/invalid/storage-keys.yaml
     "        args: ['--delay-updates']" >"${files_dir}/files.yaml" || exit 1
   expect 2 config validate -c "${files_dir}/files.yaml"
 ) || exit 1
+# global.restore_dir must not overlap copy_dir, state_dir or a local storage.
+(
+  restore_dir="$(mktemp -d -p "${dir}")" || exit 1
+  head=('---' 'global:' "  copy_dir: '${restore_dir}/copy'"
+    "  state_dir: '${restore_dir}/state'")
+  rest=('storage:' "  url: '${restore_dir}/storage'" '  snapshot_id: smoke'
+    "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:' '  - name: local'
+    '    transport: local' '    sources:' '      - id: data' '        type: files'
+    "        paths: ['/srv/data']")
+  printf '%s\n' "${head[@]}" "  restore_dir: '${restore_dir}/restore'" "${rest[@]}" \
+    >"${restore_dir}/valid.yaml" || exit 1
+  expect 0 config validate -c "${restore_dir}/valid.yaml"
+  printf '%s\n' "${head[@]}" "  restore_dir: '${restore_dir}/copy/restore'" \
+    "${rest[@]}" >"${restore_dir}/inside.yaml" || exit 1
+  expect 2 config validate -c "${restore_dir}/inside.yaml"
+) || exit 1
 (
   pg_dir="$(mktemp -d -p "${dir}")" || exit 1
   head=('---' 'global:' "  copy_dir: '${pg_dir}/copy'" "  state_dir: '${pg_dir}/state'"
@@ -167,6 +183,15 @@ expect 0 config validate --resolve -c testdata/example.yaml
 ) || exit 1
 expect 0 backup --dry-run -c testdata/example.yaml
 expect 0 init --dry-run -c testdata/example.yaml
+# restore needs --revision and takes no --delete with patterns, repair needs an action:
+# the dry runs with these flags succeed, so the code 2 below comes from the flags.
+expect 0 restore --dry-run -c testdata/example.yaml --revision 1
+expect 0 restore --dry-run -c testdata/example.yaml --revision 1 --delete
+expect 0 restore --dry-run -c testdata/example.yaml --revision 1 -- '+data.txt'
+expect 2 restore --dry-run -c testdata/example.yaml
+expect 2 restore --dry-run -c testdata/example.yaml --revision 1 --delete -- '+data.txt'
+expect 0 repair --dry-run -c testdata/example.yaml --resurrect
+expect 2 repair --dry-run -c testdata/example.yaml
 (
   init_dir="$(mktemp -d -p "${dir}")"
   export MEGA_DOUB_SMOKE_PASSWORD="fake-${init_dir##*.}-password"
