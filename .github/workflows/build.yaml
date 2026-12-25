@@ -1,6 +1,6 @@
 # kics-scan disable=555ab8f9-2001-455e-a077-f2d0f41e2fb9
 # cspell:ignore dependabot doub freebsd gdrive gocache gomodcache jscpd loong mipsle
-# cspell:ignore ncipollo riscv
+# cspell:ignore aio ncipollo riscv sysctl
 ---
 name: build
 on:
@@ -51,6 +51,8 @@ jobs:
             timeout: 15
           - check: mongo
             timeout: 62
+          - check: mysql
+            timeout: 23
           - check: gdrive
             timeout: 25
     steps:
@@ -100,8 +102,14 @@ jobs:
         if: matrix.check == 'go'
         run: scripts/tests/go-checks.sh
       - name: podman
-        if: matrix.check == 'postgres' || matrix.check == 'mongo'
+        if: matrix.check == 'postgres' || matrix.check == 'mongo' ||
+          matrix.check == 'mysql'
         run: sudo scripts/tests/podman.sh
+      # The servers of the mysql stand run without native AIO; the step still shows the
+      # AIO limits of the kernel of the runner in the log before the stand starts.
+      - name: aio limits
+        if: matrix.check == 'mysql'
+        run: sysctl fs.aio-max-nr fs.aio-nr
       - name: binary checks
         if: matrix.check != 'go'
         env:
