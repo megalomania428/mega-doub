@@ -8,6 +8,7 @@
     "mongoconn",
     "mongofsync",
     "mongox",
+    "mysqlconn",
     "oplog",
     "pgbackup",
     "pgbasebackup",
