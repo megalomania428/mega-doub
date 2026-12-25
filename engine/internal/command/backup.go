@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
 	"github.com/megalomania428/mega-doub/internal/project"
@@ -45,8 +46,9 @@ const partialSuffix = ".part"
 // runCommand runs the command name, init, backup or prune, with the storage and returns
 // its exit code. init opens the session with dup.WithInit and storage.threads threads.
 //
-// backup and prune open it with the larger of storage.threads and, when the run prunes,
-// prune.threads threads; backup draws the bar when sr.progress is set.
+// backup and prune open it with the largest of storage.threads, prune.threads when the
+// run prunes and check.threads when backup checks; backup draws the bar when
+// sr.progress is set and notes its start in sr.started for its checks.
 //
 // backup first runs the post hooks of the markers of the earlier runs, see markers.
 // Without targets it then prepares the copy directory and opens the session once. With
@@ -61,8 +63,12 @@ func (sr storageRun) runCommand(ctx context.Context, name string) int {
 		return sr.run(ctx, sr.initialized)
 	}
 	sr.operation = operationOpen
+	sr.started = time.Now()
 	if name == "prune" || c.Prune.Enabled {
 		threads = max(threads, c.Prune.Threads)
+	}
+	if name == operationBackup && c.Check.Enabled {
+		threads = max(threads, c.Check.Threads)
 	}
 	sr.options = []dup.SessionOption{dup.WithThreads(threads)}
 	if name == "prune" {
@@ -347,9 +353,11 @@ func (p *partialFiles) removeFile(root *os.Root, rel string) error {
 
 // backup is the work of the command backup with the open session: it backs up the copy
 // directory with the tag storage.tag and storage.threads threads, logs the record backup
-// completed and then prunes when prune.enabled is set. A failure is reported by failed
-// with the operation backup. A backup that returns its result after ctx is done logs its
-// record and returns the exit code 4 without the prune.
+// completed, then prunes when prune.enabled is set and runs the checks of backup, also
+// after a failed prune. A failure is reported by failed with the operation backup. A
+// backup that returns its result after ctx is done logs its record and returns the exit
+// code 4 without the prune and the checks, and so does a prune stopped by ctx. The exit
+// code of the prune and of the checks is the first of them by worseCode.
 func (sr storageRun) backup(ctx context.Context, session *dup.Session) int {
 	c := sr.loaded.Config
 	result, err := session.Backup(ctx, dup.WithTag(c.Storage.Tag),
@@ -363,13 +371,17 @@ func (sr storageRun) backup(ctx context.Context, session *dup.Session) int {
 		"new_chunks", result.NewChunks, "new_bytes", result.NewBytes,
 		"uploaded_bytes", result.UploadedBytes, "skipped", result.Skipped,
 		"duration", result.Duration.String())...)
-	switch {
-	case ctx.Err() != nil:
+	if ctx.Err() != nil {
 		return model.ExitInterrupted
-	case !c.Prune.Enabled:
-		return model.ExitOK
 	}
-	return sr.prune(ctx, session)
+	code := model.ExitOK
+	if c.Prune.Enabled {
+		code = sr.prune(ctx, session)
+	}
+	if code == model.ExitInterrupted {
+		return code
+	}
+	return worseCode(code, sr.checks(ctx, session, result.Revision))
 }
 
 // prune is the work of the command prune with the open session and the prune of backup:

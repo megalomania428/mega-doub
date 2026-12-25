@@ -151,6 +151,7 @@ func handle(ctx context.Context, deps Deps, inv cli.Invocation, env cli.Env) int
 			run := storageRun{logger: env.Logger, loaded: loaded, resolver: r,
 				newTransport: deps.NewTransport, newSource: deps.NewSource,
 				configureMongo: deps.ConfigureMongo}
+			run.acceptExpensive = inv.Backup.AcceptLargeExpensiveDownloads
 			if !noProgress(inv, loaded.Config) {
 				run.progress = env.Stderr
 			}

@@ -571,13 +571,13 @@ func Test_storageRun_checkRestored(t *testing.T) {
 	}
 }
 
-func Test_writeReport_canceled(t *testing.T) {
+func Test_writeJSON_canceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "report.json")
-	if err := writeReport(ctx, path, &verifyResult{}); !errors.Is(err, context.Canceled) {
-		t.Errorf("writeReport() error = %v, want %v", err, context.Canceled)
+	if err := writeJSON(ctx, path, &verifyResult{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("writeJSON() error = %v, want %v", err, context.Canceled)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

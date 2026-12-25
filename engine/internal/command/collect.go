@@ -202,13 +202,13 @@ func hasMongo(c *config.Config) bool {
 	})
 }
 
-// backup turns the exit code 0 into 1 after a failed source or target or with a marker
-// left: the revision holds the copy directory as it is, and the records of the
+// backup raises the exit code to 1 by worseCode after a failed source or target or with
+// a marker left: the revision holds the copy directory as it is, and the records of the
 // collection and of the recovery tell the causes.
 func (cl *collection) backup(ctx context.Context, session *dup.Session) int {
 	code := cl.sr.backup(ctx, session)
-	if code == model.ExitOK && cl.failed {
-		return model.ExitSource
+	if cl.failed {
+		code = worseCode(code, model.ExitSource)
 	}
 	return cl.markers.exitCode(code)
 }

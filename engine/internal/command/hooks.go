@@ -75,11 +75,11 @@ func (m *markers) walkCode(ctx context.Context, msg string, err error) int {
 	return model.ExitStorage
 }
 
-// exitCode turns the exit code 0 of the backup into 1 when a freeze marker or a marker
-// is left: a freeze or the post hook of a previous run has not been released yet.
+// exitCode raises the exit code of the backup to 1 by worseCode when a freeze marker or
+// a marker is left: a freeze or the post hook of a previous run has not been released.
 func (m *markers) exitCode(code int) int {
-	if code == model.ExitOK && (len(m.frozen) > 0 || len(m.left) > 0) {
-		return model.ExitSource
+	if len(m.frozen) > 0 || len(m.left) > 0 {
+		return worseCode(code, model.ExitSource)
 	}
 	return code
 }

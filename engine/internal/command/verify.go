@@ -99,6 +99,23 @@ type verifyResult struct {
 	cleanupFailed bool
 }
 
+// cleanupError is an error of testRestore without a result after which the directory
+// of the restore is left behind; its text and its chain are those of err.
+type cleanupError struct {
+	err error
+}
+
+func (e *cleanupError) Error() string { return e.err.Error() }
+
+func (e *cleanupError) Unwrap() error { return e.err }
+
+// restoreRevision and removeRestoreDir restore the revision and remove the directory of
+// a test restore; a test replaces them to fail the restore and the removal.
+var (
+	restoreRevision  = (*dup.Session).Restore
+	removeRestoreDir = dump.RemoveAll
+)
+
 // artifactResult is the result of one artifact: ok, failed with the error or skipped
 // with the reason.
 type artifactResult struct {
@@ -180,7 +197,7 @@ func (sr storageRun) verify(ctx context.Context, number int, budget units.Budget
 		if report == "" {
 			return code
 		}
-		if err := writeReport(ctx, report, result); err != nil {
+		if err := writeJSON(ctx, report, result); err != nil {
 			if ctx.Err() != nil {
 				return model.ExitInterrupted
 			}
@@ -205,7 +222,8 @@ func (sr storageRun) verify(ctx context.Context, number int, budget units.Budget
 // artifact failed and artifact skipped tell the failures and the skips; the result
 // tells all of them. A storage without revisions gives errNoRevisions; the errors of
 // the storage, of the restore and of the directory, and ctx.Err() of a cancellation
-// during the checks give no result.
+// during the checks give no result, wrapped in a *cleanupError when the directory of
+// the restore is left behind.
 func (sr storageRun) testRestore(ctx context.Context, session *dup.Session, number int,
 	budget units.Budget) (result *verifyResult, err error) {
 	start := time.Now()
@@ -264,16 +282,18 @@ func (sr storageRun) testRestore(ctx context.Context, session *dup.Session, numb
 		return nil, err
 	}
 	defer func() {
-		if rmErr := dump.RemoveAll(dir); rmErr != nil {
+		if rmErr := removeRestoreDir(dir); rmErr != nil {
 			sr.logger.Error(msgCleanupFailed, "dir", dir, "error", rmErr.Error())
 			if result != nil {
 				result.cleanupFailed = true
 				result.Warnings = append(result.Warnings,
 					msgCleanupFailed+": "+rmErr.Error())
+			} else if err != nil {
+				err = &cleanupError{err: err}
 			}
 		}
 	}()
-	restored, err := session.Restore(ctx, rev.Number, dir,
+	restored, err := restoreRevision(session, ctx, rev.Number, dir,
 		dup.WithPatterns(sel.patterns()...), dup.WithIgnoreOwner(true),
 		dup.WithPersist(true), dup.WithRestoreThreads(sr.loaded.Config.Storage.Threads))
 	if err != nil && !errors.Is(err, dup.ErrFilesNotRestored) {
@@ -738,12 +758,12 @@ func (r *verifyResult) attrs() []any {
 		"duration_ms", r.DurationMS}
 }
 
-// writeReport writes result as JSON to path through a temporary file with the mode 0600
+// writeJSON writes value as JSON to path through a temporary file with the mode 0600
 // in the directory of path, which has to exist, replaces a file at path and syncs the
 // directory. A cancellation of ctx before the replacement leaves path as it is and
 // gives ctx.Err().
-func writeReport(ctx context.Context, path string, result *verifyResult) error {
-	data, err := json.MarshalIndent(result, "", "  ")
+func writeJSON(ctx context.Context, path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}

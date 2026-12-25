@@ -245,7 +245,9 @@ func Test_handle_backupCollect(t *testing.T) {
 				records := append(s.started(t, "backup"),
 					collectedRecords(t, "local", []string{"part"}, []string{"a.txt"})...)
 				return append(records, `level=INFO msg="partial files removed" count=1`,
-					s.backupRecord(t, 1))
+					s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport local local 3 7", "source part+",
 				"open"},
@@ -272,7 +274,9 @@ func Test_handle_backupCollect(t *testing.T) {
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(append([]string{noTargets}, s.started(t, "backup")...),
-					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1))
+					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents:   []string{"open"},
 			wantRevision: true,
@@ -287,7 +291,9 @@ func Test_handle_backupCollect(t *testing.T) {
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(s.started(t, "backup"), collectionStarted,
 					sourceCompleted("local", "data"), failedBad,
-					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1))
+					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport local local 2 8", "source data",
 				"source bad", "open"},
@@ -304,7 +310,9 @@ func Test_handle_backupCollect(t *testing.T) {
 				return append(s.started(t, "backup"), collectionStarted,
 					sourceCompleted("local", "data"),
 					`level=ERROR msg="source failed" target=local source=bad error=\*\*\*`,
-					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1))
+					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport local local 2 8", "source data",
 				"source bad", "open"},
@@ -322,7 +330,9 @@ func Test_handle_backupCollect(t *testing.T) {
 				return append(append([]string{noSources}, s.started(t, "backup")...),
 					`level=INFO msg="collection started" run_id=\S+ targets=2`,
 					sourceCompleted("good", "data"), collectionCompleted(1, 0, 0, 0),
-					s.backupRecord(t, 1))
+					s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport good local 3 7", "source data",
 				"transport bare local 3 7", "open"},
@@ -345,7 +355,9 @@ func Test_handle_backupCollect(t *testing.T) {
 					sourceCompleted("good", "data"),
 					`level=ERROR msg="target failed" target=bare `+
 						`error="create the transport: fake-failure"`,
-					collectionCompleted(1, 0, 0, 0), s.backupRecord(t, 1))
+					collectionCompleted(1, 0, 0, 0), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport good local 3 7", "source data",
 				"transport bare local 3 7", "open"},
@@ -381,7 +393,9 @@ func Test_handle_backupCollect(t *testing.T) {
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(s.started(t, "backup"), collectionStarted,
 					sourceCompleted("local", "data"), failedBad,
-					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1), prunePattern)
+					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1), prunePattern,
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport local local 2 8", "source data",
 				"source bad", "open"},
@@ -432,7 +446,9 @@ func Test_handle_backupCollect(t *testing.T) {
 					sourceCompleted("good", "data"),
 					`level=ERROR msg="target failed" target=broken `+
 						`error="create the transport: fake-failure"`,
-					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1))
+					collectionCompleted(2, 1, 0, 0), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport good local 3 7",
 				"source data", "transport broken local 3 7", "open"},
@@ -450,7 +466,9 @@ func Test_handle_backupCollect(t *testing.T) {
 					sourceCompleted("local", "data"),
 					`level=WARN msg="source skipped" target=local source=off `+
 						`reason=fake-reason`,
-					collectionCompleted(2, 0, 1, 0), s.backupRecord(t, 1))
+					collectionCompleted(2, 0, 1, 0), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport local local 2 8", "source data",
 				"source off", "open"},
@@ -468,7 +486,9 @@ func Test_handle_backupCollect(t *testing.T) {
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(append(s.started(t, "backup"),
 					collectedRecords(t, "remote", []string{"data"}, nil)...),
-					s.backupRecord(t, 1))
+					s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantEvents: []string{"open", "transport remote ssh 4 6", "source data",
 				"open"},

@@ -72,15 +72,21 @@ func (r checkRequest) attrs(c *config.Config) []any {
 func (r checkRequest) level() string {
 	switch {
 	case r.Files:
-		return "files"
+		return levelFiles
 	case r.Chunks:
-		return "chunks"
+		return levelChunks
 	}
 	return "presence"
 }
 
 func (r checkRequest) counts(result *dup.CheckResult) []any {
-	return []any{"check_level", r.level(), "revisions", result.Revisions,
+	return checkCounts(r.level(), result)
+}
+
+// checkCounts returns the fields of the records check completed and check failed of
+// the level with the counts of result.
+func checkCounts(level string, result *dup.CheckResult) []any {
+	return []any{"check_level", level, "revisions", result.Revisions,
 		"missing_chunks", result.MissingChunks,
 		"corrupted_chunks", result.CorruptedChunks,
 		"empty_chunks", result.EmptyChunks, "corrupted_files", result.CorruptedFiles,

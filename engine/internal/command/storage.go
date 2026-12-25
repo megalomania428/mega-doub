@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/megalomania428/mega-doub/engine/pkg/dup"
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -64,15 +65,22 @@ type storageRun struct {
 	newTransport   TransportFactory
 	newSource      source.Builder
 	configureMongo func(*slog.Logger)
+	// acceptExpensive is the flag --accept-large-expensive-downloads of backup, which
+	// lets its checks run the expensive levels, and started is the start of the command
+	// backup, the time of the successes of its checks in check.json.
+	acceptExpensive bool
+	started         time.Time
 }
 
 // stepFailure is a failed step of a run with the storage: the operation of the record,
-// the error and the open session of the step, nil for the opening of the session; the
+// the error, the open session of the step, nil for the opening of the session, and the
+// field check_level of a level of the checks of backup, empty for other steps; the
 // secrets of the session are replaced with *** in the text of the error.
 type stepFailure struct {
 	operation string
 	err       error
 	session   *dup.Session
+	level     string
 }
 
 // run runs work with the open session of the storage under the run lock, without it for
@@ -183,8 +191,9 @@ func (sr storageRun) sessionOptions(ctx context.Context) ([]dup.SessionOption, e
 // exit code 4 without a record: timeLimit.run or cli.Execute report the stop. Any other
 // error, also one that tells context.DeadlineExceeded while ctx is not done, such as a
 // timeout of one attempt, is the record storage operation failed with the fields
-// operation, id, the log ID of duplicacy when the error holds a *dup.Error, and error,
-// the full text of the error with the secrets replaced with ***, and the exit code 3. An
+// operation, check_level when the step has a level, id, the log ID of duplicacy when
+// the error holds a *dup.Error, and error, the full text of the error with the secrets
+// replaced with ***, and the exit code 3. An
 // error that is dup.ErrRevisionNotFound is the record revision not found with the same
 // fields and the exit code 2, and so is the record restore refused for an error that is
 // dup.ErrForbiddenDir or dup.ErrDirNotEmpty.
@@ -198,6 +207,9 @@ func (sr storageRun) failed(ctx context.Context, f stepFailure) int {
 		text = f.session.ErrorText(f.err)
 	}
 	attrs := []any{"operation", f.operation}
+	if f.level != "" {
+		attrs = append(attrs, "check_level", f.level)
+	}
 	if e, ok := errors.AsType[*dup.Error](f.err); ok {
 		attrs = append(attrs, "id", e.LogID)
 	}

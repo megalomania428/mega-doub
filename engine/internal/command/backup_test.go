@@ -187,7 +187,9 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantConfig: true,
 		},
@@ -202,7 +204,9 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 2), s.pruneRecord(t))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 2), s.pruneRecord(t),
+					levelCompleted(levelAfterBackup, 1),
+					levelSkipped(levelAllRevisions))
 			},
 			wantConfig: true,
 		},
@@ -216,7 +220,9 @@ func Test_handle_backup(t *testing.T) {
 			},
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
-				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1), s.pruneRecord(t))
+				return append(s.backupStarted(t, "a.txt"), s.backupRecord(t, 1), s.pruneRecord(t),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantConfig: true,
 		},
@@ -328,7 +334,9 @@ func Test_handle_backup(t *testing.T) {
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(s.backupStarted(t, "F.PART", "a.part", "a.txt", "link.part",
 					"sub"), `level=INFO msg="partial files removed" count=3`,
-					s.backupRecord(t, 1))
+					s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantConfig: true,
 			check: func(t *testing.T, s *initSetup) {
@@ -363,7 +371,9 @@ func Test_handle_backup(t *testing.T) {
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(s.backupStarted(t, "a.txt", "x.part"),
-					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1))
+					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantConfig: true,
 			check: func(t *testing.T, s *initSetup) {
@@ -404,7 +414,9 @@ func Test_handle_backup(t *testing.T) {
 			want: model.ExitOK,
 			wantRecords: func(t *testing.T, s *initSetup) []string {
 				return append(s.backupStarted(t, "a.txt", "x.part"),
-					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1))
+					`level=INFO msg="partial files removed" count=1`, s.backupRecord(t, 1),
+					levelCompleted(levelAfterBackup, 1),
+					levelCompleted(levelAllRevisions, 1))
 			},
 			wantConfig: true,
 			check: func(t *testing.T, s *initSetup) {
