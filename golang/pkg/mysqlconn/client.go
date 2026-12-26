@@ -45,16 +45,22 @@ func Output(log *slog.Logger, level slog.Level, program, stream string,
 	return dbconn.Output(log, level, outputMsg, program, stream, extra...)
 }
 
-// programClient is the Client that runs mysql or mariadb by the family at the place.
-type programClient struct {
-	place   *Place
-	program string
+// queryFunc runs a query and returns the values of the only column of its rows.
+type queryFunc func(ctx context.Context, query string) ([]string, error)
+
+// queryClient is the Client of a place over the query of the program or of the driver;
+// explain adds to the error of the query of the version what the client knows about it,
+// nil keeps the error.
+type queryClient struct {
+	query   queryFunc
+	explain func(ctx context.Context, err error) error
 	server  *dbconn.Version[Version]
 }
 
-// newProgramClient returns the client of the place.
-func newProgramClient(p *Place) *programClient {
-	c := &programClient{place: p, program: clientProgram(p.family)}
+// newQueryClient returns the client of the place over query and explain.
+func newQueryClient(p *Place, query queryFunc,
+	explain func(ctx context.Context, err error) error) *queryClient {
+	c := &queryClient{query: query, explain: explain}
 	c.server = dbconn.NewVersion(dbconn.Server[Version]{
 		Query: c.version,
 		Record: func(v Version) {
@@ -64,6 +70,27 @@ func newProgramClient(p *Place) *programClient {
 		Check: func(v Version) error { return checkServer(v, p.family) },
 	})
 	return c
+}
+
+// newProgramClient returns the client of the place that runs mysql or mariadb by the
+// family.
+func newProgramClient(p *Place) *queryClient {
+	program := clientProgram(p.family)
+	query := func(ctx context.Context, query string) ([]string, error) {
+		cmd, err := p.Command(ctx, program, append(p.familyOptions(),
+			WithArgs(queryArgs(query)...))...)
+		if err != nil {
+			return nil, err
+		}
+		out, err := p.Lines(ctx, cmd, dbconn.Record{Msg: outputMsg, Program: program})
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	return newQueryClient(p, query, func(ctx context.Context, err error) error {
+		return p.programError(ctx, program, err)
+	})
 }
 
 // clientProgram returns the client program of the family: the images of MariaDB 11
@@ -76,12 +103,12 @@ func clientProgram(f Family) string {
 }
 
 // Version returns the kept version or queries it once, as Client says.
-func (c *programClient) Version(ctx context.Context) (Version, error) {
+func (c *queryClient) Version(ctx context.Context) (Version, error) {
 	return c.server.Get(ctx)
 }
 
 // Databases lists the schemas of a supported server, see Client.
-func (c *programClient) Databases(ctx context.Context) ([]string, error) {
+func (c *queryClient) Databases(ctx context.Context) ([]string, error) {
 	if _, err := c.server.Get(ctx); err != nil {
 		return nil, err
 	}
@@ -101,11 +128,13 @@ func (c *programClient) Databases(ctx context.Context) ([]string, error) {
 }
 
 // version queries VERSION().
-func (c *programClient) version(ctx context.Context) (Version, error) {
+func (c *queryClient) version(ctx context.Context) (Version, error) {
 	out, err := c.query(ctx, versionQuery)
 	if err != nil {
-		return Version{}, fmt.Errorf("query server version: %w",
-			c.place.programError(ctx, c.program, err))
+		if c.explain != nil {
+			err = c.explain(ctx, err)
+		}
+		return Version{}, fmt.Errorf("query server version: %w", err)
 	}
 	if len(out) != 1 {
 		return Version{}, fmt.Errorf("query server version: unexpected output %q", out)
@@ -115,21 +144,6 @@ func (c *programClient) version(ctx context.Context) (Version, error) {
 		return Version{}, fmt.Errorf("query server version: %w", err)
 	}
 	return v, nil
-}
-
-// query runs the program with the arguments of queryArgs and returns the lines of its
-// stdout.
-func (c *programClient) query(ctx context.Context, query string) ([]string, error) {
-	cmd, err := c.place.Command(ctx, c.program, append(c.place.familyOptions(),
-		WithArgs(queryArgs(query)...))...)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.place.Lines(ctx, cmd, dbconn.Record{Msg: outputMsg, Program: c.program})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // queryArgs returns the arguments of the query in batch mode without the names of the

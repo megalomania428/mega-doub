@@ -108,10 +108,11 @@ func outputLines(t *testing.T, rec *logRecorder, program, stream, level string) 
 }
 
 // dialTransport is the transport of the target in the tests: it runs programs locally,
-// records every Dial and connects it to the unix socket server.
+// records every Dial and connects it to the unix socket server, or fails it with err.
 type dialTransport struct {
 	transport.Transport
 	server string
+	err    error
 	mu     sync.Mutex
 	dials  [][2]string
 }
@@ -122,6 +123,9 @@ func (d *dialTransport) Dial(ctx context.Context, network,
 	d.mu.Lock()
 	d.dials = append(d.dials, [2]string{network, address})
 	d.mu.Unlock()
+	if d.err != nil {
+		return nil, d.err
+	}
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, "unix", d.server)
 }
@@ -179,10 +183,18 @@ func TestConfig_Open(t *testing.T) {
 			wantErr: `unknown family "percona"`,
 		},
 		{
-			name:    "driver client",
-			c:       mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver)},
-			family:  mysqlconn.FamilyMySQL,
-			wantErr: "driver client is not implemented",
+			name:   "driver client",
+			c:      mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver)},
+			family: mysqlconn.FamilyMySQL,
+		},
+		{
+			name: "driver client with run_on local",
+			c: mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver),
+				RunOn: ptr(mysqlconn.RunOnLocal)},
+			family:      mysqlconn.FamilyMariaDB,
+			wantLocal:   true,
+			wantNetwork: "unix",
+			wantDials:   [][2]string{{"unix", mysqlconn.DefaultHost}},
 		},
 		{
 			name:        "no transport",

@@ -193,6 +193,8 @@ func TestConfig_Validate(t *testing.T) {
 func TestConfig_Warnings(t *testing.T) {
 	warning := []config.Problem{{Path: "defaults_file",
 		Message: "driver client does not read defaults_file"}}
+	runAs := []config.Problem{{Path: "client",
+		Message: "driver client cannot use run_as without password"}}
 	tests := []struct {
 		name string
 		c    mysqlconn.Config
@@ -216,6 +218,26 @@ func TestConfig_Warnings(t *testing.T) {
 		{
 			name: "mysql with defaults_file",
 			c:    mysqlconn.Config{Client: ptr("mysql"), DefaultsFile: ptr("/root/.my.cnf")},
+		},
+		{
+			name: "driver with run_as without password",
+			c:    mysqlconn.Config{Client: ptr("driver"), RunAs: ptr("mysql")},
+			want: runAs,
+		},
+		{
+			name: "driver with run_as and password",
+			c: mysqlconn.Config{Client: ptr("driver"), RunAs: ptr("mysql"),
+				Password: "test:pw"},
+		},
+		{
+			name: "driver with defaults_file and run_as",
+			c: mysqlconn.Config{Client: ptr("driver"), DefaultsFile: ptr("/root/.my.cnf"),
+				RunAs: ptr("mysql")},
+			want: append(append([]config.Problem(nil), warning...), runAs...),
+		},
+		{
+			name: "mysql with run_as without password",
+			c:    mysqlconn.Config{Client: ptr("mysql"), RunAs: ptr("mysql")},
 		},
 	}
 	for _, tt := range tests {

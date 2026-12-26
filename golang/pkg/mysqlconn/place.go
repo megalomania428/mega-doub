@@ -18,14 +18,12 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
 
-// Errors of Open.
-var (
-	errNoFamily = errors.New("family is required")
-	errDriver   = errors.New("driver client is not implemented")
-)
+// errNoFamily is the error of Open without WithFamily.
+var errNoFamily = errors.New("family is required")
 
 // WithTransport sets the transport of the target, which Open needs: the programs run on
-// it with run_on: target, and with run_on: local the tunnel dials the server through it.
+// it with run_on: target, with run_on: local the tunnel dials the server through it, and
+// the client driver dials the server through it with any run_on.
 func WithTransport(tr transport.Transport) Option {
 	return func(o *options) { o.target = tr }
 }
@@ -73,9 +71,6 @@ func (c Config) Open(ctx context.Context, opts ...Option) (*Place, error) {
 		return nil, fmt.Errorf("unknown family %q", o.family)
 	}
 	e := c.Effective()
-	if *e.Client == ClientDriver {
-		return nil, errDriver
-	}
 	var tunnel dbconn.Option
 	if *e.RunOn == RunOnLocal {
 		network, address := serverAddress(*e.Host, *e.Port)
@@ -98,7 +93,11 @@ func (c Config) Open(ctx context.Context, opts ...Option) (*Place, error) {
 		_ = base.Close()
 		return nil, err
 	}
-	p.client = newProgramClient(p)
+	if *e.Client == ClientDriver {
+		p.client = newDriverClient(p, o.target)
+	} else {
+		p.client = newProgramClient(p)
+	}
 	return p, nil
 }
 
