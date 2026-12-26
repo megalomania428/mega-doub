@@ -24,6 +24,9 @@
 /golang/pkg/artifact/testdata/plain-cut.sql
 /golang/pkg/artifact/testdata/plain.sql
 /golang/pkg/artifact/testdata/tree/file.txt
+/golang/pkg/xbstream/testdata/mariadb-10.11.stream
+/golang/pkg/xbstream/testdata/mariadb-11.8.stream
+/golang/pkg/xbstream/testdata/percona-8.4.stream
 /engine/pkg/artifact/mongo/testdata/bson-cut/items.bson
 /engine/pkg/artifact/mongo/testdata/bson-cut/items.metadata.json
 /engine/pkg/artifact/mongo/testdata/bson-good/items.bson

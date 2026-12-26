@@ -1,4 +1,4 @@
-// cspell:ignore pgconn PGHOST PGPORT pgx psql
+// cspell:ignore dbconn pgconn PGHOST PGPORT pgx psql
 
 // Package pgconn is documented in pgconn.go.
 package pgconn
@@ -6,22 +6,20 @@ package pgconn
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"path"
 	"strconv"
 	"strings"
 
+	"github.com/megalomania428/mega-doub/pkg/dbconn"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
 
-// Errors of Open and PgxConfig.
-var (
-	errNoTransport      = errors.New("transport is required")
-	errNoLocalTransport = errors.New("local transport is required for run_on: local")
-)
+// errNoTransport is the error of PgxConfig without WithTransport; Open returns the same
+// text from dbconn.Open.
+var errNoTransport = errors.New("transport is required")
 
 // WithTransport sets the transport of the target. Open runs the programs on it with
 // run_on: target and dials the server through it with run_on: local; the client pgx and
@@ -47,6 +45,7 @@ func WithLogger(l *slog.Logger) Option {
 // of the target. The transports belong to the caller: Close does not close them.
 type Place struct {
 	cfg     Config
+	base    *dbconn.Place
 	run     transport.Transport
 	secrets secret.Resolver
 	log     *slog.Logger
@@ -64,32 +63,24 @@ type Place struct {
 // place. WithSecrets sets the resolver of password and WithLogger the logger.
 func (c Config) Open(ctx context.Context, opts ...Option) (*Place, error) {
 	o := newOptions(opts)
-	if o.target == nil {
-		return nil, errNoTransport
-	}
-	log := o.logger
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
 	e := c.Effective()
-	p := &Place{cfg: c, run: o.target, secrets: o.secrets, log: log, port: *e.Port}
+	baseOpts := []dbconn.Option{dbconn.WithTransport(o.target),
+		dbconn.WithLocalTransport(o.local), dbconn.WithLogger(o.logger)}
 	if *e.RunOn == RunOnLocal {
-		if o.local == nil {
-			return nil, errNoLocalTransport
-		}
 		network, address := serverAddress(*e.Host, *e.Port)
-		tunnel, err := transport.OpenTunnel(ctx, o.target, network, address,
-			transport.WithSocketName(socketName(*e.Port)),
-			transport.WithTunnelLogger(log))
-		if err != nil {
-			return nil, fmt.Errorf("open tunnel: %w", err)
-		}
-		p.run, p.tunnel = o.local, tunnel
+		baseOpts = append(baseOpts, dbconn.WithTunnel(network, address,
+			transport.WithSocketName(socketName(*e.Port))))
 	}
-	p.client = newVersionClient(&psqlClient{place: p}, log)
+	base, err := dbconn.Open(ctx, baseOpts...)
+	if err != nil {
+		return nil, err
+	}
+	p := &Place{cfg: c, base: base, run: base.Transport(), secrets: o.secrets,
+		log: base.Logger(), tunnel: base.Tunnel(), port: *e.Port}
+	p.client = newVersionClient(&psqlClient{place: p}, p.log)
 	if *e.Client == ClientPgx {
 		p.client = newVersionClient(
-			&pgxClient{cfg: c, target: o.target, secrets: o.secrets}, log)
+			&pgxClient{cfg: c, target: o.target, secrets: o.secrets}, p.log)
 	}
 	return p, nil
 }
@@ -119,10 +110,7 @@ func (p *Place) Client() Client {
 // Close closes the tunnel of run_on: local and returns its error; a repeated call
 // returns the same result. Without a tunnel it does nothing.
 func (p *Place) Close() error {
-	if p.tunnel == nil {
-		return nil
-	}
-	return p.tunnel.Close()
+	return p.base.Close()
 }
 
 // serverAddress returns the network and the address of the server on the side of the

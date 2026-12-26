@@ -457,3 +457,10 @@ func TestPlace_Close(t *testing.T) {
 		})
 	}
 }
+
+func TestPlace_Close_zero(t *testing.T) {
+	var p pgconn.Place
+	if err := p.Close(); err != nil {
+		t.Errorf("Close() of the zero place = %v, want nil", err)
+	}
+}

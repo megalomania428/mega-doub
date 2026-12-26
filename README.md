@@ -100,7 +100,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 - to release a version, tag `master` and push the tag:
 
   ```bash
-  git checkout master && git pull; TAG4REL='v0.0.6'
+  git checkout master && git pull; TAG4REL='v0.0.7'
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
@@ -295,10 +295,11 @@ A test that dies also leaves its directories in its temporary directory: the dat
 The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks.sh` run the tests `TestMongo.*` and `Test_.*` on a stand of MongoDB servers in rootless podman; `all` includes it. The helpers are in `engine/integration/mongo*.go`.
 
 - `MEGA_DOUB_IT_MONGO_VERSIONS` – the versions of the servers as `major.minor`, separated by spaces, `7.0 8.0` by default; CI uses the defaults.
-  - Every version gets its own servers; `TestMongoDumps`, `TestMongoRemote` and `TestMongoFreezeIT` run the versions in parallel.
-- The image is `mirror.gcr.io/library/mongo` with the version as its tag. A server is a replica set of one member, with two exceptions:
+  - Every version gets its own servers; `TestMongoDumps`, `TestMongoAdmin`, `TestMongoRemote` and `TestMongoFreezeIT` run the versions in parallel.
+- The image is `mirror.gcr.io/library/mongo` with the version as its tag. A server is a replica set of one member, with three exceptions:
   - the server of `TestMongoArchive_oplogErrors` has no replica set;
-  - `TestMongoRemote` also starts a replica set of three members and clean servers without a replica set for the restores of the oplog.
+  - `TestMongoRemote` also starts a replica set of three members and clean servers without a replica set for the restores of the oplog;
+  - `TestMongoAdmin` also starts clean servers without a replica set for the restores of the copies.
 - `TestMongoStand` checks the stand itself: the containers are named `mega-doub-it-mongo<version>-…` and carry the label `mega-doub-it`, and a test removes them when it ends.
 - `TMPDIR` is mounted read-only into every server container except that of `TestMongoArchive_oplogErrors`.
   - The client container of `TestMongoRemote` mounts the directory of its scenario inside `TMPDIR` for writing and the binary read-only.
@@ -314,6 +315,9 @@ The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks
   - It restores the revision with the patched duplicacy CLI (`MEGA_DOUB_IT_PATCHED`), loads the copies with `mongorestore` and `mongoimport` of the server into new databases and compares them with the source.
   - A second `backup` without changes of the data must give the same files, the archive included.
   - One database has an encoded name, so the load checks the restore of an encoded directory, see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy).
+- `TestMongoAdmin` backs up `admin` with the default `databases_exclude` into a directory and into an archive and loads each copy with `mongorestore` into a clean server and into a new server of the stand.
+  - The users and roles equal the source; on the new server the restored user logs in, writes its database and cannot write another.
+  - A user without the action `listDatabases` fails `admin` and its sources: in directories, `bson` and `json`, the other databases are written, an archive fails as a whole; the backup exits with code `1`.
 - `TestMongoRemote` backs up the same three forms with `through: tunnel` over the SSH server of the tests.
   - mega-doub runs in a separate podman container that reaches only the SSH port: a direct connection to any database port fails.
   - With only the primary in `hosts`, `replica_set` and `read_preference: secondary`, the profiler of the replica set of three members shows the read of the collection on a secondary.
@@ -1149,7 +1153,7 @@ From a `uri` the tools take the parameters as mongo-tools does: `compressors` an
 
 ### Items of a MongoDB dump
 
-- `databases_include`, `databases_exclude` – lists of regular expressions on the whole name of a database. All databases are included by default; `databases_exclude` is `local`, `config`, `admin` by default.
+- `databases_include`, `databases_exclude` – lists of regular expressions on the whole name of a database. All databases are included by default; `databases_exclude` is `local` and `config` by default.
 - `collections_include`, `collections_exclude` – lists of regular expressions on the whole name of a collection, without the database. All collections are included by default, none excluded.
 - mongodump skips the system collections itself, so the source has no exclusion of `system.*` of its own; `system.js` of a regular database is dumped.
 - Views are kept as their definition without data, a time series collection as its buckets, and an empty collection as an empty `.bson` file.
@@ -1161,6 +1165,18 @@ The collections skipped at the start of the run are logged as `source item skipp
 - A collection dropped during the dump is a warning, or an empty or complete file, or a failed database, depending on the moment: a selected collection without files fails the database while the server still lists it.
 - `parallel_collections` – the collections of a database dumped at the same time, `4` by default, at least `1`; it applies only to the directory form.
 - `timeout` – the limit of the whole run of the source, `4h` by default, above zero; after it the source fails with `timeout <value> exceeded`.
+
+### MongoDB users and roles
+
+The database `admin` with the users and the roles goes into the copy by default: mongodump writes `system.users`, `system.roles` and `system.version` and skips only `system.keys`. `local` and `config` hold the data of the node and stay out.
+
+The selection applies to `admin` as to any database. `databases_include` without `admin` or `admin` in `databases_exclude` keep the users out of the copy; collection keys that leave out any of `system.users`, `system.roles` and `system.version` give a partial copy of them or none, which this section does not cover. The items below hold when the selection takes `admin` with all three collections.
+
+- The role `backup` reads all of it. A user who cannot read the users and roles fails `admin` and the source on every run; a copy in a directory, `bson` or `json`, still writes the other selected databases, and the backup exits with code `1` when it wrote at least one of them; with `archive: true` the archive fails as a whole and nothing is published.
+- A user without the action `listDatabases` gets only the databases on which it holds a privilege, such as `find` or `insert`. When `admin` is missing from them, it fails with `listDatabases did not return the database`, with the same result as above. When the collections of every other database are listed and none of them is selected, the source fails with `no items selected`, as with `admin` left out; a database whose collections cannot be listed fails with `admin`.
+  - With `oplog` this check is off, and such a user may get a copy without the users and roles.
+- To leave the users and roles out, set `databases_exclude: [local, config, admin]`.
+- `format: json` writes `admin/system.users.json` with the password hashes, but `mongoimport` refuses `system.*` collections, so a json copy does not restore the users. Use `bson` or leave `admin` out.
 
 ### Formats and layout
 
@@ -1218,6 +1234,10 @@ Leave the database out of the path of `<uri>` and name the authentication databa
   - Without `oplog` the source writes the prelude in the order of the database and the collection, so its order no longer changes between runs.
   - On the stand of the tests an unchanged server gives the same file; this is no guarantee for every server.
   - With `oplog: true` mongodump writes them in its own order, and the archive differs from run to run.
+- Users and roles: a `bson` copy with `system.users`, `system.roles` and `system.version` of `admin` restores them without extra options and merges them into those of the server.
+  - A user that the server already has keeps the password of the server.
+  - `--drop` replaces all users and roles of the server with those of the copy, including the administrator who runs the restore.
+  - Do not exclude `admin.system.version`: `mongorestore` takes the version of the authorization schema from it, and without it the restore of the users fails.
 - A copy with `oplog: true`: add `--oplogReplay`; for the directory form point `--dir` at the source directory that holds `oplog.bson`.
   - `--db` is not allowed with `--oplogReplay`, so first rename every encoded directory to the real name of its database.
 - `format: json`: `mongoimport --uri '<uri>' --db <db> --collection <c> --file <file>`, one call per file.

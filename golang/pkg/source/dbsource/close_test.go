@@ -1,6 +1,6 @@
-// cspell:ignore pgsource
+// cspell:ignore dbsource
 
-package pgsource
+package dbsource
 
 import (
 	"errors"

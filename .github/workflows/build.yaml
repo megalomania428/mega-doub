@@ -1,6 +1,6 @@
 # kics-scan disable=555ab8f9-2001-455e-a077-f2d0f41e2fb9
 # cspell:ignore dependabot doub freebsd gdrive gocache gomodcache jscpd loong mipsle
-# cspell:ignore ncipollo riscv
+# cspell:ignore aio apparmor journalctl mariadbd mysqld ncipollo riscv sysctl
 ---
 name: build
 on:
@@ -51,6 +51,8 @@ jobs:
             timeout: 15
           - check: mongo
             timeout: 62
+          - check: mysql
+            timeout: 23
           - check: gdrive
             timeout: 25
     steps:
@@ -100,8 +102,21 @@ jobs:
         if: matrix.check == 'go'
         run: scripts/tests/go-checks.sh
       - name: podman
-        if: matrix.check == 'postgres' || matrix.check == 'mongo'
+        if: matrix.check == 'postgres' || matrix.check == 'mongo' ||
+          matrix.check == 'mysql'
         run: sudo scripts/tests/podman.sh
+      # The servers of the mysql stand run without native AIO; the step still shows the
+      # AIO limits of the kernel of the runner in the log before the stand starts.
+      - name: aio limits
+        if: matrix.check == 'mysql'
+        run: sysctl fs.aio-max-nr fs.aio-nr
+      # An AppArmor profile of the host for /usr/sbin/mysqld, such as the one of the
+      # package mysql-server of the runner image, confines a server that runs the
+      # program by this path; the stand runs a copy, and the step shows the profiles.
+      - name: apparmor profiles
+        if: matrix.check == 'mysql'
+        run: sudo aa-status 2>&1 | grep -E 'mysqld|mariadbd' ||
+          echo 'no mysqld or mariadbd profiles'
       - name: binary checks
         if: matrix.check != 'go'
         env:
@@ -111,6 +126,12 @@ jobs:
           MEGA_DOUB_IT_GCD_DRIVE: ${{ matrix.check == 'gdrive' &&
             secrets.MEGA_DOUB_IT_GCD_DRIVE || '' }}
         run: scripts/tests/binary-checks.sh "${CHECK}"
+      # The denials of AppArmor in the log of the kernel after failed checks; the kernel
+      # limits their rate, so the tail can miss some.
+      - name: apparmor denials
+        if: failure() && matrix.check == 'mysql'
+        run: |
+          sudo journalctl -k --no-pager | grep 'apparmor="DENIED"' | tail -n 40 || true
       # Only the Go checks save the modules: they download the most of them.
       - name: save go modules
         if: github.ref_type != 'tag' && matrix.check == 'go' &&

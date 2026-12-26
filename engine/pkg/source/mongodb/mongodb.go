@@ -43,8 +43,8 @@ const (
 )
 
 // defaultDatabasesExclude are the databases that the source skips without
-// databases_exclude, unless oplog is true.
-var defaultDatabasesExclude = []string{"local", "config", "admin"}
+// databases_exclude, unless oplog is true: admin with the users and roles is dumped.
+var defaultDatabasesExclude = []string{"local", "config"}
 
 // Config is the configuration of a mongodb source. A nil pointer or list means that the
 // key is absent or null, and the default applies; an empty list is kept as a value.
@@ -54,9 +54,8 @@ type Config struct {
 	// DatabasesInclude are the regular expressions of the databases to dump, all
 	// databases by default; an expression matches the whole name.
 	DatabasesInclude []string `yaml:"databases_include,omitempty"`
-	// DatabasesExclude are the regular expressions of the databases to skip, local,
-	// config and admin by default, none with oplog true; an expression matches the
-	// whole name.
+	// DatabasesExclude are the regular expressions of the databases to skip, local and
+	// config by default, none with oplog true; an expression matches the whole name.
 	DatabasesExclude []string `yaml:"databases_exclude,omitempty"`
 	// CollectionsInclude are the regular expressions of the collections to dump in every
 	// selected database, all collections by default; an expression matches the whole

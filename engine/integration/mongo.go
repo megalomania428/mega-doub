@@ -19,7 +19,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,10 +73,6 @@ const (
 
 // mongoVersionsVar is the variable with the versions of the servers of the stand.
 var mongoVersionsVar = project.EnvPrefix + "IT_MONGO_VERSIONS"
-
-// mongoVersionPattern is a version of a server: the major and the minor version, decimal
-// numbers without leading zeros.
-var mongoVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // mongoKeyScript writes a new random key of the replica set into mongoKeyFile, readable
 // only by its owner, and runs the entrypoint of the image with the arguments of the
@@ -596,41 +591,14 @@ func (m *mongoServer) discard() error {
 // once if the test has failed. A failed removal fails the test; the next call retries.
 func (m *mongoServer) remove(t *testing.T) {
 	t.Helper()
-	if m.removed {
-		return
-	}
-	if t.Failed() && !m.logged {
-		m.logged = true
-		t.Logf("end of the log of %s:\n%s", m.name, m.logs())
-	}
-	if err := m.discard(); err != nil {
-		t.Errorf("%v", err)
-	}
+	removeLogged(t, m.name, m.removed, &m.logged, m.logs, m.discard)
 }
 
 // parseMongoVersions returns the versions of a list separated by white space, each a
 // major and a minor version such as 7.0; a major version under mongoMinMajor, a
 // repeated version and an empty list are errors.
 func parseMongoVersions(list string) ([]string, error) {
-	var versions []string
-	for field := range strings.FieldsSeq(list) {
-		match := mongoVersionPattern.FindStringSubmatch(field)
-		if match == nil {
-			return nil, fmt.Errorf("version %q is not <major>.<minor> of decimal numbers "+
-				"without leading zeros", field)
-		}
-		if major, err := strconv.Atoi(match[1]); err != nil || major < mongoMinMajor {
-			return nil, fmt.Errorf("version %q is older than %d.0", field, mongoMinMajor)
-		}
-		if slices.Contains(versions, field) {
-			return nil, fmt.Errorf("version %q is repeated", field)
-		}
-		versions = append(versions, field)
-	}
-	if len(versions) == 0 {
-		return nil, errors.New("no versions")
-	}
-	return versions, nil
+	return parseMinorVersions(list, mongoMinMajor, 0)
 }
 
 // readMongoReply reads one message of the wire protocol from r: its length first, up

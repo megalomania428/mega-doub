@@ -35,13 +35,7 @@ var argOptions = dump.Options{
 func (c Config) Validate() []config.Problem {
 	problems := c.Config.Validate()
 	problems = append(problems,
-		dump.CheckPatterns(dump.Patterns{Key: keyInclude, Values: c.DatabasesInclude})...)
-	problems = append(problems,
-		dump.CheckPatterns(dump.Patterns{Key: keyExclude, Values: c.DatabasesExclude})...)
-	if c.Parallel != nil && *c.Parallel < 1 {
-		problems = append(problems,
-			config.Problem{Path: "parallel", Message: "must be at least 1"})
-	}
+		dump.CheckSelection(c.DatabasesInclude, c.DatabasesExclude, c.Parallel)...)
 	if c.Format != nil && !slices.Contains(formats, *c.Format) {
 		problems = append(problems,
 			config.Problem{Path: "format", Message: "must be one of plain, custom, tar"})
