@@ -5,6 +5,7 @@ package integration
 
 // cspell:ignore awk binlog CLOEXEC fds gcr gtid gtids innodb mariadb memfd mysqld
 // cspell:ignore mysqldump percona readlink subtests userns xtrabackup
+// cspell:ignore apparmor attr basedir mariadbd sbin
 
 import (
 	"bytes"
@@ -73,6 +74,19 @@ const (
 	// wrappers pass into the containers, such as MYSQL_PWD; others, such as
 	// MYSQLD_EXPORTER_PASSWORD, stay out.
 	mysqlEnvPrefix = "MYSQL_"
+	// mysqlServerScript is the sh script of the entrypoint of a container of a server:
+	// it copies the program $2 of the server from /usr/sbin into the directory $1 and
+	// runs the entrypoint of the image with the directory first in PATH and the
+	// arguments after $1. An AppArmor profile of the host attaches by the path of the
+	// program, such as usr.sbin.mysqld of the package mysql-server of Ubuntu, and
+	// confines the server of the image to the files of the host: the server misses the
+	// configuration of the image and listens on another socket. The copy has another
+	// path, so no profile attaches; a symbolic link or a bind mount keeps the path.
+	mysqlServerScript = `cp "/usr/sbin/$2" "$1/$2" || exit
+PATH=$1:$PATH
+export PATH
+shift
+exec docker-entrypoint.sh "$@"`
 )
 
 // The variables of the stand: the versions of the servers of MySQL and of MariaDB and
@@ -98,6 +112,9 @@ type mysqlFamily struct {
 	minMajor    int      // major of the oldest version that mega-doub supports
 	minMinor    int      // minor of the oldest version that mega-doub supports
 	passwordVar string   // variable of the entrypoint with the password of root
+	server      string   // program of the server in /usr/sbin, run from a copy
+	serverArgs  []string // options of the copy of the server besides mysqlNoNativeAIO
+	bootstrap   string   // variable of the initialization with the path of the copy
 	socketMount string   // socket directory of the image
 	client      string   // client program of the helpers of the stand
 	dump        string   // program of the logical dumps
@@ -118,6 +135,10 @@ var mysqlFamilies = []*mysqlFamily{
 		minMajor:    8,
 		minMinor:    4,
 		passwordVar: "MYSQL_ROOT_PASSWORD",
+		server:      "mysqld",
+		// The copy takes the base directory from its own path and then misses the
+		// messages, the plugins and the data of ICU of the image.
+		serverArgs:  []string{"--basedir=/usr"},
 		socketMount: "/var/run/mysqld",
 		client:      "mysql",
 		dump:        "mysqldump",
@@ -143,6 +164,10 @@ var mysqlFamilies = []*mysqlFamily{
 		minMajor:    10,
 		minMinor:    11,
 		passwordVar: "MARIADB_ROOT_PASSWORD",
+		server:      "mariadbd",
+		// mariadb-install-db starts the server of the initialization from this variable,
+		// not from PATH.
+		bootstrap:   "MYSQLD_BOOTSTRAP",
 		socketMount: "/run/mysqld",
 		client:      "mariadb",
 		dump:        "mariadb-dump",
@@ -327,7 +352,8 @@ func (m *mysqlServer) startCopy(t *testing.T, data string) *mysqlServer {
 // returns how long podman run took. The temporary directory of the test is mounted
 // into the container under the same path, so that the programs see the socket, the
 // dumps and the copies at the paths of the host. The container goes away when the test
-// ends.
+// ends. The server runs from a copy of its program in a new directory of the test, see
+// mysqlServerScript.
 func (m *mysqlServer) run(t *testing.T, fresh bool) (time.Duration, error) {
 	t.Helper()
 	s := m.stand
@@ -336,6 +362,8 @@ func (m *mysqlServer) run(t *testing.T, fresh bool) (time.Duration, error) {
 	m.name = fmt.Sprintf("%s-%s-%s", standLabel, m.key(),
 		strings.ToLower(rand.Text()[:10]))
 	m.bin = t.TempDir()
+	// Under the temporary directory, which the container sees at the same path.
+	serverDir := t.TempDir()
 	// Straight to the output of the test binary: go test keeps t.Logf of a test until
 	// the test ends without -v, and loses it when the binary is killed.
 	fmt.Fprintf(os.Stderr, "%s: starting %s %s for test process %d\n", m.name,
@@ -348,15 +376,21 @@ func (m *mysqlServer) run(t *testing.T, fresh bool) (time.Duration, error) {
 		"--network=pasta", "-p", loopback+":"+strconv.Itoa(m.port)+":"+mysqlPort,
 		mysqlUserns, "--security-opt", "label=disable",
 		"-v", m.data+":"+mysqlDataMount, "-v", dir+":"+m.family.socketMount,
-		"-v", s.tmp+":"+s.tmp)
+		"-v", s.tmp+":"+s.tmp, "--entrypoint", "sh")
+	if m.family.bootstrap != "" {
+		args = append(args, "-e", m.family.bootstrap+"="+filepath.Join(serverDir,
+			m.family.server))
+	}
 	cmd := podmanCommand(context.Background(), s.podman)
 	if fresh {
 		// The value comes from the environment of podman and stays out of its argv.
 		args = append(args, "-e", m.family.passwordVar)
 		cmd.Env = append(os.Environ(), m.family.passwordVar+"="+m.rootPassword)
 	}
-	cmd.Args = append(cmd.Args, append(args, m.family.image+":"+m.version,
-		mysqlNoNativeAIO)...)
+	args = append(args, m.family.image+":"+m.version, "-c", mysqlServerScript, "sh",
+		serverDir, m.family.server)
+	args = append(append(args, m.family.serverArgs...), mysqlNoNativeAIO)
+	cmd.Args = append(cmd.Args, args...)
 	begin := time.Now()
 	if _, err := commandOutput("podman run "+m.name, cmd); err != nil {
 		return 0, err
@@ -365,9 +399,9 @@ func (m *mysqlServer) run(t *testing.T, fresh bool) (time.Duration, error) {
 }
 
 // finish writes the wrappers of the programs of the container of m, waits until the
-// server is ready, checks its version and the port that it publishes and starts the
-// container of xtrabackup; started is how long podman run took. A new server notes
-// its times for the summary when fresh.
+// server is ready, checks its version, its socket and the port that it publishes and
+// starts the container of xtrabackup; started is how long podman run took. A new
+// server notes its times for the summary when fresh.
 func (m *mysqlServer) finish(t *testing.T, fresh bool, started time.Duration) error {
 	t.Helper()
 	s := m.stand
@@ -391,6 +425,9 @@ func (m *mysqlServer) finish(t *testing.T, fresh bool, started time.Duration) er
 		strings.Contains(version, "-MariaDB") != m.family.mariadb {
 		return fmt.Errorf("%s: version %q is not of %s %s", m.name, version,
 			m.family.title, m.version)
+	}
+	if err := m.checkSocket(); err != nil {
+		return err
 	}
 	if err := m.probePublished(); err != nil {
 		return err
@@ -498,6 +535,35 @@ func (m *mysqlServer) waitReady() (string, error) {
 			return err
 		}, m.logs)
 	return version, err
+}
+
+// checkSocket checks that the server of m listens on the socket of its image, which
+// the stand mounts from the host. A server that an AppArmor profile of the host
+// confines misses the configuration of the image and listens elsewhere, and the
+// clients then fail with ERROR 2002; the error says so with the label of the process 1
+// of the container, when podman can read it.
+func (m *mysqlServer) checkSocket() error {
+	ctx, cancel := context.WithTimeout(context.Background(), mysqlCommandTimeout)
+	defer cancel()
+	got, err := m.query(ctx, "root", m.rootPassword, "", "SELECT @@socket;\n",
+		"--protocol=TCP", "--host="+loopback, "--port="+mysqlPort)
+	if err != nil {
+		return err
+	}
+	want := filepath.Join(m.family.socketMount, mysqlSocketFile)
+	if got == want {
+		return nil
+	}
+	label := "unknown"
+	labelCtx, labelCancel := context.WithTimeout(context.Background(), podmanCallTimeout)
+	defer labelCancel()
+	if out, err := commandOutput("label of "+m.name, podmanCommand(labelCtx,
+		m.stand.podman, "exec", m.name, "cat", "/proc/1/attr/current")); err == nil {
+		label = out
+	}
+	return fmt.Errorf("%s listens on the socket %q, not on %q of its image: an AppArmor "+
+		"profile of the host may confine it, label of process 1 %q; see the profiles "+
+		"with sudo aa-status | grep -E 'mysqld|mariadbd'", m.name, got, want, label)
 }
 
 // query runs the script with the client program of m in its container as user with
@@ -633,7 +699,8 @@ func (m *mysqlServer) stop(t *testing.T) {
 // shutdown stops the container of m; a server that has not exited with code 0 is an
 // error: podman stop kills a server that outlives mysqlStopTimeout and still succeeds.
 func (m *mysqlServer) shutdown() error {
-	ctx, cancel := context.WithTimeout(context.Background(), mysqlStopTimeout+callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(),
+		mysqlStopTimeout+podmanCallTimeout)
 	defer cancel()
 	if _, err := commandOutput("podman stop "+m.name, podmanCommand(ctx, m.stand.podman,
 		"stop", "-t", strconv.Itoa(int(mysqlStopTimeout/time.Second)), m.name)); err != nil {

@@ -36,6 +36,12 @@ const (
 	// callTimeout is how long one call of a program that probes a server or a
 	// container, or prints a version, may take.
 	callTimeout = 10 * time.Second
+	// podmanCallTimeout is how long one short call of podman of the stand of MySQL,
+	// such as podman inspect or podman exec, may take. The servers start in parallel,
+	// and podman run pulls a cold image: on a runner of GitHub podman run of MySQL 9.7
+	// took 1 min 3.9 s, and podman inspect right after podman run outlived callTimeout.
+	// The limit is twice that run, rounded up to minutes.
+	podmanCallTimeout = 3 * time.Minute
 	// removeTimeout is how long podman rm of a container may take.
 	removeTimeout = 2 * time.Minute
 	// logsTimeout is how long podman logs of a container may take.
