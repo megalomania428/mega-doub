@@ -163,6 +163,18 @@ func (c Config) Command(ctx context.Context, program string,
 // passwordLine resolves password and returns the first line of stdin of passwordScript:
 // the value in double quotes with \ and " escaped and a line feed.
 func (c Config) passwordLine(ctx context.Context, r secret.Resolver) (string, error) {
+	value, err := c.password(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(value, lineBreaks) {
+		return "", errPasswordLine
+	}
+	return `"` + quoter.Replace(value) + "\"\n", nil
+}
+
+// password resolves password with the resolver r.
+func (c Config) password(ctx context.Context, r secret.Resolver) (string, error) {
 	if r == nil {
 		return "", errNoSecrets
 	}
@@ -170,11 +182,7 @@ func (c Config) passwordLine(ctx context.Context, r secret.Resolver) (string, er
 	if err != nil {
 		return "", fmt.Errorf("resolve password: %w", err)
 	}
-	value := v.Reveal()
-	if strings.ContainsAny(value, lineBreaks) {
-		return "", errPasswordLine
-	}
-	return `"` + quoter.Replace(value) + "\"\n", nil
+	return v.Reveal(), nil
 }
 
 // includable reports whether the line of !include keeps defaults_file whole: MySQL cuts

@@ -27,6 +27,7 @@ const (
 	msgLineBreak = "must not hold a line break or NUL"
 	msgLocal     = "is not allowed with run_on: local"
 	msgDriver    = "driver client does not read defaults_file"
+	msgRunAs     = "driver client cannot use run_as without password"
 )
 
 // lineBreaks are the characters that cannot go into a line of an option file.
@@ -54,14 +55,23 @@ func (c Config) Validate() []config.Problem {
 	return problems
 }
 
-// Warnings reports that the client driver does not read defaults_file, while the
-// programs do. An outer type with its own Warnings appends these: its method hides them.
+// Warnings reports what the client driver cannot use, while the programs can: it does
+// not read defaults_file, and without password it cannot log in as run_as does, by
+// auth_socket or ~/.my.cnf of the user. An outer type with its own Warnings appends
+// these: its method hides them.
 func (c Config) Warnings() []config.Problem {
-	if *c.Effective().Client != ClientDriver || c.DefaultsFile == nil ||
-		*c.DefaultsFile == "" {
+	if *c.Effective().Client != ClientDriver {
 		return nil
 	}
-	return []config.Problem{{Path: "defaults_file", Message: msgDriver}}
+	var problems []config.Problem
+	if c.DefaultsFile != nil && *c.DefaultsFile != "" {
+		problems = append(problems,
+			config.Problem{Path: "defaults_file", Message: msgDriver})
+	}
+	if c.RunAs != nil && c.Password == "" {
+		problems = append(problems, config.Problem{Path: "client", Message: msgRunAs})
+	}
+	return problems
 }
 
 // absolute returns the message for a set path that is not absolute, or "".
