@@ -1,4 +1,4 @@
-// cspell:ignore datallowconn datistemplate datname pgconn pgx psql
+// cspell:ignore datallowconn datistemplate datname dbconn pgconn pgx psql
 
 // Package pgconn is documented in pgconn.go.
 package pgconn
@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"github.com/megalomania428/mega-doub/pkg/dbconn"
 )
 
 // MinVersion is the lowest server_version_num of a supported server: PostgreSQL 15.
@@ -41,16 +43,17 @@ type querier interface {
 
 // versionClient is the Client of a querier: it keeps the version and checks it.
 type versionClient struct {
-	q   querier
-	log *slog.Logger
-	sem chan struct{}
-	got bool
-	num int
+	q       querier
+	version *dbconn.Version[int]
 }
 
 // newVersionClient returns the Client of q that writes its record with log.
 func newVersionClient(q querier, log *slog.Logger) *versionClient {
-	return &versionClient{q: q, log: log, sem: make(chan struct{}, 1)}
+	return &versionClient{q: q, version: dbconn.NewVersion(dbconn.Server[int]{
+		Query:  q.version,
+		Record: func(num int) { log.Info("postgres server", "version", num) },
+		Check:  checkVersion,
+	})}
 }
 
 // Databases returns the names of the databases from the querier for a supported
@@ -64,26 +67,14 @@ func (c *versionClient) Databases(ctx context.Context) ([]string, error) {
 
 // Version returns the kept version or queries it once, as Client says.
 func (c *versionClient) Version(ctx context.Context) (int, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
+	return c.version.Get(ctx)
+}
+
+// checkVersion returns the error of a version below MinVersion.
+func checkVersion(num int) error {
+	if num < MinVersion {
+		return fmt.Errorf(
+			"postgres server version %d is not supported: 15 or newer is required", num)
 	}
-	select {
-	case c.sem <- struct{}{}:
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	}
-	defer func() { <-c.sem }()
-	if !c.got {
-		num, err := c.q.version(ctx)
-		if err != nil {
-			return 0, err
-		}
-		c.log.Info("postgres server", "version", num)
-		c.got, c.num = true, num
-	}
-	if c.num < MinVersion {
-		return c.num, fmt.Errorf(
-			"postgres server version %d is not supported: 15 or newer is required", c.num)
-	}
-	return c.num, nil
+	return nil
 }
