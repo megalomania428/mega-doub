@@ -94,9 +94,9 @@ func TestConfig_Command(t *testing.T) {
 			name:    "defaults",
 			program: "mysql",
 			opts:    []mysqlconn.Option{mysqlconn.WithArgs("-N", "-e", "select 1")},
-			want: transport.Cmd{Path: "mysql", Args: []string{"--protocol=SOCKET",
+			want: transport.Cmd{Path: "mysql", Args: []string{
 				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
-				"-N", "-e", "select 1"}},
+				"--protocol=SOCKET", "-N", "-e", "select 1"}},
 		},
 		{
 			name: "tcp with user, bin_dir and run_as",
@@ -114,9 +114,9 @@ func TestConfig_Command(t *testing.T) {
 			program: "mysqldump",
 			opts:    []mysqlconn.Option{mysqlconn.WithArgs("app")},
 			want: transport.Cmd{Path: "mysqldump", User: "root", Args: []string{
-				"--defaults-file=/root/.my.cnf", "--protocol=SOCKET",
+				"--defaults-file=/root/.my.cnf",
 				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
-				"app"}},
+				"--protocol=SOCKET", "app"}},
 		},
 		{
 			name:    "defaults_file with login paths off",
@@ -125,16 +125,17 @@ func TestConfig_Command(t *testing.T) {
 			opts:    []mysqlconn.Option{mysqlconn.WithoutLoginPaths()},
 			want: transport.Cmd{Path: "mysql", Args: []string{
 				"--defaults-file=/etc/mysql/backup.cnf", "--no-login-paths",
-				"--protocol=SOCKET", "--socket=/var/run/mysqld/mysqld.sock",
-				"--host=localhost", "--port=3306"}},
+				"--socket=/var/run/mysqld/mysqld.sock",
+				"--host=localhost", "--port=3306", "--protocol=SOCKET"}},
 		},
 		{
 			name:    "defaults_file with # without password",
 			c:       mysqlconn.Config{DefaultsFile: ptr("/etc/mysql/#1.cnf")},
 			program: "mysql",
 			want: transport.Cmd{Path: "mysql", Args: []string{
-				"--defaults-file=/etc/mysql/#1.cnf", "--protocol=SOCKET",
-				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306"}},
+				"--defaults-file=/etc/mysql/#1.cnf",
+				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
+				"--protocol=SOCKET"}},
 		},
 		{
 			name:    "login paths stay without password and defaults_file",
@@ -150,9 +151,9 @@ func TestConfig_Command(t *testing.T) {
 			program: "mysql",
 			opts: []mysqlconn.Option{
 				mysqlconn.WithAddress("/var/tmp/run/tunnel-1/mysqld.sock", 3307)},
-			want: transport.Cmd{Path: "mysql", Args: []string{"--protocol=SOCKET",
+			want: transport.Cmd{Path: "mysql", Args: []string{
 				"--socket=/var/tmp/run/tunnel-1/mysqld.sock", "--host=localhost",
-				"--port=3307"}},
+				"--port=3307", "--protocol=SOCKET"}},
 		},
 		{
 			name:    "address of the tunnel port",
@@ -165,16 +166,17 @@ func TestConfig_Command(t *testing.T) {
 			name:    "empty user",
 			c:       mysqlconn.Config{User: ptr("")},
 			program: "mysql",
-			want: transport.Cmd{Path: "mysql", Args: []string{"--protocol=SOCKET",
+			want: transport.Cmd{Path: "mysql", Args: []string{
 				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
-				"--user="}},
+				"--protocol=SOCKET", "--user="}},
 		},
 		{
 			name:    "stdin without password",
 			program: "mysql",
 			opts:    []mysqlconn.Option{mysqlconn.WithStdin(strings.NewReader("select 1;\n"))},
-			want: transport.Cmd{Path: "mysql", Args: []string{"--protocol=SOCKET",
-				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306"}},
+			want: transport.Cmd{Path: "mysql", Args: []string{
+				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
+				"--protocol=SOCKET"}},
 			stdin: "select 1;\n",
 		},
 	}
@@ -217,8 +219,8 @@ func TestConfig_Command_password(t *testing.T) {
 			wantPath: "sh",
 			wantUser: "mysql",
 			wantArgs: []string{"sh", "", "/usr/bin/mysqldump", "--defaults-file=/dev/fd/3",
-				"--protocol=SOCKET", "--socket=/var/run/mysqld/mysqld.sock",
-				"--host=localhost", "--port=3306", "--user=backup", "app"},
+				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost",
+				"--port=3306", "--protocol=SOCKET", "--user=backup", "app"},
 			wantStdin: `"` + testPassword + "\"\n",
 		},
 		{
@@ -241,8 +243,9 @@ func TestConfig_Command_password(t *testing.T) {
 			opts:     []mysqlconn.Option{mysqlconn.WithoutLoginPaths(), secrets},
 			wantPath: "sh",
 			wantArgs: []string{"sh", "", "mysql", "--defaults-file=/dev/fd/3",
-				"--no-login-paths", "--protocol=SOCKET",
-				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306"},
+				"--no-login-paths",
+				"--socket=/var/run/mysqld/mysqld.sock", "--host=localhost", "--port=3306",
+				"--protocol=SOCKET"},
 			wantStdin: `"` + testPassword + "\"\n",
 		},
 	}

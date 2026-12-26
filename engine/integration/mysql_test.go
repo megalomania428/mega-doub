@@ -438,7 +438,7 @@ func Test_mysqlServer_wrapPrograms(t *testing.T) {
 				"[ \"$1\" = inspect ] || exit 1\n"+tt.args.inspect)
 			m := &mysqlServer{stand: &mysqlStand{podman: podman},
 				rootPassword: tt.fields.rootPassword, password: tt.fields.password}
-			err := m.wrapPrograms("c", "", nil, nil)
+			err := m.wrapPrograms(t.TempDir(), "c", "", nil, nil)
 			if err == nil {
 				t.Fatal("wrapPrograms() error = nil, want an error")
 			}

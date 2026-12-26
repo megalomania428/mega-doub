@@ -190,6 +190,7 @@ type mysqlServer struct {
 	name         string // name of the container
 	xtrabackup   string // name of the container of xtrabackup, "" without it
 	bin          string // directory of the wrappers of the programs on the host
+	localBin     string // directory of the wrappers of run_on: local, see startLocal
 	data         string // data directory on the host
 	socket       string // path of the socket file on the host and in the containers
 	port         int    // port of the host that the container publishes on loopback
@@ -375,7 +376,7 @@ func (m *mysqlServer) finish(t *testing.T, fresh bool, started time.Duration) er
 	if m.family.backup != "" {
 		required = append(required, m.family.backup)
 	}
-	if err := m.wrapPrograms(m.name, mysqlServerUser, m.family.programs,
+	if err := m.wrapPrograms(m.bin, m.name, mysqlServerUser, m.family.programs,
 		required); err != nil {
 		return err
 	}
@@ -418,6 +419,40 @@ func (m *mysqlServer) startXtrabackup(t *testing.T) error {
 	name := m.name + "-xtrabackup"
 	fmt.Fprintf(os.Stderr, "%s: starting xtrabackup %s for test process %d\n", name, tag,
 		s.pid)
+	if err := m.startHelper(t, name, "--network=none", xtrabackupUserns,
+		"--security-opt", "label=disable", "-v", m.data+":"+mysqlDataMount,
+		"-v", filepath.Dir(m.socket)+":"+m.family.socketMount, "-v", s.tmp+":"+s.tmp,
+		"-e", "PERCONA_TELEMETRY_DISABLE=1", "--entrypoint", "sleep",
+		xtrabackupImage+":"+tag, "infinity"); err != nil {
+		return err
+	}
+	m.xtrabackup = name
+	return m.wrapPrograms(m.bin, name, "", []string{"xtrabackup"},
+		[]string{"xtrabackup"})
+}
+
+// startLocal starts the container of run_on: local of m with its image and writes the
+// wrappers of its programs into localBin. It reaches the tunnels over the network of
+// the host and the temporary directory of the test.
+func (m *mysqlServer) startLocal(t *testing.T) error {
+	t.Helper()
+	s := m.stand
+	name := m.name + "-local"
+	if err := m.startHelper(t, name, "--network=host", mysqlUserns,
+		"--security-opt", "label=disable", "-v", s.tmp+":"+s.tmp, "--entrypoint", "sleep",
+		m.family.image+":"+m.version, "infinity"); err != nil {
+		return err
+	}
+	m.localBin = t.TempDir()
+	return m.wrapPrograms(m.localBin, name, "", m.family.programs,
+		[]string{m.family.client, m.family.dump})
+}
+
+// startHelper starts the helper container name of m with the arguments of podman run.
+// It goes away when the test ends, before the container of m, see removeLogged.
+func (m *mysqlServer) startHelper(t *testing.T, name string, args ...string) error {
+	t.Helper()
+	s := m.stand
 	var removed, logged bool
 	discard := func() error {
 		if err := removeContainer(s.podman, name); err != nil {
@@ -431,18 +466,10 @@ func (m *mysqlServer) startXtrabackup(t *testing.T) error {
 			return containerLogs(s.podman, name, m.rootPassword, m.password)
 		}, discard)
 	})
-	args := append([]string{"run", "-d", "--name", name}, s.labels()...)
-	args = append(args, "--network=none", xtrabackupUserns,
-		"--security-opt", "label=disable", "-v", m.data+":"+mysqlDataMount,
-		"-v", filepath.Dir(m.socket)+":"+m.family.socketMount, "-v", s.tmp+":"+s.tmp,
-		"-e", "PERCONA_TELEMETRY_DISABLE=1", "--entrypoint", "sleep",
-		xtrabackupImage+":"+tag, "infinity")
-	if _, err := commandOutput("podman run "+name, podmanCommand(context.Background(),
-		s.podman, args...)); err != nil {
-		return err
-	}
-	m.xtrabackup = name
-	return m.wrapPrograms(name, "", []string{"xtrabackup"}, []string{"xtrabackup"})
+	run := append([]string{"run", "-d", "--name", name}, s.labels()...)
+	_, err := commandOutput("podman run "+name, podmanCommand(context.Background(),
+		s.podman, append(run, args...)...))
+	return err
 }
 
 // clientCmd returns the command of the wrapper of the program name of m that the

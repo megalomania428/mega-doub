@@ -3,6 +3,7 @@
   "import": [".cspell-action.json"],
   "words": [
     "basebackup",
+    "dbconn",
     "doub",
     "lintignore",
     "mongoconn",

@@ -20,11 +20,10 @@ const mysqlFindPrograms = `for name in "$@"; do
 	fi
 done`
 
-// wrapPrograms writes into the directory of the wrappers of m a wrapper for every
-// program of programs that the container has in PATH, run there as user, the user of
-// the container for "", see envWrapper; a program of required that the container has
-// not got is an error.
-func (m *mysqlServer) wrapPrograms(container, user string, programs,
+// wrapPrograms writes into dir a wrapper for every program of programs that the
+// container has in PATH, run there as user, the user of the container for "", see
+// envWrapper; a program of required that the container has not got is an error.
+func (m *mysqlServer) wrapPrograms(dir, container, user string, programs,
 	required []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
@@ -53,7 +52,7 @@ func (m *mysqlServer) wrapPrograms(container, user string, programs,
 	w.user = user
 	for name, path := range paths {
 		script := w.script(container, path, env)
-		if err := os.WriteFile(filepath.Join(m.bin, name), []byte(script),
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script),
 			0o700); err != nil {
 			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
 		}

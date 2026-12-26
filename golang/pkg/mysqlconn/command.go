@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path"
 	"strconv"
 	"strings"
@@ -52,10 +53,11 @@ const spaceBytes = " \t\v\f\xa0"
 // quoter escapes a value for the double quotes of an option file.
 var quoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
-// Option sets a parameter of Command; Command ignores the options that it does not use.
+// Option sets a parameter of Command or Open; a call ignores the options that it does
+// not use.
 type Option func(*options)
 
-// options are the parameters of Command.
+// options are the parameters of Command and Open.
 type options struct {
 	secrets      secret.Resolver
 	stdin        io.Reader
@@ -64,6 +66,10 @@ type options struct {
 	host         string
 	port         int
 	noLoginPaths bool
+	target       transport.Transport
+	local        transport.Transport
+	logger       *slog.Logger
+	family       Family
 }
 
 // WithSecrets sets the resolver of password. Command needs it when password is set.
@@ -189,8 +195,10 @@ func (c Config) connArgs(o options) []string {
 	portArg := "--port=" + strconv.Itoa(port)
 	args := []string{"--protocol=TCP", "--host=" + host, portArg}
 	if strings.HasPrefix(host, "/") {
-		args = []string{"--protocol=SOCKET", "--socket=" + host,
-			"--host=localhost", portArg} // DevSkim: ignore DS162092
+		// Clients of MariaDB take the protocol from the last of --port, --socket and
+		// --protocol on the command line, so --protocol comes after --port.
+		args = []string{"--socket=" + host,
+			"--host=localhost", portArg, "--protocol=SOCKET"} // DevSkim: ignore DS162092
 	}
 	if c.User != nil {
 		args = append(args, "--user="+*c.User)

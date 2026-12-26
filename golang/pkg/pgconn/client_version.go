@@ -1,4 +1,4 @@
-// cspell:ignore pgconn pgdg
+// cspell:ignore dbconn pgconn pgdg
 
 // Package pgconn is documented in pgconn.go.
 package pgconn
@@ -6,12 +6,11 @@ package pgconn
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"github.com/megalomania428/mega-doub/pkg/lines"
+	"github.com/megalomania428/mega-doub/pkg/dbconn"
 )
 
 // versionRe finds the major version in the output of --version of a PostgreSQL
@@ -33,17 +32,7 @@ func (p *Place) CheckClientVersion(ctx context.Context, program string) error {
 	if err != nil {
 		return err
 	}
-	var out []string
-	debug := Output(p.log, slog.LevelDebug, program, "stdout")
-	stdout := lines.NewWriter(func(line string) {
-		out = append(out, line)
-		debug(line)
-	})
-	stderr := lines.NewWriter(Output(p.log, slog.LevelInfo, program, "stderr"))
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err = p.run.Run(ctx, cmd)
-	stdout.Flush()
-	stderr.Flush()
+	out, err := p.base.Lines(ctx, cmd, dbconn.Record{Msg: outputMsg, Program: program})
 	if err != nil {
 		return err
 	}
