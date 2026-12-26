@@ -1,14 +1,11 @@
-// cspell:ignore pgconn pgsource
+// cspell:ignore dbsource pgconn pgsource
 
-// Package pgsource holds what the source types of PostgreSQL share: the start of Run with
-// the place of the connection fields and its close, the part of config show of the base
-// and the connection fields and the registration of the type.
+// Package pgsource holds what the source types of PostgreSQL share: the steps after the
+// open of the place are its own, the rest is that of dbsource for pgconn.
 package pgsource
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 
@@ -17,6 +14,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/source"
+	"github.com/megalomania428/mega-doub/pkg/source/dbsource"
 )
 
 // Option is an option of Open.
@@ -46,98 +44,68 @@ func WithClientCheck(program string) Option {
 // close tunnel: <error>.
 func Open(ctx context.Context, conn pgconn.Config, rt *source.Runtime,
 	errNoTransport error, opts ...Option) (*pgconn.Place, *slog.Logger, error) {
-	if rt == nil || rt.Transport == nil {
-		return nil, nil, errNoTransport
-	}
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
-	log := rt.Logger()
-	place, err := conn.Open(ctx, pgconn.WithTransport(rt.Transport),
-		pgconn.WithLocalTransport(rt.LocalTransport), pgconn.WithSecrets(rt.Secrets),
-		pgconn.WithLogger(log))
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := o.start(ctx, conn, place); err != nil {
-		Close(place, nil, &err)
-		return nil, nil, err
-	}
-	return place, log, nil
+	return dbsource.Open(ctx, rt, errNoTransport, opener(conn), o.steps(conn)...)
 }
 
-// start takes the steps of the options at the open place of conn.
-func (o options) start(ctx context.Context, conn pgconn.Config,
-	place *pgconn.Place) error {
+// opener returns the open of the place of conn with the transports, the secrets and the
+// logger of the runtime.
+func opener(conn pgconn.Config) dbsource.Opener[*pgconn.Place] {
+	return func(ctx context.Context, rt *source.Runtime,
+		log *slog.Logger) (*pgconn.Place, error) {
+		return conn.Open(ctx, pgconn.WithTransport(rt.Transport),
+			pgconn.WithLocalTransport(rt.LocalTransport), pgconn.WithSecrets(rt.Secrets),
+			pgconn.WithLogger(log))
+	}
+}
+
+// steps returns the steps of the options at the place of conn: the version of the
+// server first, then, with run_on: local, the check of the program.
+func (o options) steps(conn pgconn.Config) []dbsource.Step[*pgconn.Place] {
+	var steps []dbsource.Step[*pgconn.Place]
 	if o.version {
-		if _, err := place.Client().Version(ctx); err != nil {
+		steps = append(steps, func(ctx context.Context, place *pgconn.Place) error {
+			_, err := place.Client().Version(ctx)
 			return err
-		}
+		})
 	}
-	if o.program != "" && *conn.Effective().RunOn == pgconn.RunOnLocal {
-		return place.CheckClientVersion(ctx, o.program)
+	if program := o.program; program != "" &&
+		*conn.Effective().RunOn == pgconn.RunOnLocal {
+		steps = append(steps, func(ctx context.Context, place *pgconn.Place) error {
+			return place.CheckClientVersion(ctx, program)
+		})
 	}
-	return nil
+	return steps
 }
 
-// Close closes place at the end of Run, which defers it with its named results: a failed
-// close joins *err as close tunnel: <error> when *err is set and is otherwise the warning
-// close tunnel: <error> of *report. The report may be nil only when *err is already set
-// (as Open closes the place after a failed step).
+// Close closes place at the end of Run as dbsource.Close does.
 func Close(place *pgconn.Place, report **source.Report, err *error) {
-	closeTunnel(place.Close(), report, err)
-}
-
-// closeTunnel puts the error cerr of the close of the tunnel into *err or *report as
-// Close describes; a nil cerr changes nothing.
-func closeTunnel(cerr error, report **source.Report, err *error) {
-	switch {
-	case cerr == nil:
-	case *err != nil:
-		*err = errors.Join(*err, fmt.Errorf("close tunnel: %w", cerr))
-	default:
-		(*report).Warnings = append((*report).Warnings, "close tunnel: "+cerr.Error())
-	}
+	dbsource.Close(place, report, err)
 }
 
 // Base is the part of the form of a configuration in config show that the sources
 // share; shown embeds it inline before its own fields.
-type Base struct {
-	config.SourceBase `yaml:",inline"`
-	pgconn.Config     `yaml:",inline"`
-}
+type Base = dbsource.Base[pgconn.Config]
 
 // Show returns Base of the base fields b and of the effective values of the connection
 // fields conn.
 func Show(b config.SourceBase, conn pgconn.Config) Base {
-	return Base{SourceBase: b, Config: conn.Effective()}
+	return dbsource.Show(b, conn)
 }
 
 // Decode builds the configuration C from its node with the options of the loader.
 func Decode[C config.SourceConfig](node *yaml.Node, opts ...yaml.Option) (
 	config.SourceConfig, error) {
-	var c C
-	if err := node.Load(&c, opts...); err != nil {
-		return nil, err
-	}
-	return c, nil
+	return dbsource.Decode[C](node, opts...)
 }
 
-// Register registers the source type typ once: in the configuration with Decode of C and
-// in the source registry with the builder of newSource; the calls with the same once
-// after the first one do nothing, both registries panic on a repeated type. The builder
-// fails with <typ>: unexpected configuration type <type> on a configuration other than C.
+// Register registers the source type typ once, as dbsource.Register does: in the
+// configuration with Decode of C and in the source registry with the builder of
+// newSource.
 func Register[C config.SourceConfig, S source.Source](once *sync.Once, typ string,
 	newSource func(C) S) {
-	once.Do(func() {
-		config.Register(typ, Decode[C])
-		source.Register(typ, func(cfg config.SourceConfig) (source.Source, error) {
-			c, ok := cfg.(C)
-			if !ok {
-				return nil, fmt.Errorf("%s: unexpected configuration type %T", typ, cfg)
-			}
-			return newSource(c), nil
-		})
-	})
+	dbsource.Register(once, typ, newSource)
 }
