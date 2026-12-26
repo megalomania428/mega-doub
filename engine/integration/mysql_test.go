@@ -3,6 +3,7 @@
 package integration
 
 // cspell:ignore datadir mariadb mysqld mysqldump mysqlx subtests xtrabackup
+// cspell:ignore apparmor sbin
 
 import (
 	"bytes"
@@ -529,6 +530,79 @@ func Test_mysqlServer_shutdown(t *testing.T) {
 			m := &mysqlServer{stand: &mysqlStand{podman: podman}, name: "c"}
 			if err := m.shutdown(); (err != nil) != tt.wantErr {
 				t.Errorf("shutdown() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func Test_mysqlServer_checkSocket(t *testing.T) {
+	type args struct {
+		// family is the family of the server
+		family *mysqlFamily
+		// client is the body of the fake client program, which prints @@socket
+		client string
+		// podman is the body of the fake podman, which prints the label of process 1
+		podman string
+	}
+	tests := []struct {
+		name    string
+		args    args
+		wantErr []string // parts of the error, none for no error
+	}{
+		{
+			name: "socket of the image of MySQL",
+			args: args{family: mysqlFamilies[0], client: "echo /var/run/mysqld/mysqld.sock",
+				podman: "exit 125"},
+		},
+		{
+			name: "socket of the image of MariaDB",
+			args: args{family: mysqlFamilies[1], client: "echo /run/mysqld/mysqld.sock",
+				podman: "exit 125"},
+		},
+		{
+			name: "socket of an AppArmor profile",
+			args: args{family: mysqlFamilies[0], client: "echo /var/lib/mysql/mysql.sock",
+				podman: `echo '/usr/sbin/mysqld (enforce)'`},
+			wantErr: []string{`"/var/lib/mysql/mysql.sock"`, `"/var/run/mysqld/mysqld.sock"`,
+				"AppArmor", `"/usr/sbin/mysqld (enforce)"`, "aa-status"},
+		},
+		{
+			name: "label unknown",
+			args: args{family: mysqlFamilies[1], client: "echo /var/lib/mysql/mysql.sock",
+				podman: "exit 125"},
+			wantErr: []string{`"/run/mysqld/mysqld.sock"`, "AppArmor", `"unknown"`,
+				"aa-status"},
+		},
+		{
+			name:    "client fails",
+			args:    args{family: mysqlFamilies[0], client: "exit 1", podman: "exit 125"},
+			wantErr: []string{"exit status 1"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bin := t.TempDir()
+			// The client answers only over TCP of the loopback of the container: a
+			// confined server does not listen on the socket of the image.
+			fakeProgram(t, bin, tt.args.family.client, `[ "$1 $2 $3" = "--protocol=TCP `+
+				`--host=`+loopback+` --port=`+mysqlPort+`" ] || exit 2`+"\n"+tt.args.client)
+			podman := fakeProgram(t, t.TempDir(), "podman", tt.args.podman)
+			m := &mysqlServer{stand: &mysqlStand{podman: podman},
+				mysqlKind: mysqlKind{family: tt.args.family}, name: "c", bin: bin}
+			err := m.checkSocket()
+			if len(tt.wantErr) == 0 {
+				if err != nil {
+					t.Errorf("checkSocket() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkSocket() error = nil, want %q", tt.wantErr)
+			}
+			for _, part := range tt.wantErr {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("checkSocket() error = %q, want %q in it", err, part)
+				}
 			}
 		})
 	}

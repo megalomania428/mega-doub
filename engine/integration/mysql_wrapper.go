@@ -25,7 +25,7 @@ done`
 // envWrapper; a program of required that the container has not got is an error.
 func (m *mysqlServer) wrapPrograms(dir, container, user string, programs,
 	required []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCallTimeout)
 	defer cancel()
 	// The environment of the server has the password of root.
 	env, err := containerEnvNames(ctx, m.stand.podman, container, mysqlEnvPrefix)
