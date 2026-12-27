@@ -62,10 +62,20 @@ type ftwrlAddress struct {
 	port int
 }
 
+// ftwrlClient is the client of the provider: driver, or mysql with the wrappers of the
+// programs in bin, run_on and, for run_on: local, the local transport.
+type ftwrlClient struct {
+	client string
+	bin    string
+	runOn  string
+	local  transport.Transport
+}
+
 // TestMysqlFtwrl runs the provider mysql-ftwrl on a server of every version of the stand
-// in parallel: a write waits in the window and passes after Thaw, which writes the
-// coordinates of the binary log; a killed session drops the lock and fails Thaw; a long
-// UPDATE makes Freeze fail after lock_wait_timeout and leaves nothing locked.
+// in parallel, with the client driver and with the client mysql: a write waits in the
+// window and passes after Thaw, which writes the coordinates of the binary log; a killed
+// session drops the lock and fails Thaw; a long UPDATE makes Freeze fail after
+// lock_wait_timeout and leaves nothing locked.
 func TestMysqlFtwrl(t *testing.T) {
 	mysqlftwrl.Register()
 	s := newMysqlStand(t)
@@ -85,20 +95,46 @@ func testMysqlFtwrl(t *testing.T, s *mysqlStand, sshd *sshServer, kind mysqlKind
 		"CREATE TABLE %[1]s.t (id INT PRIMARY KEY) ENGINE=InnoDB;\n"+
 		"CREATE TABLE %[1]s.w (id INT PRIMARY KEY, v INT) ENGINE=InnoDB;\n"+
 		"INSERT INTO %[1]s.w VALUES (1, 0);\n", ftwrlDatabase))
+	must(t, m.startLocal(t))
 	socket := ftwrlAddress{host: m.socket, port: mysqlClosedPort}
 	// The sshd of the test runs on the host, where the container publishes the port.
 	tcp := ftwrlAddress{host: loopback, port: m.port}
+	inner, err := strconv.Atoi(mysqlPort)
+	must(t, err)
+	// The programs in the container of the server reach it on its port there.
+	innerTCP := ftwrlAddress{host: loopback, port: inner}
+	driver := ftwrlClient{client: mysqlconn.ClientDriver}
+	// The programs of the client mysql run in the container of the server, where the
+	// socket of the server is, or, with run_on: local, reach the tunnel on the host.
+	program := ftwrlClient{client: mysqlconn.ClientMysql, bin: m.bin}
+	local := ftwrlClient{client: mysqlconn.ClientMysql, bin: m.localBin,
+		runOn: mysqlconn.RunOnLocal, local: transport.NewLocal()}
 	t.Run("window local socket", func(t *testing.T) {
-		testFtwrlWindow(t, m, transport.NewLocal(), socket, 1)
+		testFtwrlWindow(t, m, transport.NewLocal(), socket, driver, 1)
 	})
 	t.Run("window ssh tcp", func(t *testing.T) {
-		testFtwrlWindow(t, m, ftwrlSSH(t, sshd), tcp, 2)
+		testFtwrlWindow(t, m, ftwrlSSH(t, sshd), tcp, driver, 2)
 	})
 	t.Run("killed session", func(t *testing.T) {
-		testFtwrlKilled(t, m, socket, 3)
+		testFtwrlKilled(t, m, socket, driver, 3)
 	})
 	t.Run("lock wait timeout", func(t *testing.T) {
-		testFtwrlLockWait(t, m, socket, 4)
+		testFtwrlLockWait(t, m, socket, driver, 4)
+	})
+	t.Run("mysql window local socket", func(t *testing.T) {
+		testFtwrlWindow(t, m, transport.NewLocal(), socket, program, 5)
+	})
+	t.Run("mysql window ssh tcp", func(t *testing.T) {
+		testFtwrlWindow(t, m, ftwrlSSH(t, sshd), innerTCP, program, 6)
+	})
+	t.Run("mysql window run_on local", func(t *testing.T) {
+		testFtwrlWindow(t, m, transport.NewLocal(), socket, local, 7)
+	})
+	t.Run("mysql killed session", func(t *testing.T) {
+		testFtwrlKilled(t, m, socket, program, 8)
+	})
+	t.Run("mysql lock wait timeout", func(t *testing.T) {
+		testFtwrlLockWait(t, m, socket, program, 9)
 	})
 }
 
@@ -117,23 +153,35 @@ func ftwrlSSH(t *testing.T, sshd *sshServer) transport.Transport {
 }
 
 // newFtwrlFreezer returns the provider for m at addr as mysqlBackupUser with the client
-// driver, the transport tr and lock_wait_timeout wait, with its directory of the source
-// and the buffer of its JSON log. It runs FLUSH PRIVILEGES first, as checkMysqlDriver
-// does.
+// c, the transport tr and lock_wait_timeout wait, with its directory of the source and
+// the buffer of its JSON log. The client mysql gets the flavor of m. It runs FLUSH
+// PRIVILEGES first, as checkMysqlDriver does.
 func newFtwrlFreezer(t *testing.T, m *mysqlServer, tr transport.Transport,
-	addr ftwrlAddress, wait time.Duration) (hook.Freezer, string, *bytes.Buffer) {
+	addr ftwrlAddress, c ftwrlClient, wait time.Duration) (hook.Freezer, string,
+	*bytes.Buffer) {
 	t.Helper()
 	m.sql(t, "", "FLUSH PRIVILEGES;\n")
-	user, client, timeout := mysqlBackupUser, mysqlconn.ClientDriver, config.Duration(wait)
+	user, timeout := mysqlBackupUser, config.Duration(wait)
 	cfg := mysqlftwrl.Config{
 		FreezerBase: config.FreezerBase{Provider: mysqlftwrl.Provider},
 		Config: mysqlconn.Config{Host: &addr.host, Port: &addr.port, User: &user,
-			Password: mysqlConnRef, Client: &client},
+			Password: mysqlConnRef, Client: &c.client},
 		LockWaitTimeout: &timeout,
+	}
+	if c.client == mysqlconn.ClientMysql {
+		flavor := mysqlconn.FamilyMySQL
+		if m.family.mariadb {
+			flavor = mysqlconn.FamilyMariaDB
+		}
+		cfg.BinDir, cfg.Flavor = &c.bin, &flavor
+	}
+	if c.runOn != "" {
+		cfg.RunOn = &c.runOn
 	}
 	dir, logs := t.TempDir(), &bytes.Buffer{}
 	f, err := hook.BuildFreezer(mysqlftwrl.Provider, hook.WithFreezerConfig(cfg),
 		hook.WithFreezerDir(dir), hook.WithFreezerTransport(tr),
+		hook.WithFreezerLocalTransport(c.local),
 		hook.WithFreezerResolver(connSecrets{mysqlConnRef: m.password}),
 		hook.WithFreezerLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {
@@ -215,11 +263,11 @@ func ftwrlExpected(t *testing.T, m *mysqlServer) ftwrlStatus {
 		GTID: strings.TrimSpace(m.sql(t, "", gtidQuery))}
 }
 
-// testFtwrlWindow checks that a write with id waits in the window of the provider at
-// addr through tr and passes after Thaw, and the result file of Thaw.
+// testFtwrlWindow checks that a write with id waits in the window of the provider with
+// the client c at addr through tr and passes after Thaw, and the result file of Thaw.
 func testFtwrlWindow(t *testing.T, m *mysqlServer, tr transport.Transport,
-	addr ftwrlAddress, id int) {
-	f, dir, logs := newFtwrlFreezer(t, m, tr, addr, time.Minute)
+	addr ftwrlAddress, c ftwrlClient, id int) {
+	f, dir, logs := newFtwrlFreezer(t, m, tr, addr, c, time.Minute)
 	// The end of ctx of Freeze aborts the session, so ctx lasts the whole window.
 	ctx, cancel := context.WithTimeout(context.Background(), mysqlCommandTimeout)
 	defer cancel()
@@ -254,10 +302,12 @@ func testFtwrlWindow(t *testing.T, m *mysqlServer, tr transport.Transport,
 	}
 }
 
-// testFtwrlKilled checks that KILL of the session of the provider drops the lock, so a
-// waiting write with id passes, and that Thaw then fails without the result file.
-func testFtwrlKilled(t *testing.T, m *mysqlServer, addr ftwrlAddress, id int) {
-	f, dir, _ := newFtwrlFreezer(t, m, transport.NewLocal(), addr, time.Minute)
+// testFtwrlKilled checks that KILL of the session of the provider with the client c drops
+// the lock, so a waiting write with id passes, and that Thaw then fails without the
+// result file.
+func testFtwrlKilled(t *testing.T, m *mysqlServer, addr ftwrlAddress, c ftwrlClient,
+	id int) {
+	f, dir, _ := newFtwrlFreezer(t, m, transport.NewLocal(), addr, c, time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), mysqlCommandTimeout)
 	defer cancel()
 	if err := f.Freeze(ctx); err != nil {
@@ -284,13 +334,14 @@ func testFtwrlKilled(t *testing.T, m *mysqlServer, addr ftwrlAddress, id int) {
 	}
 }
 
-// testFtwrlLockWait checks that Freeze fails after lock_wait_timeout while a long UPDATE
-// runs, and that a write with id then passes before the UPDATE ends.
-func testFtwrlLockWait(t *testing.T, m *mysqlServer, addr ftwrlAddress, id int) {
+// testFtwrlLockWait checks that Freeze with the client c fails after lock_wait_timeout
+// while a long UPDATE runs, and that a write with id then passes before the UPDATE ends.
+func testFtwrlLockWait(t *testing.T, m *mysqlServer, addr ftwrlAddress, c ftwrlClient,
+	id int) {
 	update := startFtwrlQuery(t, m, "UPDATE "+ftwrlDatabase+
 		".w SET v = v + 1 WHERE SLEEP(30) = 0;\n")
 	waitFtwrlCount(t, m, ftwrlUpdateQuery, "the long UPDATE")
-	f, _, _ := newFtwrlFreezer(t, m, transport.NewLocal(), addr, 2*time.Second)
+	f, _, _ := newFtwrlFreezer(t, m, transport.NewLocal(), addr, c, 2*time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), mysqlCommandTimeout)
 	defer cancel()
 	err := f.Freeze(ctx)
