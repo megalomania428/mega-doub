@@ -36,11 +36,12 @@ const (
 	// callTimeout is how long one call of a program that probes a server or a
 	// container, or prints a version, may take.
 	callTimeout = 10 * time.Second
-	// podmanCallTimeout is how long one short call of podman of the stand of MySQL,
-	// such as podman inspect or podman exec, may take. The servers start in parallel,
-	// and podman run pulls a cold image: on a runner of GitHub podman run of MySQL 9.7
-	// took 1 min 3.9 s, and podman inspect right after podman run outlived callTimeout.
-	// The limit is twice that run, rounded up to minutes.
+	// podmanCallTimeout is how long one short call of podman of any stand, such as
+	// podman inspect, podman exec or podman container exists, may take; a probe of
+	// readiness keeps callTimeout, which sets the step of its retries. The servers start
+	// in parallel, and podman run pulls a cold image: on a runner of GitHub podman run of
+	// MySQL 9.7 took 1 min 3.9 s, and podman inspect right after podman run outlived
+	// callTimeout. The limit is twice that run, rounded up to minutes.
 	podmanCallTimeout = 3 * time.Minute
 	// removeTimeout is how long podman rm of a container may take.
 	removeTimeout = 2 * time.Minute
@@ -90,7 +91,7 @@ func podmanCommand(ctx context.Context, podman string, args ...string) *exec.Cmd
 // exit code 1 of podman container exists means that it does not: another failure, such
 // as 125 of a broken storage, is an error.
 func containerExists(podman, name string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCallTimeout)
 	defer cancel()
 	cmd := podmanCommand(ctx, podman, "container", "exists", name)
 	out, err := cmd.CombinedOutput()

@@ -68,25 +68,44 @@ func newTransport(_ context.Context, t config.TargetSettings,
 	return nil, fmt.Errorf("unknown transport %q", t.Transport)
 }
 
-// transportOptions gives an ssh target a service slot per parallel source plus one, so
-// that a renew never waits behind a long pre. The rest of the sessions, at least one,
-// carries the data.
-func (sr storageRun) transportOptions() TransportOptions {
-	control := sr.loaded.Config.Global.ParallelSources + 1
+// transportOptions gives the ssh target name a service slot per parallel source plus
+// one, so that a renew never waits behind a long pre, and one more per source of the
+// target that holds a service slot for its whole run, at most parallel_sources more. The
+// rest of the sessions, at least one, carries the data.
+func (sr storageRun) transportOptions(name string) TransportOptions {
+	c := sr.loaded.Config
+	ps := c.Global.ParallelSources
+	control := ps + 1 + min(holders(c, name), ps)
 	return TransportOptions{Resolver: sr.resolver, Logger: sr.logger,
 		ControlSessions: control, DataSessions: max(1, sshSessions-control)}
 }
 
+// holders counts the sources of the target name whose configuration holds a service
+// slot of an ssh target for the whole run of the source.
+func holders(c *config.Config, name string) int {
+	n := 0
+	for _, t := range c.Targets {
+		if t.Name != name {
+			continue
+		}
+		for _, s := range t.Sources {
+			if h, ok := s.(config.ControlHolder); ok && h.HoldsControl() {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // transportFactory returns the factory of the runner: the transport factory of the run,
-// newTransport when it is nil, with the settings of transportOptions.
+// newTransport when it is nil, with the settings of transportOptions of the target.
 func (sr storageRun) transportFactory() run.TransportFactory {
-	o := sr.transportOptions()
 	factory := sr.newTransport
 	if factory == nil {
 		factory = newTransport
 	}
 	return func(ctx context.Context, t config.TargetSettings) (transport.Transport, error) {
-		return factory(ctx, t, o)
+		return factory(ctx, t, sr.transportOptions(t.Name))
 	}
 }
 

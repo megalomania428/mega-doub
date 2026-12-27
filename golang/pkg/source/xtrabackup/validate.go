@@ -6,6 +6,8 @@
 package xtrabackup
 
 import (
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/megalomania428/mega-doub/pkg/config"
@@ -15,15 +17,20 @@ import (
 
 // Messages of Validate.
 const (
-	msgLocal     = "local is not supported: the program reads the data directory"
-	msgMode      = "must be one of " + ModeStream + ", " + ModeTargetDir
-	msgTargetDir = ModeTargetDir + " is not supported yet"
-	msgUnpack    = "is allowed only with mode: " + ModeStream
-	msgParallel  = "must be 1 or more"
-	msgLocalhost = localhost + // DevSkim: ignore DS162092
+	msgLocal      = "local is not supported: the program reads the data directory"
+	msgMode       = "must be one of " + ModeStream + ", " + ModeTargetDir
+	msgUnpack     = "is allowed only with mode: " + ModeStream
+	msgTargetOnly = "is allowed only with mode: " + ModeTargetDir
+	msgRemoteTmp  = "must be an absolute path without NUL and line breaks"
+	msgParallel   = "must be 1 or more"
+	msgLocalhost  = localhost + // DevSkim: ignore DS162092
 		" makes xtrabackup connect through its default socket: set the path of the " +
 		"socket or an address such as " + loopback
 )
+
+// msgTargetAuth is the problem of target_dir on an ssh target without the auth agent or
+// key: rsync goes through OpenSSH.
+const msgTargetAuth = ModeTargetDir + " over ssh needs auth agent or key of the target"
 
 // localhost is the host that xtrabackup takes for its default socket without
 // --protocol, loopback an address of TCP instead.
@@ -127,7 +134,7 @@ var mariadbOptions = dump.Options{
 		"parallel", "host", "port", "socket", "protocol", "user", "password",
 		"defaults-file", "defaults-extra-file", "defaults-group", "defaults-group-suffix",
 		"no-defaults", "print-defaults", "login-path", "no-login-paths", "prepare",
-		"export", "copy-back", "move-back", "rsync", "incremental-basedir",
+		"apply-log", "export", "copy-back", "move-back", "rsync", "incremental-basedir",
 		"incremental-dir", "incremental-force-scan", "incremental-history-name",
 		"incremental-history-uuid", "incremental-lsn", "compress", "compress-chunk-size",
 		"compress-threads", "decompress", "encrypted-backup", "history",
@@ -161,18 +168,36 @@ func (c Config) Validate() []config.Problem {
 	if c.Mode != nil {
 		mode = *c.Mode
 	}
-	switch mode {
-	case ModeStream:
-	case ModeTargetDir:
-		problems = append(problems, config.Problem{Path: "mode", Message: msgTargetDir})
-	default:
+	if mode != ModeStream && mode != ModeTargetDir {
 		problems = append(problems, config.Problem{Path: "mode", Message: msgMode})
 	}
 	if c.Unpack != nil && *c.Unpack && mode == ModeTargetDir {
 		problems = append(problems, config.Problem{Path: "unpack", Message: msgUnpack})
 	}
+	if c.Prepare != nil && mode == ModeStream {
+		problems = append(problems, config.Problem{Path: "prepare", Message: msgTargetOnly})
+	}
+	switch {
+	case c.RemoteTmp == nil:
+	case mode == ModeStream:
+		problems = append(problems, config.Problem{Path: "remote_tmp",
+			Message: msgTargetOnly})
+	case !path.IsAbs(*c.RemoteTmp) || strings.ContainsAny(*c.RemoteTmp, "\x00\r\n"):
+		problems = append(problems, config.Problem{Path: "remote_tmp",
+			Message: msgRemoteTmp})
+	}
 	if c.Parallel != nil && *c.Parallel < 1 {
 		problems = append(problems, config.Problem{Path: "parallel", Message: msgParallel})
 	}
 	return append(problems, dump.CheckArgs("args", c.Args, optionsOf(c.Type))...)
+}
+
+// ValidateTarget checks the rule of target_dir that needs the settings of the target:
+// rsync goes through OpenSSH, which has no password of mega-doub.
+func (c Config) ValidateTarget(target *config.TargetSettings) []config.Problem {
+	if c.Mode == nil || *c.Mode != ModeTargetDir || target.Transport != "ssh" ||
+		slices.Contains(target.Auth, "agent") || slices.Contains(target.Auth, "key") {
+		return nil
+	}
+	return []config.Problem{{Path: "mode", Message: msgTargetAuth}}
 }

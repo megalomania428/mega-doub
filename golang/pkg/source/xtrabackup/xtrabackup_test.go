@@ -44,7 +44,19 @@ func TestConfig_Validate(t *testing.T) {
 			Mode: ptr("tar")}, want: []string{"mode"}},
 		{name: "target_dir with unpack", c: Config{SourceBase: config.SourceBase{
 			Type: TypeMySQL}, Mode: ptr(ModeTargetDir), Unpack: ptr(true)},
-			want: []string{"mode", "unpack"}},
+			want: []string{"unpack"}},
+		{name: "target_dir with prepare and remote_tmp", c: Config{
+			SourceBase: config.SourceBase{Type: TypeMariaDB}, Mode: ptr(ModeTargetDir),
+			Prepare: ptr(true), RemoteTmp: ptr("/srv/tmp")}},
+		{name: "prepare and remote_tmp with stream", c: Config{
+			SourceBase: config.SourceBase{Type: TypeMySQL}, Prepare: ptr(false),
+			RemoteTmp: ptr("/var/tmp")}, want: []string{"prepare", "remote_tmp"}},
+		{name: "relative remote_tmp", c: Config{SourceBase: config.SourceBase{
+			Type: TypeMySQL}, Mode: ptr(ModeTargetDir), RemoteTmp: ptr("var/tmp")},
+			want: []string{"remote_tmp"}},
+		{name: "remote_tmp with a line feed", c: Config{SourceBase: config.SourceBase{
+			Type: TypeMySQL}, Mode: ptr(ModeTargetDir), RemoteTmp: ptr("/var/tmp\nx")},
+			want: []string{"remote_tmp"}},
 		{name: "parallel 0", c: Config{SourceBase: config.SourceBase{Type: TypeMariaDB},
 			Parallel: ptr(0)}, want: []string{"parallel"}},
 		{name: "forbidden forms of xtrabackup",
@@ -76,20 +88,55 @@ func TestConfig_Validate(t *testing.T) {
 	}
 }
 
+func TestConfig_ValidateTarget(t *testing.T) {
+	tests := []struct {
+		name   string
+		mode   *string
+		target config.TargetSettings
+		want   int // number of problems, of the path mode
+	}{
+		{name: "stream over ssh with password", target: config.TargetSettings{
+			Transport: "ssh", Auth: []string{"password"}}},
+		{name: "target_dir local", mode: ptr(ModeTargetDir),
+			target: config.TargetSettings{Transport: "local"}},
+		{name: "target_dir over ssh with key", mode: ptr(ModeTargetDir),
+			target: config.TargetSettings{Transport: "ssh", Auth: []string{"key"}}},
+		{name: "target_dir over ssh with agent", mode: ptr(ModeTargetDir),
+			target: config.TargetSettings{Transport: "ssh", Auth: []string{"agent"}}},
+		{name: "target_dir over ssh with password", mode: ptr(ModeTargetDir),
+			target: config.TargetSettings{Transport: "ssh", Auth: []string{"password"}},
+			want:   1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Config{SourceBase: config.SourceBase{Type: TypeMySQL}, Mode: tt.mode}
+			got := c.ValidateTarget(&tt.target)
+			if len(got) != tt.want || (tt.want == 1 && got[0].Path != "mode") {
+				t.Errorf("Config.ValidateTarget() = %+v, want %d problems of mode", got,
+					tt.want)
+			}
+		})
+	}
+}
+
 func TestConfig_MarshalYAML(t *testing.T) {
 	tests := []struct {
-		name string
-		c    Config
-		want []string // lines of the output
+		name   string
+		c      Config
+		want   []string // lines of the output
+		absent []string // keys that the output does not have
 	}{
 		{name: "defaults", c: Config{SourceBase: config.SourceBase{Type: TypeMySQL,
 			ID: "phys"}},
 			want: []string{"type: xtrabackup", "id: phys", "mode: stream", "unpack: false",
-				"parallel: 1", "args: []"}},
+				"parallel: 1", "args: []"}, absent: []string{"prepare:", "remote_tmp:"}},
 		{name: "set values", c: Config{SourceBase: config.SourceBase{Type: TypeMariaDB,
 			ID: "maria"}, Unpack: ptr(true), Parallel: ptr(3), Args: []string{"--no-lock"}},
 			want: []string{"type: mariadb-backup", "unpack: true", "parallel: 3",
 				"- --no-lock"}},
+		{name: "target_dir defaults", c: Config{SourceBase: config.SourceBase{
+			Type: TypeMySQL, ID: "dir"}, Mode: ptr(ModeTargetDir)},
+			want: []string{"mode: target_dir", "prepare: false", "remote_tmp: /var/tmp"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,6 +152,11 @@ func TestConfig_MarshalYAML(t *testing.T) {
 				}
 				if !found {
 					t.Errorf("yaml.Marshal() = %q, want the line %q", out, want)
+				}
+			}
+			for _, key := range tt.absent {
+				if strings.Contains(string(out), key) {
+					t.Errorf("yaml.Marshal() = %q, want no key %q", out, key)
 				}
 			}
 		})

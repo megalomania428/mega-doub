@@ -23,6 +23,7 @@ type Runtime struct {
 	Retry     retry.Options
 	StateDir  string // global.state_dir
 	RunID     string
+	Instance  string // global.instance
 	// LocalTransport runs programs on the host of mega-doub, for a source with
 	// run_on: local. The runner sets it and closes it when it owns it; a source never
 	// closes it.

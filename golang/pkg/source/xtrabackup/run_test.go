@@ -380,8 +380,9 @@ func TestSource_Run_errors(t *testing.T) {
 	}{
 		{name: "no transport", typ: TypeMySQL, noTr: true,
 			wantErrs: []string{"xtrabackup: the runtime has no transport"}},
-		{name: "target_dir", typ: TypeMySQL, c: Config{Mode: ptr(ModeTargetDir)},
-			wantErrs: []string{"mode target_dir is not supported yet"}},
+		{name: "target_dir without state directory", typ: TypeMySQL,
+			c:        Config{Mode: ptr(ModeTargetDir)},
+			wantErrs: []string{"xtrabackup: the runtime has no state directory"}},
 		{name: "server of the other family", typ: TypeMySQL,
 			change:   func(f *fake) { f.server = mariadbServer },
 			wantErrs: []string{"11.8.10"}},

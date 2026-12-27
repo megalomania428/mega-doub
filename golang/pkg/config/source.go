@@ -24,6 +24,13 @@ type TargetValidator interface {
 	ValidateTarget(target *TargetSettings) []Problem
 }
 
+// ControlHolder is implemented by a source configuration whose source may hold a
+// service session of an ssh target for its whole run; the target gets one more service
+// session for each such source.
+type ControlHolder interface {
+	HoldsControl() bool
+}
+
 // SourceBase holds the fields every source has, source types embed it inline.
 type SourceBase struct {
 	Type  string `yaml:"type"`

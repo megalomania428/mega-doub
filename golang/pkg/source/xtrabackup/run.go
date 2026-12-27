@@ -28,8 +28,8 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/xbstream"
 )
 
-// dirName is the directory of unpack and the base name of the files of the streams,
-// backup.xbstream of xtrabackup and backup.mbstream of mariadb-backup.
+// dirName is the directory of unpack and of target_dir and the base name of the files
+// of the streams, backup.xbstream of xtrabackup and backup.mbstream of mariadb-backup.
 const dirName = "backup"
 
 // completedMark ends the line of stderr of both programs that reports a complete copy.
@@ -39,8 +39,9 @@ const completedMark = "completed OK!"
 // and still completes the copy when a query that the copy does not need fails.
 const errorMark = "[ERROR]"
 
-// targetDirOption is the option of the directory that xtrabackup creates even for a
-// stream and leaves empty; the wrapper of mysqlconn gives it a scratch directory.
+// targetDirOption is the option of the directory of the copy: xtrabackup creates it even
+// for a stream and leaves it empty, and the wrapper of mysqlconn gives it a scratch
+// directory then; target_dir gives both programs the directory on the target.
 const targetDirOption = "--target-dir"
 
 // versionTextMax is the most bytes of the output of --version in the error without a
@@ -58,16 +59,20 @@ var programVersions = map[mysqlconn.Family]*regexp.Regexp{
 }
 
 // Run copies the server into dst/backup.xbstream or dst/backup.mbstream by the type or,
-// with unpack, into the directory dst/backup. It checks the server and the series of the
-// program first. The artifact replaces the previous one only after the program reports a
-// complete copy and the stream checks out; then the artifacts of the other forms and
-// types go away. A failed close of the place is a warning of the report after a
-// successful copy and joins the error otherwise.
+// with unpack, into the directory dst/backup; with target_dir copyTargetDir copies it
+// into the directory dst/backup through a directory on the target. It checks the server
+// and the series of the program first. The artifact replaces the previous one only after
+// the program reports a complete copy and the stream or rsync checks out; then the
+// artifacts of the other forms and types go away. A failed close of the place is a
+// warning of the report after a successful copy and joins the error otherwise.
 func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	report *source.Report, err error) {
 	start := time.Now()
-	if s.mode != ModeStream {
-		return nil, fmt.Errorf("%s: mode %s is not supported yet", s.program, s.mode)
+	if s.mode != ModeStream && s.mode != ModeTargetDir {
+		return nil, fmt.Errorf("%s: mode %s is not supported", s.program, s.mode)
+	}
+	if s.mode == ModeTargetDir && rt != nil && rt.StateDir == "" {
+		return nil, errors.New(s.program + ": the runtime has no state directory")
 	}
 	errNoTransport := errors.New(s.program + ": the runtime has no transport")
 	place, log, err := dbsource.Open(ctx, rt, errNoTransport, s.conn.Opener(s.family),
@@ -76,7 +81,11 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 		return nil, err
 	}
 	defer dbsource.Close(place, &report, &err)
-	report, err = s.copyStream(ctx, log, place, filepath.Clean(dst))
+	if s.mode == ModeTargetDir {
+		report, err = s.copyTargetDir(ctx, rt, log, place, filepath.Clean(dst))
+	} else {
+		report, err = s.copyStream(ctx, log, place, filepath.Clean(dst))
+	}
 	if err != nil {
 		return nil, err
 	}

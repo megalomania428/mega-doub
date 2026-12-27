@@ -307,7 +307,7 @@ func randomPgRole(user string) string {
 func testPostgresStand(t *testing.T, s *pgStand, version int) {
 	c := s.start(t, version, true)
 	label := `{{index .Config.Labels "%s"}}`
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCallTimeout)
 	owner := text(t, s.podmanCmd(ctx, "inspect", "--format",
 		fmt.Sprintf(label+" "+label+" "+label, standLabelPID, standLabelStart, pgLabelRun),
 		c.name))

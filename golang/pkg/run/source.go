@@ -81,6 +81,7 @@ func (s *sourceRun) run(ctx context.Context) {
 		Retry:          c.retry,
 		StateDir:       c.cfg.Global.StateDir,
 		RunID:          c.runID,
+		Instance:       c.cfg.Global.Instance,
 		LocalTransport: c.local,
 	}
 	// The directory exists before the wrapper: a wrapper may write into it.
