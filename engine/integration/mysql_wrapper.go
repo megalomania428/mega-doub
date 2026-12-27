@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +20,10 @@ const mysqlFindPrograms = `for name in "$@"; do
 		printf '%s=%s\n' "$name" "$path"
 	fi
 done`
+
+// mysqlForwarded are the programs whose wrappers pass the signals of a cancellation to
+// them, see envWrapper.forwardDir: the programs of the physical copies.
+var mysqlForwarded = []string{"xtrabackup", "mariadb-backup"}
 
 // wrapPrograms writes into dir a wrapper for every program of programs that the
 // container has in PATH, run there as user, the user of the container for "", see
@@ -51,6 +56,10 @@ func (m *mysqlServer) wrapPrograms(dir, container, user string, programs,
 	w := m.stand.wrap
 	w.user = user
 	for name, path := range paths {
+		w.forwardDir = ""
+		if slices.Contains(mysqlForwarded, name) {
+			w.forwardDir = m.stand.tmp
+		}
 		script := w.script(container, path, env)
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script),
 			0o700); err != nil {

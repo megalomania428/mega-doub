@@ -28,6 +28,7 @@
     "testdata",
     "testfreezer",
     "testsource",
-    "xbstream"
+    "xbstream",
+    "xtrabackup"
   ]
 }
