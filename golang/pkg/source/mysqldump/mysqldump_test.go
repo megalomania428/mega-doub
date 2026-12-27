@@ -188,7 +188,7 @@ func TestConfig_MarshalYAML(t *testing.T) {
 			name: "defaults",
 			c:    Config{SourceBase: base},
 			want: shown{Base: dbsource.Base[mysqlconn.Config]{SourceBase: base,
-				Config: defaultConn()}, Parallel: 1, Args: []string{}},
+				Config: defaultConn()}, Parallel: 1, Globals: true, Args: []string{}},
 		},
 		{
 			name: "set values",
@@ -197,14 +197,14 @@ func TestConfig_MarshalYAML(t *testing.T) {
 				Parallel: ptr(3), Globals: ptr(false), Args: []string{"--no-data"}},
 			want: shown{Base: dbsource.Base[mysqlconn.Config]{SourceBase: base,
 				Config: conn}, DatabasesInclude: []string{"app.*"},
-				DatabasesExclude: []string{"app_tmp"}, Parallel: 3, Globals: ptr(false),
+				DatabasesExclude: []string{"app_tmp"}, Parallel: 3, Globals: false,
 				Args: []string{"--no-data"}},
 		},
 		{
 			name: "empty args",
 			c:    Config{SourceBase: base, Args: []string{}},
 			want: shown{Base: dbsource.Base[mysqlconn.Config]{SourceBase: base,
-				Config: defaultConn()}, Parallel: 1, Args: []string{}},
+				Config: defaultConn()}, Parallel: 1, Globals: true, Args: []string{}},
 		},
 	}
 	for _, tt := range tests {
@@ -229,8 +229,8 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 		wantGlobals *bool
 	}{
 		{name: "defaults", c: Config{SourceBase: base},
-			wantLines: []string{"type: mysqldump", "parallel: 1", "args: []",
-				"run_on: target", "client: mysql"}},
+			wantLines: []string{"type: mysqldump", "parallel: 1", "globals: true",
+				"args: []", "run_on: target", "client: mysql"}, wantGlobals: ptr(true)},
 		{name: "globals false", c: Config{SourceBase: base, Globals: ptr(false)},
 			wantLines: []string{"globals: false", "args: []"}, wantGlobals: ptr(false)},
 	}
@@ -247,9 +247,6 @@ func TestConfig_MarshalYAML_roundTrip(t *testing.T) {
 				}
 			}
 			keys := []string{"databases_include", "databases_exclude"}
-			if tt.wantGlobals == nil {
-				keys = append(keys, "globals")
-			}
 			for _, key := range keys {
 				if strings.Contains(text, key) {
 					t.Errorf("YAML %q has the key %s", text, key)

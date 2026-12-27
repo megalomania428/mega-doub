@@ -1,8 +1,8 @@
 // cspell:ignore dbsource mariadb mysqlconn mysqldump
 
 // Package mysqldump is the source types mysqldump and mariadb-dump: the program of the
-// name of the type dumps every selected database of a MySQL or a MariaDB server into
-// its own SQL file.
+// type dumps each selected database of a MySQL or MariaDB server into its own SQL file,
+// and the accounts go into _globals.sql.
 package mysqldump
 
 import (
@@ -42,32 +42,32 @@ type Config struct {
 	DatabasesExclude []string `yaml:"databases_exclude,omitempty"`
 	// Parallel is the number of the databases dumped at once, 1 by default.
 	Parallel *int `yaml:"parallel,omitempty"`
-	// Globals would dump the accounts and their grants into _globals.sql: true is not
-	// supported yet, and the source dumps no accounts.
+	// Globals dumps the accounts, their grants and their default roles into
+	// _globals.sql, true by default.
 	Globals *bool `yaml:"globals,omitempty"`
 	// Args are more options of the program, none by default.
 	Args []string `yaml:"args,omitempty"`
 }
 
-// shown is the form of Config in config show. args has no omitempty, so the key is
-// always shown; globals is shown only when it is set.
+// shown is the form of Config in config show. globals and args have no omitempty, so
+// their keys are always shown.
 type shown struct {
 	dbsource.Base[mysqlconn.Config] `yaml:",inline"`
 	DatabasesInclude                []string `yaml:"databases_include,omitempty"`
 	DatabasesExclude                []string `yaml:"databases_exclude,omitempty"`
 	Parallel                        int      `yaml:"parallel"`
-	Globals                         *bool    `yaml:"globals,omitempty"`
+	Globals                         bool     `yaml:"globals"`
 	Args                            []string `yaml:"args"`
 }
 
-// MarshalYAML gives config show the effective values of the selection, parallel and args
-// of newSource and of the connection fields and globals as it is set, so its output loads
-// to the same source.
+// MarshalYAML gives config show the effective values of the selection, parallel, globals
+// and args of newSource and of the connection fields, so its output loads to the same
+// source.
 func (c Config) MarshalYAML() (any, error) {
 	s := newSource(c)
 	return shown{Base: dbsource.Show(c.SourceBase, c.Config),
 		DatabasesInclude: s.include, DatabasesExclude: s.exclude, Parallel: s.parallel,
-		Globals: c.Globals, Args: s.args}, nil
+		Globals: s.globals, Args: s.args}, nil
 }
 
 var onceMySQL, onceMariaDB sync.Once
@@ -89,6 +89,7 @@ type Source struct {
 	include  []string
 	exclude  []string
 	parallel int
+	globals  bool
 	args     []string
 }
 
@@ -104,6 +105,7 @@ func newSource(c Config) *Source {
 		include:  slices.Clone(c.DatabasesInclude),
 		exclude:  slices.Clone(c.DatabasesExclude),
 		parallel: 1,
+		globals:  c.Globals == nil || *c.Globals,
 		args:     []string{},
 	}
 	if c.Type == TypeMariaDB {

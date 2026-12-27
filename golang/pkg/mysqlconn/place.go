@@ -56,6 +56,7 @@ type Place struct {
 	host    string // host of the address of the tunnel, "" without a tunnel
 	port    int    // port of the address of the tunnel
 	client  Client
+	target  transport.Transport // transport of the target, which the driver dials through
 }
 
 // Open opens the place of the fields. With run_on: local a tunnel through the target
@@ -88,7 +89,8 @@ func (c Config) Open(ctx context.Context, opts ...Option) (*Place, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Place{Place: base, cfg: c, secrets: o.secrets, family: o.family}
+	p := &Place{Place: base, cfg: c, secrets: o.secrets, family: o.family,
+		target: o.target}
 	if err := p.tunnelAddress(*e.Port); err != nil {
 		_ = base.Close()
 		return nil, err
