@@ -150,7 +150,12 @@ func (c *queryClient) version(ctx context.Context) (Version, error) {
 // columns. The --skip options turn off the options of the option files that limit the
 // rows or change their format.
 func queryArgs(query string) []string {
+	return append(batchArgs(), "--execute="+query)
+}
+
+// batchArgs returns the arguments of queryArgs without the query.
+func batchArgs() []string {
 	return []string{"--batch", "--skip-column-names", "--skip-safe-updates",
 		"--skip-vertical", "--skip-auto-vertical-output", "--skip-html", "--skip-xml",
-		"--skip-table", "--skip-show-warnings", "--execute=" + query}
+		"--skip-table", "--skip-show-warnings"}
 }

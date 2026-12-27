@@ -79,9 +79,5 @@ func optionsOf(typ string) dump.Options {
 func (c Config) Validate() []config.Problem {
 	problems := append(c.Config.Validate(),
 		dump.CheckSelection(c.DatabasesInclude, c.DatabasesExclude, c.Parallel)...)
-	if c.Globals != nil && *c.Globals {
-		problems = append(problems,
-			config.Problem{Path: "globals", Message: "true is not supported yet"})
-	}
 	return append(problems, dump.CheckArgs("args", c.Args, optionsOf(c.Type))...)
 }

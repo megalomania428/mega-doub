@@ -10,11 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -31,14 +29,6 @@ import (
 const (
 	program        = "pg_dump"
 	globalsProgram = "pg_dumpall"
-)
-
-// Names of the item of the roles and the tablespaces of the cluster and of its file in
-// the directory of the source: the leading underscore is never the start of a file name
-// of a database, and the cleanup of the databases leaves such names alone.
-const (
-	globalsItem = "_globals"
-	globalsFile = globalsItem + ".sql"
 )
 
 // systemDatabases are the databases that the source never dumps.
@@ -158,7 +148,10 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 		return nil, err
 	}
 	dst = filepath.Clean(dst)
-	globals := s.runGlobals(ctx, place, log, dst)
+	globals := dump.Globals{On: s.globals, Remove: removeFile,
+		Dump: func(ctx context.Context, file string) (source.Artifact, error) {
+			return dumpGlobals(ctx, place, log, file)
+		}}.Run(ctx, log, dst)
 	// RunItems counts only the file artifacts; work adds the files of the directories.
 	var treeFiles atomic.Int64
 	work := func(ctx context.Context, database string) ([]source.Artifact, error) {
@@ -172,54 +165,10 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	report, err = dump.RunItems(ctx, dst, databases, work, dump.WithFilter(filter),
 		dump.WithForms(plainForm, customForm, tarForm, dirForm),
 		dump.WithParallel(s.parallel), dump.WithLogger(log))
-	if report == nil {
-		report = &source.Report{}
-	}
-	if globals.art != nil {
-		first := []source.Artifact{*globals.art}
-		report.Artifacts = slices.Concat(first, report.Artifacts)
-		report.Bytes += globals.art.Bytes
-		report.Files++
-	}
+	report, err = globals.Add(report, err)
 	report.Files += treeFiles.Load()
-	report.Warnings = slices.Concat(globals.warnings, report.Warnings)
 	report.Duration = time.Since(start)
-	if globals.err != nil {
-		err = errors.Join(fmt.Errorf("%s: %w", globalsItem, globals.err), err)
-	}
 	return report, err
-}
-
-// globalsResult is the outcome of the item _globals for the report of Run.
-type globalsResult struct {
-	art      *source.Artifact // the artifact of a successful dump
-	err      error            // the failure of the dump, not one from the cancellation
-	warnings []string         // failed removals with globals off
-}
-
-// runGlobals dumps the roles and the tablespaces of the cluster into dst/_globals.sql
-// and writes the record source item completed or source item failed of the item
-// _globals, as RunItems does for a database. A failure from the cancellation of ctx
-// writes no record and is not kept: RunItems returns the error of ctx. With globals off
-// it removes instead what a previous run left of the file.
-func (s *Source) runGlobals(ctx context.Context, place *pgconn.Place, log *slog.Logger,
-	dst string) globalsResult {
-	file := filepath.Join(dst, globalsFile)
-	if !s.globals {
-		return globalsResult{warnings: removeGlobals(ctx, log, file)}
-	}
-	start := time.Now()
-	art, err := dumpGlobals(ctx, place, log, file)
-	switch {
-	case err == nil:
-		log.Info("source item completed", "item", globalsItem, "bytes", art.Bytes,
-			"duration_ms", time.Since(start).Milliseconds())
-		return globalsResult{art: &art}
-	case interrupted(ctx, err):
-		return globalsResult{}
-	}
-	log.Error("source item failed", "item", globalsItem, "error", err.Error())
-	return globalsResult{err: err}
 }
 
 // dumpGlobals runs pg_dumpall --globals-only -w into file; args are of pg_dump and do
@@ -236,40 +185,16 @@ func dumpGlobals(ctx context.Context, place *pgconn.Place, log *slog.Logger,
 	if err != nil {
 		return source.Artifact{}, err
 	}
-	return runFile(ctx, place, log, cmd, w, globalsProgram, globalsItem)
+	return runFile(ctx, place, log, cmd, w, globalsProgram, dump.GlobalsItem)
 }
 
-// removeFile removes a file of removeGlobals; the tests replace it.
+// removeFile removes a path of the file _globals.sql with globals off; the tests replace
+// it.
 var removeFile = os.Remove
 
-// removeGlobals removes file and its part, which a run with globals on left, as long as
-// ctx is not canceled: ctx is checked before each removal, as a slow storage may take
-// long for one. The removal of file writes the record source item removed; a missing
-// file is no error, and another failure is returned as a warning of the report.
+// removeGlobals removes file and its part with removeFile, see dump.RemoveGlobals.
 func removeGlobals(ctx context.Context, log *slog.Logger, file string) []string {
-	var warnings []string
-	for _, path := range []string{file + ".part", file} {
-		if ctx.Err() != nil {
-			break
-		}
-		err := removeFile(path)
-		switch {
-		case err == nil:
-			if path == file {
-				log.Info("source item removed", "item", globalsItem, "path", path)
-			}
-		case !errors.Is(err, fs.ErrNotExist):
-			warnings = append(warnings, fmt.Sprintf("remove %s: %v", path, err))
-		}
-	}
-	return warnings
-}
-
-// interrupted tells whether err comes from the cancellation of ctx, as RunItems decides
-// it for a database.
-func interrupted(ctx context.Context, err error) bool {
-	return ctx.Err() != nil &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	return dump.RemoveGlobals(ctx, log, file, removeFile)
 }
 
 // argv returns the arguments of pg_dump: the options of mega-doub, then args. The custom

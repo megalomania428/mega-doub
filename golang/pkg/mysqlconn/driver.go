@@ -39,7 +39,18 @@ func (p *Place) driverQuery(ctx context.Context, target transport.Transport,
 	}
 	db := sql.OpenDB(connector)
 	defer func() { _ = db.Close() }()
-	rows, err := db.QueryContext(ctx, query)
+	return queryColumn(ctx, db, query)
+}
+
+// querier runs a query: a pool of the driver or one of its connections.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// queryColumn runs query with q and returns the values of the only column of its rows,
+// nil without rows.
+func queryColumn(ctx context.Context, q querier, query string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

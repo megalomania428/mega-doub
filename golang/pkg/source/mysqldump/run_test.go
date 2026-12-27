@@ -81,6 +81,8 @@ type fake struct {
 	databases []string
 	outcomes  map[string]outcome
 	barrier   bool
+	accounts  []string // rows of the list of the accounts, see batchScript
+	batch     *outcome // answer of the client to SHOW on stdin, nil for exit 9
 }
 
 // newFake returns a fake of the type typ with new directories and the server of the
@@ -114,7 +116,7 @@ func (f *fake) write(t *testing.T) {
 	client := "for a in \"$@\"; do\n\tcase $a in\n" +
 		"\t'--execute=SELECT VERSION() LIMIT 18446744073709551615') printf '%s\\n' " +
 		transport.Quote(f.server) + "; exit 0 ;;\n" +
-		"\t--execute=*) " + list + "; exit 0 ;;\n\tesac\ndone\nexit 9\n"
+		"\t--execute=*) " + list + "; exit 0 ;;\n\tesac\ndone\n" + f.batchScript(t)
 	var cases strings.Builder
 	names := make([]string, 0, len(f.outcomes))
 	for name := range f.outcomes {
@@ -166,6 +168,30 @@ func (f *fake) barrierScript() string {
 		"if [ \"$n\" -lt 2 ]; then exit 98; fi\n"
 }
 
+// batchScript returns the commands of the client for the statements on its stdin: with
+// SHOW in them it acts by batch, else it prints accounts. The stdout of batch goes into
+// work/batch-out.
+func (f *fake) batchScript(t *testing.T) string {
+	t.Helper()
+	if f.batch == nil {
+		return "exit 9\n"
+	}
+	out := filepath.Join(f.work, "batch-out")
+	if err := os.WriteFile(out, f.batch.stdout, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := ":"
+	if len(f.accounts) > 0 {
+		list = "printf '%s\\n'"
+		for _, row := range f.accounts {
+			list += " " + transport.Quote(row)
+		}
+	}
+	return "in=$(cat)\ncase $in in\n*'SHOW '*)\n\tprintf '%s' " +
+		transport.Quote(f.batch.stderr) + " >&2\n\tcat " + transport.Quote(out) +
+		"\n\texit " + strconv.Itoa(f.batch.code) + "\n\t;;\nesac\n" + list + "\nexit 0\n"
+}
+
 // readCalls returns the arguments of the runs of the dump program sorted by the last
 // one, the database; nil when it did not run.
 func readCalls(t *testing.T, f *fake) [][]string {
@@ -185,13 +211,17 @@ func readCalls(t *testing.T, f *fake) [][]string {
 }
 
 // runWith runs the source of c with the fake programs in dst with ctx and returns its
-// result and the records of its logger.
+// result and the records of its logger. Without globals in c the source runs with
+// globals off: only the tests of _globals set it.
 func runWith(ctx context.Context, t *testing.T, c Config, f *fake, dst string) (
 	*source.Report, *logRecorder, error) {
 	t.Helper()
 	f.write(t)
 	c.Type = f.typ
 	c.BinDir = &f.bin
+	if c.Globals == nil {
+		c.Globals = ptr(false)
+	}
 	rec := &logRecorder{}
 	rt := &source.Runtime{Log: rec.logger(), Transport: transport.NewLocal(),
 		Secrets: mapResolver{passRef: testPassword}}

@@ -69,6 +69,11 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 		return nil, err
 	}
 	dst = filepath.Clean(dst)
+	// _globals goes before the databases, and its failure does not stop them.
+	globals := dump.Globals{On: s.globals,
+		Dump: func(ctx context.Context, file string) (source.Artifact, error) {
+			return s.dumpGlobals(ctx, place, file)
+		}}.Run(ctx, log, dst)
 	work := func(ctx context.Context, database string) ([]source.Artifact, error) {
 		art, err := s.dumpDatabase(ctx, place, log, dst, database)
 		if err != nil {
@@ -78,9 +83,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	}
 	report, err = dump.RunItems(ctx, dst, databases, work, dump.WithFilter(filter),
 		dump.WithForms(sqlForm), dump.WithParallel(s.parallel), dump.WithLogger(log))
-	if report == nil {
-		report = &source.Report{}
-	}
+	report, err = globals.Add(report, err)
 	report.Duration = time.Since(start)
 	return report, err
 }
