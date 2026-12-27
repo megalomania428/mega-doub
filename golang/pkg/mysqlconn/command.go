@@ -66,6 +66,9 @@ type options struct {
 	host         string
 	port         int
 	noLoginPaths bool
+	seekableFile bool
+	noProtocol   bool
+	scratch      string
 	target       transport.Transport
 	local        transport.Transport
 	logger       *slog.Logger
@@ -124,6 +127,9 @@ func (c Config) Command(ctx context.Context, program string,
 	cmd := transport.Cmd{Path: prog, Stdin: o.stdin}
 	if c.RunAs != nil {
 		cmd.User = *c.RunAs
+	}
+	if o.wrapped(c.Password != "") {
+		return c.seekableCommand(ctx, cmd, prog, defaults, o)
 	}
 	var args []string
 	switch {
@@ -207,6 +213,9 @@ func (c Config) connArgs(o options) []string {
 		// --protocol on the command line, so --protocol comes after --port.
 		args = []string{"--socket=" + host,
 			"--host=localhost", portArg, "--protocol=SOCKET"} // DevSkim: ignore DS162092
+	}
+	if o.noProtocol {
+		args = withoutProtocol(args)
 	}
 	if c.User != nil {
 		args = append(args, "--user="+*c.User)

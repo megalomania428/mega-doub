@@ -521,6 +521,7 @@ type envWrapper struct {
 	prefix     string // start of the names of the variables that go into the container
 	user       string // user of the program in the container, "" for the user of the image
 	fds        bool   // pass the descriptors of the caller from 3 up, see script
+	forwardDir string // directory seen by the container: pass the signals, see forwardRun
 }
 
 // script returns the sh script that runs program, a name or a path, in the container
@@ -534,8 +535,8 @@ type envWrapper struct {
 // pass the variable of the test. With fds the descriptors 3, 4 and on that are open up
 // to the first closed one go into the container under the same numbers, such as a file
 // of options with a password; the descriptor of sh for the script itself ends the run.
-// A killed wrapper leaves its program running in the container until the program ends
-// or the container is removed.
+// Without forwardDir a killed wrapper leaves its program running in the container until
+// the program ends or the container is removed; with it see forwardRun.
 func (w envWrapper) script(container, program string, env []string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\nset -f\n")
@@ -577,9 +578,16 @@ func (w envWrapper) script(container, program string, env []string) string {
 		b.WriteString("\tcase \"$nl$names$nl\" in\n\t*\"$nl$name$nl\"*) ;;\n" +
 			"\t*) set -- \"$@\" -u \"$name\" ;;\n\tesac\ndone\n")
 	}
+	if w.forwardDir != "" {
+		b.WriteString(w.forwardArgs())
+	}
 	fmt.Fprintf(&b, "set -- \"$@\" %s\n", shellQuote(program))
 	b.WriteString("while [ \"$n\" -gt 0 ]; do\n\tset -- \"$@\" \"$1\"\n\tshift\n" +
 		"\tn=$((n - 1))\ndone\n")
+	if w.forwardDir != "" {
+		b.WriteString(w.forwardRun(container, program))
+		return b.String()
+	}
 	fmt.Fprintf(&b, "exec %s exec -i \"$@\"\n", shellQuote(w.podman))
 	return b.String()
 }
