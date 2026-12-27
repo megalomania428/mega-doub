@@ -21,6 +21,7 @@
     "pgdump",
     "pgdumpall",
     "pgsource",
+    "pipesession",
     "rclonefilter",
     "rcloneremote",
     "rclonex",

@@ -74,11 +74,12 @@ func Test_decode(t *testing.T) {
 			name: "all fields",
 			args: args{text: "provider: mysql-ftwrl\nhost: db.internal\nport: 3307\n" +
 				"user: backup\npassword: env:MYSQL_PASSWORD\nrun_on: local\n" +
-				"client: driver\nlock_wait_timeout: 15s\n"},
+				"client: driver\nflavor: mariadb\nlock_wait_timeout: 15s\n"},
 			want: Config{FreezerBase: config.FreezerBase{Provider: Provider},
 				Config: mysqlconn.Config{Host: ptr("db.internal"), Port: ptr(3307),
 					User: ptr("backup"), Password: "env:MYSQL_PASSWORD",
 					RunOn: ptr(mysqlconn.RunOnLocal), Client: ptr(mysqlconn.ClientDriver)},
+				Flavor:          ptr(mysqlconn.FamilyMariaDB),
 				LockWaitTimeout: ptr(config.Duration(15 * time.Second))},
 		},
 		{
@@ -111,7 +112,8 @@ func Test_decode(t *testing.T) {
 }
 
 func TestConfig_Validate(t *testing.T) {
-	clientProblem := config.Problem{Path: "client", Message: msgClient}
+	requiredProblem := config.Problem{Path: "flavor", Message: msgFlavorRequired}
+	flavorProblem := config.Problem{Path: "flavor", Message: msgFlavor}
 	waitProblem := config.Problem{Path: "lock_wait_timeout", Message: msgLockWait}
 	// withWait is the configuration with the client driver and lock_wait_timeout d.
 	withWait := func(d time.Duration) Config {
@@ -125,10 +127,20 @@ func TestConfig_Validate(t *testing.T) {
 		want []config.Problem
 	}{
 		{name: "driver", c: driverConfig()},
-		{name: "client mysql by default", want: []config.Problem{clientProblem},
-			c: Config{FreezerBase: config.FreezerBase{Provider: Provider}}},
-		{name: "client mysql", want: []config.Problem{clientProblem},
+		{name: "driver with flavor", c: Config{Flavor: ptr(mysqlconn.FamilyMySQL),
+			Config: mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver)}}},
+		{name: "client mysql by default without flavor",
+			want: []config.Problem{requiredProblem},
+			c:    Config{FreezerBase: config.FreezerBase{Provider: Provider}}},
+		{name: "client mysql without flavor", want: []config.Problem{requiredProblem},
 			c: Config{Config: mysqlconn.Config{Client: ptr(mysqlconn.ClientMysql)}}},
+		{name: "client mysql with flavor mariadb",
+			c: Config{Flavor: ptr(mysqlconn.FamilyMariaDB)}},
+		{name: "unknown flavor", want: []config.Problem{flavorProblem},
+			c: Config{Flavor: ptr(mysqlconn.Family("percona"))}},
+		{name: "unknown flavor with driver", want: []config.Problem{flavorProblem},
+			c: Config{Flavor: ptr(mysqlconn.Family("MySQL")),
+				Config: mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver)}}},
 		{name: "unknown client is reported by mysqlconn only",
 			c: Config{Config: mysqlconn.Config{Client: ptr("psql")}},
 			want: []config.Problem{{Path: "client",
@@ -147,7 +159,7 @@ func TestConfig_Validate(t *testing.T) {
 			c: Config{Config: mysqlconn.Config{Port: ptr(0)},
 				LockWaitTimeout: ptr(config.Duration(0))},
 			want: []config.Problem{{Path: "port", Message: "must be from 1 to 65535"},
-				clientProblem, waitProblem}},
+				requiredProblem, waitProblem}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -175,6 +187,7 @@ func TestConfig_Warnings(t *testing.T) {
 func TestConfig_MarshalYAML(t *testing.T) {
 	set := driverConfig()
 	set.User = ptr("backup")
+	set.Flavor = ptr(mysqlconn.FamilyMySQL)
 	set.LockWaitTimeout = ptr(config.Duration(90 * time.Second))
 	tests := []struct {
 		name string
@@ -187,7 +200,7 @@ func TestConfig_MarshalYAML(t *testing.T) {
 		{name: "set values", c: set,
 			want: "provider: mysql-ftwrl\nhost: /var/run/mysqld/mysqld.sock\n" +
 				"port: 3306\nuser: backup\nrun_on: target\nclient: driver\n" +
-				"lock_wait_timeout: 1m30s\n"},
+				"flavor: mysql\nlock_wait_timeout: 1m30s\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -222,6 +235,12 @@ func Test_build(t *testing.T) {
 	withPassword.Password = "env:MYSQL_PASSWORD"
 	mysqlClient := driverConfig()
 	mysqlClient.Client = ptr(mysqlconn.ClientMysql)
+	withFlavor := mysqlClient
+	withFlavor.Flavor = ptr(mysqlconn.FamilyMySQL)
+	localRun := withFlavor
+	localRun.RunOn = ptr(mysqlconn.RunOnLocal)
+	otherClient := driverConfig()
+	otherClient.Client = ptr("psql")
 	local := transport.NewLocal()
 	dir := t.TempDir()
 	tests := []struct {
@@ -240,9 +259,23 @@ func Test_build(t *testing.T) {
 			hook.WithFreezerTransport(local)},
 			wantErr: "mysql-ftwrl: unexpected configuration type"},
 		{name: "client mysql", opts: []hook.FreezerOption{
+			hook.WithFreezerConfig(withFlavor), hook.WithFreezerDir(dir),
+			hook.WithFreezerTransport(local)}},
+		{name: "client mysql without flavor", opts: []hook.FreezerOption{
 			hook.WithFreezerConfig(mysqlClient), hook.WithFreezerDir(dir),
 			hook.WithFreezerTransport(local)},
-			wantErr: "mysql-ftwrl: client mysql is not supported yet"},
+			wantErr: "mysql-ftwrl: flavor is required with client mysql"},
+		{name: "client mysql run_on local", opts: []hook.FreezerOption{
+			hook.WithFreezerConfig(localRun), hook.WithFreezerDir(dir),
+			hook.WithFreezerTransport(local), hook.WithFreezerLocalTransport(local)}},
+		{name: "client mysql run_on local without local transport",
+			opts: []hook.FreezerOption{hook.WithFreezerConfig(localRun),
+				hook.WithFreezerDir(dir), hook.WithFreezerTransport(local)},
+			wantErr: "mysql-ftwrl: the local transport is required for run_on: local"},
+		{name: "unknown client", opts: []hook.FreezerOption{
+			hook.WithFreezerConfig(otherClient), hook.WithFreezerDir(dir),
+			hook.WithFreezerTransport(local)},
+			wantErr: `mysql-ftwrl: client "psql" is not supported`},
 		{name: "no directory", opts: []hook.FreezerOption{
 			hook.WithFreezerConfig(driverConfig()), hook.WithFreezerTransport(local)},
 			wantErr: "mysql-ftwrl: the directory of the result is required"},
