@@ -65,7 +65,7 @@ func parsePgEnv(envJSON string) ([]string, error) {
 // program without the variables of the caller, since a dispatcher such as pg_wrapper
 // of Debian picks its version by PGCLUSTER.
 func (c *pgCluster) findClients() ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCallTimeout)
 	defer cancel()
 	names, err := containerEnvNames(ctx, c.stand.podman, c.name, "PG")
 	if err != nil {
