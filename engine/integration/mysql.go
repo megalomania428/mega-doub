@@ -5,7 +5,7 @@ package integration
 
 // cspell:ignore awk binlog CLOEXEC fds gcr gtid gtids innodb mariadb memfd mysqld
 // cspell:ignore mysqldump percona readlink subtests userns xtrabackup
-// cspell:ignore apparmor attr basedir mariadbd sbin
+// cspell:ignore apparmor attr basedir mariadbd mbstream sbin xbstream
 
 import (
 	"bytes"
@@ -173,7 +173,7 @@ var mysqlFamilies = []*mysqlFamily{
 		dump:        "mariadb-dump",
 		backup:      "mariadb-backup",
 		programs: []string{"mysql", "mysqldump", "mariadb", "mariadb-dump",
-			"mariadb-backup"},
+			"mariadb-backup", "mbstream"},
 		grants: []string{
 			"GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, SHOW DATABASES, PROCESS, RELOAD, " +
 				"LOCK TABLES, BINLOG MONITOR ON *.*",
@@ -441,11 +441,11 @@ func (m *mysqlServer) finish(t *testing.T, fresh bool, started time.Duration) er
 }
 
 // startXtrabackup starts the container of xtrabackup when m is a server of MySQL of a
-// version with an image of xtrabackup, see xtrabackupTags, and writes the wrapper
-// xtrabackup of the container into the directory of the wrappers of m. The container
-// has no network: it sees the data directory and the socket directory of m at their
-// paths in the container of the server, and the temporary directory of the test at its
-// path. It goes away when the test ends, before the container of m.
+// version with an image of xtrabackup, see xtrabackupTags, and writes the wrappers
+// xtrabackup and xbstream of the container into the directory of those of m. The
+// container has no network and sees the data and socket directories of m at their paths
+// in the server container, and the test's temporary directory at its path. It goes away
+// when the test ends, before the container of m.
 func (m *mysqlServer) startXtrabackup(t *testing.T) error {
 	t.Helper()
 	tag, ok := xtrabackupTags[m.version]
@@ -464,8 +464,8 @@ func (m *mysqlServer) startXtrabackup(t *testing.T) error {
 		return err
 	}
 	m.xtrabackup = name
-	return m.wrapPrograms(m.bin, name, "", []string{"xtrabackup"},
-		[]string{"xtrabackup"})
+	programs := []string{"xtrabackup", "xbstream"}
+	return m.wrapPrograms(m.bin, name, "", programs, programs)
 }
 
 // startLocal starts the container of run_on: local of m with its image and writes the

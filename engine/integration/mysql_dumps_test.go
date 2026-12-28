@@ -7,7 +7,6 @@ package integration
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net"
 	"os"
@@ -222,23 +221,7 @@ func (s *mysqlDumpsScenario) checkChannels(t *testing.T) {
 // verifyFirst verifies the whole revision 1 and wants every dump and every _globals.sql
 // checked in the report.
 func (s *mysqlDumpsScenario) verifyFirst(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "report.json")
-	recs := s.wait(t, s.start(t, "verify --revision 1 --bytes=-1 --report "+file), 0)
-	wantRecord(t, recs, "verify completed", nil)
-	data, err := os.ReadFile(file)
-	must(t, err)
-	var report struct {
-		Artifacts []struct {
-			Path   string `json:"path"`
-			Kind   string `json:"kind"`
-			Result string `json:"result"`
-		} `json:"artifacts"`
-	}
-	must(t, json.Unmarshal(data, &report))
-	got, want := map[string]string{}, map[string]string{}
-	for _, a := range report.Artifacts {
-		got[a.Path] = a.Kind + " " + a.Result
-	}
+	want := map[string]string{}
 	for _, src := range s.sources {
 		for _, name := range s.files(t, true) {
 			kind := "mysql-plain"
@@ -248,7 +231,7 @@ func (s *mysqlDumpsScenario) verifyFirst(t *testing.T) {
 			want[filepath.Join(src.target, src.id, name)] = kind + " ok"
 		}
 	}
-	diffSums(t, "report of verify", got, want)
+	s.verifyWhole(t, 1, want)
 }
 
 // restoreFirst restores revision 1 and loads the dumps of a source of every transport
@@ -446,21 +429,8 @@ func (s *mysqlDumpsScenario) verifyCut(t *testing.T) {
 	info, err := os.Stat(file)
 	must(t, err)
 	must(t, os.Truncate(file, info.Size()/2))
-	s.use(t)
-	s.backup(t, 0)
-	s.use(t, s.sources...)
-	recs := s.wait(t, s.start(t, "verify --bytes=-1"), 6)
-	wantRecord(t, recs, "verify failed", nil)
-	wantRecord(t, recs, "artifact failed", map[string]string{"kind": "mysql-plain",
-		"path": filepath.Join(src.target, src.id, name)})
-	if failed := recs.find("artifact failed", nil); len(failed) != 1 {
-		t.Errorf("records artifact failed: %v, want one", failed)
-	}
-	left, err := filepath.Glob(filepath.Join(s.base.restoreDir, ".verify-*"))
-	must(t, err)
-	if len(left) > 0 {
-		t.Errorf("directories of the test restore are left: %v", left)
-	}
+	s.verifyDamaged(t, mysqlDumpsTargets(s.sshd, s.sources),
+		filepath.Join(src.target, src.id, name), "mysql-plain")
 }
 
 // TestMysqlDumpsFamily runs both types against a server of the other family: both clients
