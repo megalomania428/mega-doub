@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // mysqlFindPrograms is the sh script that prints name=path for every program named by
@@ -60,7 +62,7 @@ func (m *mysqlServer) wrapPrograms(dir, container, user string, programs,
 			w.forwardDir = m.stand.tmp
 		}
 		script := w.script(container, path, env)
-		if err := writeProgram(filepath.Join(dir, name), script); err != nil {
+		if err := executable.Write(filepath.Join(dir, name), script); err != nil {
 			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/megalomania428/mega-doub/internal/project"
+	"github.com/megalomania428/mega-doub/pkg/executable"
 	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
@@ -126,8 +127,7 @@ func (j *job) prepareKey(ctx context.Context) error {
 		return fmt.Errorf("resolve key passphrase: %w", err)
 	}
 	j.askpass = filepath.Join(dir, "askpass")
-	script := []byte(askpassScript(j.o.passphraseVar))
-	if err := os.WriteFile(j.askpass, script, 0o700); err != nil {
+	if err := executable.Write(j.askpass, askpassScript(j.o.passphraseVar)); err != nil {
 		return fmt.Errorf("write askpass program: %w", err)
 	}
 	return nil

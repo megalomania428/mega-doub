@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/megalomania428/mega-doub/pkg/executable"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -191,7 +192,7 @@ func Test_newFreezeGate(t *testing.T) {
 			out := filepath.Join(dir, "out")
 			fake := filepath.Join(dir, "fake")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >" + shellQuote(out) + "\n"
-			must(t, writeProgram(fake, script))
+			must(t, executable.Write(fake, script))
 			g := newFreezeGate(t, filepath.Join(dir, "gate"), fake)
 			cmd := exec.Command(g.script, tt.args.argv...)
 			must(t, cmd.Start())

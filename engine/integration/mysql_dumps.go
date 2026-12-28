@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/internal/project"
+	"github.com/megalomania428/mega-doub/pkg/executable"
 	"github.com/megalomania428/mega-doub/pkg/mysqlconn"
 )
 
@@ -267,7 +268,7 @@ func mysqlDumpsSpy(t *testing.T, dir, programs string) {
 	must(t, err)
 	for _, e := range entries {
 		script := spyScript(filepath.Join(programs, e.Name()), dir+".log", e.Name())
-		must(t, os.WriteFile(filepath.Join(dir, e.Name()), []byte(script), 0o700))
+		must(t, executable.Write(filepath.Join(dir, e.Name()), script))
 	}
 }
 

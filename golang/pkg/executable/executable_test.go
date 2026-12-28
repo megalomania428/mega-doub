@@ -1,11 +1,10 @@
-//go:build integration && linux
-
-package integration
-
 // cspell:ignore ETXTBSY
+
+package executable
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -14,7 +13,7 @@ import (
 	"testing"
 )
 
-func Test_writeProgram(t *testing.T) {
+func TestWrite(t *testing.T) {
 	type args struct {
 		path   string
 		script string
@@ -40,7 +39,13 @@ func Test_writeProgram(t *testing.T) {
 			neighbors: 8,
 		},
 	}
-	neighbor := requireProgram(t, "true")
+	neighbor, err := exec.LookPath("true")
+	switch {
+	case err != nil && os.Getenv("GITHUB_ACTIONS") == "true":
+		t.Fatalf("the program true: %v", err)
+	case err != nil:
+		t.Skipf("the program true: %v", err)
+	}
 	const writers = 4
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(writers))
 	for _, tt := range tests {
@@ -63,9 +68,9 @@ func Test_writeProgram(t *testing.T) {
 				group.Go(func() {
 					for i := next.Add(1); i <= int64(tt.programs); i = next.Add(1) {
 						path := filepath.Join(dir, fmt.Sprintf("%s-%d", tt.args.path, i))
-						err := writeProgram(path, tt.args.script)
+						err := Write(path, tt.args.script)
 						if (err != nil) != tt.wantErr {
-							t.Errorf("writeProgram() error = %v, wantErr %v", err, tt.wantErr)
+							t.Errorf("Write() error = %v, wantErr %v", err, tt.wantErr)
 							return
 						}
 						if err != nil {

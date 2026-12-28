@@ -31,6 +31,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // pgStandDatabase is the database of TestPostgresStand, with spaces, '=', a quote, a
@@ -839,7 +841,7 @@ func Test_serverTimings_times(t *testing.T) {
 func fakeProgram(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	must(t, writeProgram(path, "#!/bin/sh\n"+body+"\n"))
+	must(t, executable.Write(path, "#!/bin/sh\n"+body+"\n"))
 	return path
 }
 
