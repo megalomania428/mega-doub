@@ -120,6 +120,7 @@ type options struct {
 	dir    string
 	dirSet bool // WithDir was given, even with an empty name
 	format Format
+	closed func(name string)
 }
 
 // WithDir sets the existing empty directory Unpack writes into; Unpack requires it and
@@ -132,6 +133,13 @@ func WithDir(dir string) Option {
 // WithFormat sets the dialect of the stream; it is required.
 func WithFormat(f Format) Option {
 	return func(o *options) { o.format = f }
+}
+
+// WithClosed sets a function that Unpack and Verify call at the end chunk of each file
+// with its path without empty and . elements. A later chunk of MariaDB may still rename,
+// remove or rewrite the file; a file written anew is reported again.
+func WithClosed(fn func(name string)) Option {
+	return func(o *options) { o.closed = fn }
 }
 
 // collect applies opts to empty options.
@@ -193,6 +201,7 @@ func Unpack(ctx context.Context, r io.Reader, opts ...Option) (Stats, error) {
 	}
 	defer func() { _ = root.Close() }()
 	x := newReader(ctx, r, o.format, root)
+	x.closed = o.closed
 	err = x.run()
 	return x.stats, err
 }
@@ -209,6 +218,7 @@ func Verify(ctx context.Context, r io.Reader, opts ...Option) (Stats, error) {
 		return Stats{}, err
 	}
 	x := newReader(ctx, r, o.format, nil)
+	x.closed = o.closed
 	err := x.run()
 	return x.stats, err
 }
@@ -344,6 +354,7 @@ type reader struct {
 	order  []*file             // files in the order of their first chunk
 	buf    []byte
 	stats  Stats
+	closed func(name string) // function of WithClosed, nil without it
 }
 
 // newReader returns a reader of r; a nil root makes it write nothing.
@@ -659,6 +670,9 @@ func (x *reader) end(h header) error {
 	f.open = false
 	x.stats.Files++
 	x.stats.Bytes += f.size
+	if x.closed != nil {
+		x.closed(f.name)
+	}
 	return nil
 }
 

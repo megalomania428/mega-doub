@@ -1,4 +1,4 @@
-// cspell:ignore dumpall pgbasebackup pgdump pgdumpall rclone
+// cspell:ignore dumpall pgbasebackup pgdump pgdumpall rclone xtrabackup
 
 package artifact
 
@@ -10,9 +10,11 @@ import (
 
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/mysqldump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
+	"github.com/megalomania428/mega-doub/pkg/source/xtrabackup"
 )
 
 // at returns the time of the minute m of a fixed day.
@@ -48,7 +50,9 @@ func (testSource) Validate() []config.Problem {
 }
 
 func TestBuiltinLayouts(t *testing.T) {
-	builtin := []string{files.Type, pgdump.Type, pgdumpall.Type, pgbasebackup.Type, "rclone"}
+	builtin := []string{files.Type, pgdump.Type, pgdumpall.Type, pgbasebackup.Type, "rclone",
+		mysqldump.TypeMySQL, mysqldump.TypeMariaDB, xtrabackup.TypeMySQL,
+		xtrabackup.TypeMariaDB}
 	for _, typ := range builtin {
 		if layoutOf(typ) == nil {
 			t.Errorf("layoutOf(%q) = nil, want the built-in layout", typ)
