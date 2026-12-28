@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // portList returns the option that makes the candidate ports of one call come from
@@ -409,7 +411,7 @@ func Test_envWrapper_script(t *testing.T) {
 			w := envWrapper{podman: podman, awk: awk, prefix: "IT_WRAPPER_",
 				user: tt.fields.user, fds: tt.fields.fds}
 			path := filepath.Join(t.TempDir(), "prog")
-			must(t, writeProgram(path, w.script("c", "prog", nil)))
+			must(t, executable.Write(path, w.script("c", "prog", nil)))
 			cmd := exec.Command(path, "a b")
 			cmd.Env = envWithout(w.prefix, os.Environ())
 			for _, open := range tt.args.descriptors {

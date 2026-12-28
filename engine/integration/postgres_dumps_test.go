@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/megalomania428/mega-doub/pkg/executable"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -314,13 +315,13 @@ func Test_spyScript(t *testing.T) {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, tt.program)
-			if err := writeProgram(target, "#!/bin/sh\necho \"target $*\"\n"); err != nil {
+			if err := executable.Write(target, "#!/bin/sh\necho \"target $*\"\n"); err != nil {
 				t.Fatal(err)
 			}
 			log := filepath.Join(work, "spy.log")
 			spy := filepath.Join(work, "spy")
 			script := spyScript(target, log, tt.program)
-			if err := writeProgram(spy, script); err != nil {
+			if err := executable.Write(spy, script); err != nil {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(spy, "a b")

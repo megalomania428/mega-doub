@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/megalomania428/mega-doub/pkg/dump"
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // The databases of the source cluster of TestPostgresDumps.
@@ -198,7 +199,7 @@ func (s *dumpsScenario) spyBin(t *testing.T, work, id string) string {
 		}
 		script := spyScript(filepath.Join(s.src.bin, entry.Name()), dir+".log",
 			entry.Name())
-		must(t, writeProgram(filepath.Join(dir, entry.Name()), script))
+		must(t, executable.Write(filepath.Join(dir, entry.Name()), script))
 	}
 	return dir
 }

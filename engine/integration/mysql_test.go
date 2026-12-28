@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 const (
@@ -481,7 +483,7 @@ func Test_mysqlEnvPrefix(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := envWrapper{podman: podman, awk: awk, prefix: mysqlEnvPrefix}
 			path := filepath.Join(t.TempDir(), "mysql")
-			must(t, writeProgram(path, w.script("c", "mysql", nil)))
+			must(t, executable.Write(path, w.script("c", "mysql", nil)))
 			cmd := exec.Command(path)
 			cmd.Env = append(envWithout("MYSQL", os.Environ()), tt.args.env...)
 			args := strings.Split(strings.TrimSpace(string(output(t, cmd))), "\n")

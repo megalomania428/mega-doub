@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // pgWrapperFailed is the exit code of a wrapper that fails before podman, see
@@ -96,7 +98,7 @@ func (s *pgStand) writeWrappers(dir, container string, paths, env []string) erro
 	for i, name := range pgPrograms {
 		script := s.wrapper(container, paths[i], env)
 		path := filepath.Join(dir, name)
-		if err := writeProgram(path, script); err != nil {
+		if err := executable.Write(path, script); err != nil {
 			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
 		}
 	}
