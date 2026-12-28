@@ -682,6 +682,30 @@ func (holderSource) Validate() []config.Problem { return nil }
 
 func (s holderSource) HoldsControl() bool { return s.hold }
 
+// holderFreezer is a freezer configuration that holds a service slot of an ssh target
+// when hold is set.
+type holderFreezer struct {
+	config.FreezerBase
+	hold bool
+}
+
+func (holderFreezer) Validate() []config.Problem { return nil }
+
+func (f holderFreezer) HoldsControl() bool { return f.hold }
+
+// frozenSource returns a holderSource of hold with a holderFreezer of freezerHold.
+func frozenSource(hold, freezerHold bool) config.SourceConfig {
+	hooks := &config.Hooks{Freeze: &config.Freeze{Config: holderFreezer{hold: freezerHold}}}
+	return holderSource{SourceBase: config.SourceBase{Type: "holder", Hooks: hooks},
+		hold: hold}
+}
+
+// frozenTarget returns the target web with the sources.
+func frozenTarget(sources ...config.SourceConfig) []config.Target {
+	return []config.Target{{TargetSettings: config.TargetSettings{Name: "web"},
+		Sources: sources}}
+}
+
 // holderTarget returns the target name with a source holderSource per value of holds.
 func holderTarget(name string, holds ...bool) config.Target {
 	target := config.Target{TargetSettings: config.TargetSettings{Name: name}}
@@ -718,6 +742,19 @@ func Test_storageRun_transportOptions(t *testing.T) {
 				holderTarget("db", true, true)}, wantControl: 3, wantData: 7},
 		{name: "holders without data sessions", parallelSources: 9,
 			targets: []config.Target{holderTarget("web", true)}, wantControl: 11, wantData: 1},
+		{name: "freezer that holds", parallelSources: 1,
+			targets: frozenTarget(frozenSource(false, true)), wantControl: 3, wantData: 7},
+		{name: "freezer that holds nothing", parallelSources: 1,
+			targets: frozenTarget(frozenSource(false, false)), wantControl: 2, wantData: 8},
+		{name: "source and its freezer", parallelSources: 1,
+			targets: frozenTarget(frozenSource(true, true)), wantControl: 4, wantData: 6},
+		{name: "sources that hold the most", parallelSources: 2,
+			targets: frozenTarget(frozenSource(true, true), frozenSource(false, false),
+				frozenSource(false, true), frozenSource(true, false)), wantControl: 6,
+			wantData: 4},
+		{name: "hooks without a freezer", parallelSources: 1,
+			targets: frozenTarget(holderSource{SourceBase: config.SourceBase{
+				Hooks: &config.Hooks{}}}), wantControl: 2, wantData: 8},
 	}
 	resolver := secret.New(secret.VaultOptions{})
 	logger := slog.New(slog.DiscardHandler)

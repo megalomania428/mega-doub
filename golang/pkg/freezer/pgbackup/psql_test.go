@@ -411,7 +411,7 @@ func Test_psqlSession_freezeThaw(t *testing.T) {
 			want := []transport.Cmd{{Path: filepath.Join(binDir, "psql"),
 				Args: append(slices.Clone(psqlArgs), "host='/var/run/postgresql' "+
 					"hostaddr='' port='5432' dbname='postgres' "+
-					"application_name='mega-doub'")}}
+					"application_name='mega-doub'"), Control: true}}
 			if got := tr.recorded(); !reflect.DeepEqual(got, want) {
 				t.Errorf("commands = %#v, want %#v", got, want)
 			}
@@ -595,7 +595,7 @@ func Test_psqlSession_password(t *testing.T) {
 				Args: slices.Concat([]string{"-c", passwordScript, "sh",
 					filepath.Join(binDir, "psql")}, psqlArgs,
 					[]string{"host='/var/run/postgresql' hostaddr='' port='5432' " +
-						"dbname='postgres' application_name='mega-doub'"})}}
+						"dbname='postgres' application_name='mega-doub'"}), Control: true}}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("commands = %#v, want %#v", got, want)
 			}

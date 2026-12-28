@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -86,6 +87,48 @@ func startFake(t *testing.T, markers int, closeInput bool) *Session {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
+}
+
+// errNoPipe is the error of Pipe of pipeCommand.
+var errNoPipe = errors.New("no pipe")
+
+// pipeCommand is a transport that keeps the command of Pipe and does not start it.
+type pipeCommand struct {
+	transport.Transport
+	cmd transport.Cmd
+}
+
+func (p *pipeCommand) Pipe(_ context.Context, cmd transport.Cmd) (io.ReadWriteCloser,
+	func() error, error) {
+	p.cmd = cmd
+	return nil, nil, errNoPipe
+}
+
+func TestSession_Launch(t *testing.T) {
+	tests := []struct {
+		name    string
+		control bool
+		cmd     transport.Cmd
+		want    bool
+	}{
+		{name: "data command"},
+		{name: "service command", control: true, want: true},
+		{name: "service command of the caller", cmd: transport.Cmd{Control: true},
+			want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tr := &pipeCommand{}
+			s := New(Config{Program: "fake", Request: markRequest, Control: tt.control})
+			err := s.Launch(context.Background(), context.Background(), tr, tt.cmd, "")
+			if !errors.Is(err, errNoPipe) {
+				t.Fatalf("Session.Launch() error = %v, want %v", err, errNoPipe)
+			}
+			if tr.cmd.Control != tt.want {
+				t.Errorf("Control of the command = %v, want %v", tr.cmd.Control, tt.want)
+			}
+		})
+	}
 }
 
 func TestSession_Query(t *testing.T) {

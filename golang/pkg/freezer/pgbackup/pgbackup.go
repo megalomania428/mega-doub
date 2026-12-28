@@ -90,6 +90,13 @@ func (c Config) Validate() []config.Problem {
 	return problems
 }
 
+// HoldsControl tells that the freezer holds a service session of an ssh target from
+// Freeze to Thaw: only psql on the target takes one.
+func (c Config) HoldsControl() bool {
+	e := c.Effective()
+	return *e.Client == pgconn.ClientPsql && *e.RunOn == pgconn.RunOnTarget
+}
+
 // waitForArchive returns the effective wait_for_archive.
 func (c Config) waitForArchive() bool {
 	return c.WaitForArchive == nil || *c.WaitForArchive

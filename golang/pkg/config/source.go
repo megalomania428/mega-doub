@@ -24,9 +24,9 @@ type TargetValidator interface {
 	ValidateTarget(target *TargetSettings) []Problem
 }
 
-// ControlHolder is implemented by a source configuration whose source may hold a
-// service session of an ssh target for its whole run; the target gets one more service
-// session for each such source.
+// ControlHolder is implemented by a source or freezer configuration that may hold a
+// service session of an ssh target while the source runs; the target adds sessions only
+// for holders of the sources that can run at once.
 type ControlHolder interface {
 	HoldsControl() bool
 }

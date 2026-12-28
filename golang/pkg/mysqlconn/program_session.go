@@ -48,7 +48,8 @@ type ProgramSession struct {
 // mysql output of stderr. The first query of the session is VERSION(): a server of
 // another family or older than the series of its family is an error, as in
 // Client.Version. The place lives on a context of its own; until the session opens, the
-// end of ctx cancels it too, and the open session outlives ctx.
+// end of ctx cancels it too, and the open session outlives ctx. With run_on: target the
+// program holds a service session of an ssh target, not a data one, until Close.
 func (c Config) ProgramSession(ctx context.Context, opts ...Option) (*ProgramSession,
 	error) {
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -63,7 +64,7 @@ func (c Config) ProgramSession(ctx context.Context, opts ...Option) (*ProgramSes
 	ps := &ProgramSession{s: pipesession.New(pipesession.Config{Program: program,
 		Request: programRequest, MarkerLines: programMarkerLines,
 		Stderr: lines.NewWriter(Output(p.Logger(), slog.LevelInfo, program, "stderr")),
-		Cancel: cancel, Cleanup: p.Close, CloseInput: true})}
+		Cancel: cancel, Cleanup: p.Close, CloseInput: true, Control: true})}
 	err = ps.launch(ctx, life, p, program)
 	if !stop() && err == nil {
 		err = ctx.Err()

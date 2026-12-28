@@ -122,7 +122,7 @@ func openPsql(ctx context.Context, cfg pgconn.Config, target, local transport.Tr
 		Stderr:  lines.NewWriter(pgconn.Output(log, slog.LevelInfo, psqlProgram, "stderr")),
 		Cancel:  cancel, Cleanup: place.Close, Timeout: psqlCloseTimeout,
 		Grace: psqlCloseGrace, Hung: errPsqlHung, TooLarge: errAnswerTooLarge,
-		Ended: errPsqlEnded})}
+		Ended: errPsqlEnded, Control: true})}
 	err = s.launch(ctx, life, place, cfg.Password, secrets)
 	if !stop() && err == nil {
 		err = ctx.Err()
