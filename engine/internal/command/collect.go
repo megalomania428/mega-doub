@@ -69,32 +69,49 @@ func newTransport(_ context.Context, t config.TargetSettings,
 }
 
 // transportOptions gives the ssh target name a service slot per parallel source plus
-// one, so that a renew never waits behind a long pre, and one more per source of the
-// target that holds a service slot for its whole run, at most parallel_sources more. The
-// rest of the sessions, at least one, carries the data.
+// one, so that a renew never waits behind a long pre, and the slots that its sources
+// hold for their whole run, see heldControl. The rest of the sessions, at least one,
+// carries the data.
 func (sr storageRun) transportOptions(name string) TransportOptions {
 	c := sr.loaded.Config
 	ps := c.Global.ParallelSources
-	control := ps + 1 + min(holders(c, name), ps)
+	control := ps + 1 + heldControl(c, name, ps)
 	return TransportOptions{Resolver: sr.resolver, Logger: sr.logger,
 		ControlSessions: control, DataSessions: max(1, sshSessions-control)}
 }
 
-// holders counts the sources of the target name whose configuration holds a service
-// slot of an ssh target for the whole run of the source.
-func holders(c *config.Config, name string) int {
-	n := 0
+// heldControl returns the most service slots that the sources of the ssh target name
+// hold at once for their whole run: at most ps of them run together, and each may hold a
+// slot of its own and one of its freezer.
+func heldControl(c *config.Config, name string, ps int) int {
+	var held []int
 	for _, t := range c.Targets {
 		if t.Name != name {
 			continue
 		}
 		for _, s := range t.Sources {
-			if h, ok := s.(config.ControlHolder); ok && h.HoldsControl() {
-				n++
+			n := controlSlots(s)
+			if h := s.SourceHooks(); h != nil && h.Freeze != nil {
+				n += controlSlots(h.Freeze.Config)
 			}
+			held = append(held, n)
 		}
 	}
-	return n
+	slices.Sort(held)
+	sum := 0
+	for _, n := range held[max(0, len(held)-ps):] {
+		sum += n
+	}
+	return sum
+}
+
+// controlSlots returns 1 when cfg, the configuration of a source or of a freezer, holds
+// a service slot of an ssh target, and 0 otherwise.
+func controlSlots(cfg any) int {
+	if h, ok := cfg.(config.ControlHolder); ok && h.HoldsControl() {
+		return 1
+	}
+	return 0
 }
 
 // transportFactory returns the factory of the runner: the transport factory of the run,

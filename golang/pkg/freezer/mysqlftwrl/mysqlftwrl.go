@@ -78,6 +78,13 @@ func (c Config) Validate() []config.Problem {
 	return problems
 }
 
+// HoldsControl tells that the freezer holds a service session of an ssh target from
+// Freeze to Thaw: only the program mysql or mariadb on the target takes one.
+func (c Config) HoldsControl() bool {
+	e := c.Effective()
+	return *e.Client == mysqlconn.ClientMysql && *e.RunOn == mysqlconn.RunOnTarget
+}
+
 // family returns flavor, "" without the key.
 func (c Config) family() mysqlconn.Family {
 	if c.Flavor == nil {

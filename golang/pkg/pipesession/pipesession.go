@@ -74,6 +74,10 @@ type Config struct {
 	// ends: a program that the signal of the transport misses, such as one in a subshell
 	// of a wrapper under sudo, ends at the end of its stdin.
 	CloseInput bool
+	// Control starts the program as a service command, see transport.Cmd.Control, so an
+	// open session takes no data session of an ssh target; false leaves Control of the
+	// command.
+	Control bool
 }
 
 // Session is a session in a process of a program. A failed query that ends the program
@@ -137,6 +141,9 @@ func (s *Session) Launch(ctx, life context.Context, tr transport.Transport,
 	cmd transport.Cmd, password string) error {
 	if s.cfg.Stderr != nil {
 		cmd.Stderr = s.cfg.Stderr
+	}
+	if s.cfg.Control {
+		cmd.Control = true
 	}
 	stream, wait, err := tr.Pipe(life, cmd)
 	if err != nil {

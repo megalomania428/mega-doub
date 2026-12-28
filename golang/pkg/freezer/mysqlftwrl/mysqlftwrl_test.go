@@ -184,6 +184,29 @@ func TestConfig_Warnings(t *testing.T) {
 	}
 }
 
+func TestConfig_HoldsControl(t *testing.T) {
+	tests := []struct {
+		name string
+		c    mysqlconn.Config
+		want bool
+	}{
+		{name: "default", want: true},
+		{name: "mysql on the target", c: mysqlconn.Config{Client: ptr(mysqlconn.ClientMysql),
+			RunOn: ptr(mysqlconn.RunOnTarget)}, want: true},
+		{name: "mysql on the local host",
+			c: mysqlconn.Config{RunOn: ptr(mysqlconn.RunOnLocal)}},
+		{name: "driver", c: mysqlconn.Config{Client: ptr(mysqlconn.ClientDriver)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var h config.ControlHolder = Config{Config: tt.c}
+			if got := h.HoldsControl(); got != tt.want {
+				t.Errorf("Config.HoldsControl() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestConfig_MarshalYAML(t *testing.T) {
 	set := driverConfig()
 	set.User = ptr("backup")
