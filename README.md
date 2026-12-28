@@ -1839,6 +1839,7 @@ mega-doub repair [--resurrect] [--rewrite] [flags of check]
 
 - Without `--files` and `--chunks` the check looks only at the metadata and tells whether every chunk exists; no data is downloaded.
 - `--chunks` downloads and verifies every chunk once. The chunks that the cache `verified_chunks` of `global.state_dir` already holds are skipped, and the new successes are added to it.
+  - On `arm64` a chunk that an old official Duplicacy such as 3.0.1 wrote with a wrong erasure coding hash passes with a warning, but every check reads it again until `repair --chunks --rewrite` rewrites it.
 - `--files` restores every file of every selected revision in memory and wins over `--chunks`.
 - A manual `--chunks` or `--files` needs no consent flag and does not depend on the schedule of the checks of `backup`.
 - `--fossils` looks for a missing chunk among the fossils and does not bring them back.

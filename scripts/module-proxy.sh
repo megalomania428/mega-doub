@@ -49,11 +49,11 @@ fetch() {
   mv -T "${work}/${name}" "${proxy}"
 }
 # The tags, the archives and the versions follow the versions in scripts/engine-mod.sh.
-duplicacy_proxy='duplicacy-3_3_0-p003-goproxy'
+duplicacy_proxy='duplicacy-3_3_0-p004-goproxy'
 rclone_proxy='rclone-1_76_0-p003-goproxy'
 mongo_proxy='mongo-tools-100_20_1-p002-goproxy'
-fetch 'duplicacy-v3.3.0p003' "${duplicacy_proxy}" \
-  'duplicacy.invalid/v3/@v/v3.3.0-p003.zip'
+fetch 'duplicacy-v3.3.0p004' "${duplicacy_proxy}" \
+  'duplicacy.invalid/v3/@v/v3.3.0-p004.zip'
 fetch 'rclone-v1.76.0p003' "${rclone_proxy}" 'rclone.invalid/@v/v1.76.0-p003.zip'
 fetch 'mongo-tools-v100.20.1p002' "${mongo_proxy}" \
   'mongo-tools.invalid/@v/v0.100.20-1.p002.zip'
