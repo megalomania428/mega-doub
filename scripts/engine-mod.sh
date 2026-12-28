@@ -102,6 +102,7 @@ log="${work}/tidy.log"
   printf '\tgithub.com/rclone/rclone v1.76.0\n'
   printf '\tgithub.com/mongodb/mongo-tools v0.0.0-20261102162629-99fd6bc7140e\n'
   printf '\tgo.mongodb.org/mongo-driver/v2 v2.9.2\n'
+  printf '\tgithub.com/go-sql-driver/mysql v1.11.0\n'
   printf '\tgithub.com/nxadm/tail v1.4.11\n'
   printf '\tgolang.org/x/sys v0.50.0\n'
   printf '\t%s v0.0.0-00010101000000-000000000000\n)\n\n' "${module}"

@@ -7,6 +7,7 @@ package integration
 // cspell:ignore ёж
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -117,18 +118,25 @@ func mysqlDumpsTargets(ssh *sshServer, sources []mysqlDumpsSource) string {
 			here.WriteString(s.yaml())
 		}
 	}
+	return mysqlTargets(ssh, here.String(), loop.String())
+}
+
+// mysqlTargets returns the YAML of the key targets with the items here of the sources of
+// mysqlDumpsHere and the items loop of those of mysqlDumpsLoop on ssh. A target without
+// items is left out; without both it is "".
+func mysqlTargets(ssh *sshServer, here, loop string) string {
 	var b strings.Builder
-	if len(sources) > 0 {
+	if here != "" || loop != "" {
 		b.WriteString("targets:\n")
 	}
-	if here.Len() > 0 {
+	if here != "" {
 		fmt.Fprintf(&b, "  - name: %s\n    transport: local\n    sources:\n",
 			mysqlDumpsHere)
-		b.WriteString(here.String())
+		b.WriteString(here)
 	}
-	if loop.Len() > 0 {
+	if loop != "" {
 		mongoSSHTarget(&b, ssh)
-		b.WriteString(loop.String())
+		b.WriteString(loop)
 	}
 	return b.String()
 }
@@ -222,11 +230,39 @@ func mysqlDumpsLimitedGrants(mariadb bool) string {
 	return script
 }
 
+// mysqlScenario is a configuration of mega-doub whose revisions the command restore of
+// mega-doub restores.
+type mysqlScenario struct {
+	*megaScenario
+	global string // more keys of the section global, lines with their indent
+	// end of the last backup
+	ended time.Time
+}
+
+// newMysqlScenario returns the scenario name with a directory for restore_dir, see
+// newMegaScenario.
+func newMysqlScenario(t *testing.T, name, bin string, env,
+	secrets []string) *mysqlScenario {
+	t.Helper()
+	base := newMegaScenario(t, name, bin, duplicacyCLI{}, env, secrets)
+	base.base.restoreDir = filepath.Join(base.base.dir, "restore")
+	must(t, os.Mkdir(base.base.restoreDir, 0o700))
+	return &mysqlScenario{megaScenario: base}
+}
+
+// configure writes the configuration file: the storage of the scenario with the keys
+// global, then targets, the YAML of the key targets.
+func (s *mysqlScenario) configure(t *testing.T, targets string) {
+	t.Helper()
+	base := strings.Replace(s.base.yaml(), "global:\n", "global:\n"+s.global, 1)
+	must(t, os.WriteFile(s.config, []byte(base+targets), 0o600))
+}
+
 // mysqlDumpsScenario backs up the databases of a server with the sources of logical
 // dumps, restores the revisions with the command restore of mega-doub and loads the
 // restored dumps into a new server.
 type mysqlDumpsScenario struct {
-	*megaScenario
+	*mysqlScenario
 	stand   *mysqlStand
 	server  *mysqlServer
 	sshd    *sshServer
@@ -234,8 +270,6 @@ type mysqlDumpsScenario struct {
 	spies   string             // directory of the wrappers of the sources of loop
 	// contents of the copy directory after the first two backups by revision
 	sums map[int]map[string]string
-	// end of the last backup
-	ended time.Time
 }
 
 // newMysqlDumpsScenario starts a server of kind and its container of run_on: local,
@@ -249,13 +283,11 @@ func newMysqlDumpsScenario(t *testing.T, s *mysqlStand, kind mysqlKind, sshd *ss
 	m.createDatabase(t, mysqlDumpsSkip, 1, 3)
 	m.sql(t, "", mysqlDumpsSeed())
 	// An empty SSH_CONNECTION lets the wrappers tell a start over ssh from the others.
-	base := newMegaScenario(t, "dumps-"+kind.key(), bin, duplicacyCLI{},
+	base := newMysqlScenario(t, "dumps-"+kind.key(), bin,
 		[]string{"SSH_CONNECTION=", mysqlDumpsPasswordVar + "=" + m.password,
 			mysqlDumpsLimitedPasswordVar + "=" + mysqlDumpsLimitedPassword},
 		[]string{m.rootPassword, m.password, mysqlDumpsLimitedPassword})
-	base.base.restoreDir = filepath.Join(base.base.dir, "restore")
-	must(t, os.Mkdir(base.base.restoreDir, 0o700))
-	return &mysqlDumpsScenario{megaScenario: base, stand: s, server: m, sshd: sshd,
+	return &mysqlDumpsScenario{mysqlScenario: base, stand: s, server: m, sshd: sshd,
 		spies: t.TempDir(), sums: map[int]map[string]string{}}
 }
 
@@ -326,10 +358,22 @@ func (s *mysqlDumpsScenario) source(id, port, user, password string) mysqlDumpsS
 
 // backup runs backup after mongoDumpsGap since the end of the previous one, wants the
 // exit code and returns the records and the revision.
-func (s *mysqlDumpsScenario) backup(t *testing.T, code int) (records, int) {
+func (s *mysqlScenario) backup(t *testing.T, code int) (records, int) {
+	t.Helper()
+	return s.endBackup(t, s.startBackup(t), code)
+}
+
+// startBackup starts backup after mongoDumpsGap since the end of the previous one.
+func (s *mysqlScenario) startBackup(t *testing.T) *megaRun {
 	t.Helper()
 	time.Sleep(time.Until(s.ended.Add(mongoDumpsGap)))
-	recs, rev := s.finishBackup(t, s.start(t, "backup"), code)
+	return s.start(t, "backup")
+}
+
+// endBackup waits for the backup of startBackup, see backup.
+func (s *mysqlScenario) endBackup(t *testing.T, run *megaRun, code int) (records, int) {
+	t.Helper()
+	recs, rev := s.finishBackup(t, run, code)
 	s.ended = time.Now()
 	return recs, rev
 }
@@ -337,13 +381,65 @@ func (s *mysqlDumpsScenario) backup(t *testing.T, code int) (records, int) {
 // restoreRevision restores the revision with the command restore of mega-doub into a new
 // directory of the test, compares the tree with the copy directory after the backup of
 // the revision and returns the directory.
-func (s *mysqlDumpsScenario) restoreRevision(t *testing.T, rev int) string {
+func (s *mysqlScenario) restoreRevision(t *testing.T, rev int) string {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "restored")
+	return s.restoreIn(t, t.TempDir(), rev)
+}
+
+// restoreIn is restoreRevision into a new directory in root.
+func (s *mysqlScenario) restoreIn(t *testing.T, root string, rev int) string {
+	t.Helper()
+	dir := filepath.Join(root, "restored")
 	recs := s.wait(t, s.start(t, fmt.Sprintf("restore --revision %d --dir %s", rev, dir)),
 		0)
 	wantRecord(t, recs, "restore completed", nil)
 	wantTree(t, dir, s.expected[rev])
 	s.checkTree(t, dir)
 	return dir
+}
+
+// verifyWhole verifies the whole revision and wants the kinds and the results of its
+// artifacts in the report, such as "mysql-plain ok", to be want by the path.
+func (s *mysqlScenario) verifyWhole(t *testing.T, rev int, want map[string]string) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "report.json")
+	recs := s.wait(t, s.start(t, fmt.Sprintf("verify --revision %d --bytes=-1 --report %s",
+		rev, file)), 0)
+	wantRecord(t, recs, "verify completed", nil)
+	data, err := os.ReadFile(file)
+	must(t, err)
+	var report struct {
+		Artifacts []struct {
+			Path   string `json:"path"`
+			Kind   string `json:"kind"`
+			Result string `json:"result"`
+		} `json:"artifacts"`
+	}
+	must(t, json.Unmarshal(data, &report))
+	got := map[string]string{}
+	for _, a := range report.Artifacts {
+		got[a.Path] = a.Kind + " " + a.Result
+	}
+	diffSums(t, "report of verify", got, want)
+}
+
+// verifyDamaged backs up the copy directory with the damaged artifact path of the kind
+// without running the sources and wants verify with targets to fail this artifact only
+// and to leave no directory.
+func (s *mysqlScenario) verifyDamaged(t *testing.T, targets, path, kind string) {
+	t.Helper()
+	s.configure(t, "")
+	s.backup(t, 0)
+	s.configure(t, targets)
+	recs := s.wait(t, s.start(t, "verify --bytes=-1"), 6)
+	wantRecord(t, recs, "verify failed", nil)
+	wantRecord(t, recs, "artifact failed", map[string]string{"kind": kind, "path": path})
+	if failed := recs.find("artifact failed", nil); len(failed) != 1 {
+		t.Errorf("records artifact failed: %v, want one", failed)
+	}
+	left, err := filepath.Glob(filepath.Join(s.base.restoreDir, ".verify-*"))
+	must(t, err)
+	if len(left) > 0 {
+		t.Errorf("directories of the test restore are left: %v", left)
+	}
 }
