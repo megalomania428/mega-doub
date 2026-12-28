@@ -1003,6 +1003,54 @@ func TestVerify_nilReader(t *testing.T) {
 	}
 }
 
+func TestWithClosed(t *testing.T) {
+	rewritten := bytes.Join([][]byte{mkP("a", 0, "ab"), mkP("./b//c", 0, "x"), mkE("a"),
+		mkE("./b//c"), mkRename("a", "d"), mkData(2, 'P', "d", 0, "yz"), mkE("d")}, nil)
+	open := bytes.Join([][]byte{mkE("a"), mkP("b", 0, "x")}, nil)
+	type args struct {
+		stream []byte
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    []string
+		wantErr error
+	}{
+		{
+			name: "closed and rewritten files",
+			args: args{stream: rewritten},
+			want: []string{"a", "b/c", "d"},
+		},
+		{
+			name:    "file without its end chunk",
+			args:    args{stream: open},
+			want:    []string{"a"},
+			wantErr: errUnclosed,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var verified, unpacked []string
+			_, err := Verify(context.Background(), bytes.NewReader(tt.args.stream),
+				WithFormat(MariaDB),
+				WithClosed(func(name string) { verified = append(verified, name) }))
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Verify() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			_, err = Unpack(context.Background(), bytes.NewReader(tt.args.stream),
+				WithFormat(MariaDB), WithDir(t.TempDir()),
+				WithClosed(func(name string) { unpacked = append(unpacked, name) }))
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Unpack() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(verified, tt.want) || !reflect.DeepEqual(unpacked, tt.want) {
+				t.Errorf("WithClosed() in Verify = %q, in Unpack = %q, want %q", verified,
+					unpacked, tt.want)
+			}
+		})
+	}
+}
+
 func TestChunkError_Error(t *testing.T) {
 	tests := []struct {
 		name string

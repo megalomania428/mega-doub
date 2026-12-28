@@ -12,6 +12,10 @@
 /golang/pkg/artifact/testdata/dump-cut.tar
 /golang/pkg/artifact/testdata/dump-no-end.tar
 /golang/pkg/artifact/testdata/dump.tar
+/golang/pkg/artifact/testdata/mariadb-11.8-globals.sql
+/golang/pkg/artifact/testdata/mariadb-11.8.sql
+/golang/pkg/artifact/testdata/mysql-8.4-globals.sql
+/golang/pkg/artifact/testdata/mysql-8.4.sql
 /golang/pkg/artifact/testdata/pg15-cut-block.dump
 /golang/pkg/artifact/testdata/pg15-cut-data.dump
 /golang/pkg/artifact/testdata/pg15.dump

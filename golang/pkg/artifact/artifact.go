@@ -1,4 +1,4 @@
-// cspell:ignore dumpall rclone
+// cspell:ignore binlog dumpall ftwrl mariadb mbstream rclone xtrabackup
 
 // Package artifact checks restored artifacts of sources: it maps the files of a revision
 // to artifacts by the type of their source and checks each artifact by its kind.
@@ -19,6 +19,13 @@ const (
 	KindCustom  = "pg-custom"  // pg_dump in the custom format
 	KindTar     = "tar"        // a tar archive
 	KindUnknown = "unknown"    // a file of no known kind, only its size is checked
+
+	KindMySQLPlain    = "mysql-plain"    // mysqldump and mariadb-dump
+	KindMySQLGlobals  = "mysql-globals"  // the globals of mysqldump and mariadb-dump
+	KindMySQLXbstream = "mysql-xbstream" // the stream of xtrabackup
+	KindMySQLMbstream = "mysql-mbstream" // the stream of mariadb-backup
+	KindMySQLBackup   = "mysql-backup"   // the directory of xtrabackup and mariadb-backup
+	KindMySQLBinlog   = "mysql-binlog"   // the file of the freezer mysql-ftwrl
 )
 
 // ErrUnsupported is wrapped by the error of a check that cannot read the version of the
@@ -46,6 +53,13 @@ var checks = map[string]Check{
 	KindCustom:  checkCustom,
 	KindTar:     checkTar,
 	KindUnknown: checkSize,
+
+	KindMySQLPlain:    checkMySQLDump,
+	KindMySQLGlobals:  checkMySQLDump,
+	KindMySQLXbstream: checkXbstream,
+	KindMySQLMbstream: checkMbstream,
+	KindMySQLBackup:   checkBackup,
+	KindMySQLBinlog:   checkBinlog,
 }
 
 // layouts maps a source type to the layout of its directory.
@@ -55,6 +69,11 @@ var layouts = map[string]Layout{
 	"pg_dump":       pgDumpLayout,
 	"pg_dumpall":    pgDumpAllLayout,
 	"pg_basebackup": pgBaseBackupLayout,
+
+	"mysqldump":      mysqlDumpLayout,
+	"mariadb-dump":   mysqlDumpLayout,
+	"xtrabackup":     mysqlBackupLayout,
+	"mariadb-backup": mysqlBackupLayout,
 }
 
 // Register adds the check of one kind. It panics on an empty kind, on a nil check and on
