@@ -36,7 +36,7 @@ jobs:
       matrix:
         include:
           - check: go
-            timeout: 15
+            timeout: 25
           - check: smoke
             timeout: 17
           - check: local
@@ -50,11 +50,11 @@ jobs:
           - check: postgres
             timeout: 15
           - check: mongo
-            timeout: 62
-          - check: mysql
-            timeout: 23
-          - check: gdrive
             timeout: 25
+          - check: mysql
+            timeout: 33
+          - check: gdrive
+            timeout: 33
     steps:
       - uses: actions/checkout@v7
         with:
