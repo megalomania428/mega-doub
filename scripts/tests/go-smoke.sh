@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cspell:ignore doub fsynclock mapfile mktemp testdata
+# cspell:ignore doub fsynclock mapfile mariadb mktemp testdata
 # Checks the exit codes of the mega-doub binary given as the only argument: the commands,
 # the configuration files of golang/testdata and init, backup and prune on a local
 # storage in RUNNER_TEMP, or /tmp without it. The binary is not built here.
@@ -124,16 +124,17 @@ rclone_head=('---' 'global:' "  copy_dir: '${dir}/rclone/copy'"
     >"${freeze_dir}/target.yaml" || exit 1
   expect 2 config validate -c "${freeze_dir}/target.yaml"
 ) || exit 1
+# The head of the configurations of MongoDB and MySQL up to the sources of a target.
+db_head=('---' 'global:' "  copy_dir: '${dir}/db/copy'"
+  "  state_dir: '${dir}/db/state'" 'storage:' "  url: '${dir}/db/storage'"
+  '  snapshot_id: smoke' "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:'
+  '  - name: local' '    transport: local' '    sources:')
 # MongoDB: the source mongodb with the defaults is valid, and so is the freezer provider
 # mongo-fsynclock of a files source; mongo-fsynclock locks one server, so replica_set is
 # a problem.
-mongo_head=('---' 'global:' "  copy_dir: '${dir}/mongo/copy'"
-  "  state_dir: '${dir}/mongo/state'" 'storage:' "  url: '${dir}/mongo/storage'"
-  '  snapshot_id: smoke' "  password: 'env:MEGA_DOUB_SMOKE_PASSWORD'" 'targets:'
-  '  - name: local' '    transport: local' '    sources:')
 (
   mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
-  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+  printf '%s\n' "${db_head[@]}" '      - id: databases' '        type: mongodb' \
     >"${mongo_dir}/mongodb.yaml" || exit 1
   expect 0 config validate -c "${mongo_dir}/mongodb.yaml"
 ) || exit 1
@@ -141,10 +142,10 @@ mongo_head=('---' 'global:' "  copy_dir: '${dir}/mongo/copy'"
   mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
   mongo_freeze=('      - id: data' '        type: files' "        paths: ['/srv/./data']"
     '        hooks:' '          freeze:' '            provider: mongo-fsynclock')
-  printf '%s\n' "${mongo_head[@]}" "${mongo_freeze[@]}" >"${mongo_dir}/freeze.yaml" ||
+  printf '%s\n' "${db_head[@]}" "${mongo_freeze[@]}" >"${mongo_dir}/freeze.yaml" ||
     exit 1
   expect 0 config validate -c "${mongo_dir}/freeze.yaml"
-  printf '%s\n' "${mongo_head[@]}" "${mongo_freeze[@]}" '            replica_set: rs0' \
+  printf '%s\n' "${db_head[@]}" "${mongo_freeze[@]}" '            replica_set: rs0' \
     >"${mongo_dir}/replica-set.yaml" || exit 1
   expect 2 config validate -c "${mongo_dir}/replica-set.yaml"
 ) || exit 1
@@ -152,17 +153,48 @@ mongo_head=('---' 'global:' "  copy_dir: '${dir}/mongo/copy'"
 # so it allows no selection of databases.
 (
   mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
-  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+  printf '%s\n' "${db_head[@]}" '      - id: databases' '        type: mongodb' \
     "        uri: 'plain:mongodb://db.example.invalid:27017'" '        user: backup' \
     >"${mongo_dir}/uri-user.yaml" || exit 1
   expect 2 config validate -c "${mongo_dir}/uri-user.yaml"
 ) || exit 1
 (
   mongo_dir="$(mktemp -d -p "${dir}")" || exit 1
-  printf '%s\n' "${mongo_head[@]}" '      - id: databases' '        type: mongodb' \
+  printf '%s\n' "${db_head[@]}" '      - id: databases' '        type: mongodb' \
     '        oplog: true' "        databases_include: ['app_.*']" \
     >"${mongo_dir}/oplog-selection.yaml" || exit 1
   expect 2 config validate -c "${mongo_dir}/oplog-selection.yaml"
+) || exit 1
+# MySQL: each type is valid with the defaults, an option that mega-doub manages is a
+# problem in args, and a physical copy reads the data directory, so run_on: local is a
+# problem.
+for type in mysqldump mariadb-dump xtrabackup mariadb-backup; do
+  (
+    mysql_dir="$(mktemp -d -p "${dir}")" || exit 1
+    source=('      - id: databases' "        type: ${type}")
+    printf '%s\n' "${db_head[@]}" "${source[@]}" >"${mysql_dir}/valid.yaml" || exit 1
+    expect 0 config validate -c "${mysql_dir}/valid.yaml"
+    option='--result-file=dump.sql'
+    if [[ "${type}" == *backup ]]; then
+      option='--compress'
+    fi
+    printf '%s\n' "${db_head[@]}" "${source[@]}" "        args: ['${option}']" \
+      >"${mysql_dir}/forbidden.yaml" || exit 1
+    expect 2 config validate -c "${mysql_dir}/forbidden.yaml"
+    if [[ "${type}" == *backup ]]; then
+      printf '%s\n' "${db_head[@]}" "${source[@]}" '        run_on: local' \
+        >"${mysql_dir}/local.yaml" || exit 1
+      expect 2 config validate -c "${mysql_dir}/local.yaml"
+    fi
+  ) || exit 1
+done
+(
+  mysql_dir="$(mktemp -d -p "${dir}")" || exit 1
+  printf '%s\n' "${db_head[@]}" '      - id: data' '        type: files' \
+    "        paths: ['/srv/./data']" '        hooks:' '          freeze:' \
+    '            provider: mysql-ftwrl' '            flavor: mysql' \
+    >"${mysql_dir}/freeze.yaml" || exit 1
+  expect 0 config validate -c "${mysql_dir}/freeze.yaml"
 ) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
