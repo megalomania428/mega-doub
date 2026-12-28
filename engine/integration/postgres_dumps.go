@@ -198,7 +198,7 @@ func (s *dumpsScenario) spyBin(t *testing.T, work, id string) string {
 		}
 		script := spyScript(filepath.Join(s.src.bin, entry.Name()), dir+".log",
 			entry.Name())
-		must(t, os.WriteFile(filepath.Join(dir, entry.Name()), []byte(script), 0o700))
+		must(t, writeProgram(filepath.Join(dir, entry.Name()), script))
 	}
 	return dir
 }

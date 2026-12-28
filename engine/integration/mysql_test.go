@@ -481,7 +481,7 @@ func Test_mysqlEnvPrefix(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := envWrapper{podman: podman, awk: awk, prefix: mysqlEnvPrefix}
 			path := filepath.Join(t.TempDir(), "mysql")
-			must(t, os.WriteFile(path, []byte(w.script("c", "mysql", nil)), 0o700))
+			must(t, writeProgram(path, w.script("c", "mysql", nil)))
 			cmd := exec.Command(path)
 			cmd.Env = append(envWithout("MYSQL", os.Environ()), tt.args.env...)
 			args := strings.Split(strings.TrimSpace(string(output(t, cmd))), "\n")

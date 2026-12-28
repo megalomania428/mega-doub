@@ -409,7 +409,7 @@ func Test_envWrapper_script(t *testing.T) {
 			w := envWrapper{podman: podman, awk: awk, prefix: "IT_WRAPPER_",
 				user: tt.fields.user, fds: tt.fields.fds}
 			path := filepath.Join(t.TempDir(), "prog")
-			must(t, os.WriteFile(path, []byte(w.script("c", "prog", nil)), 0o700))
+			must(t, writeProgram(path, w.script("c", "prog", nil)))
 			cmd := exec.Command(path, "a b")
 			cmd.Env = envWithout(w.prefix, os.Environ())
 			for _, open := range tt.args.descriptors {
