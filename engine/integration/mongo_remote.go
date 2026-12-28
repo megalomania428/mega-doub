@@ -182,7 +182,7 @@ func (r mongoRemote) isolated(t *testing.T, s *megaScenario) {
 exec "$IT_PODMAN" exec -e ` + passwordVariable + ` -e ` + mongoDumpsPasswordVariable +
 		` "$IT_CLIENT" /client "$@"
 `
-	must(t, os.WriteFile(s.bin, []byte(script), 0o700))
+	must(t, writeProgram(s.bin, script))
 }
 
 // A monitoring connection to a secondary is not a read of the collection.

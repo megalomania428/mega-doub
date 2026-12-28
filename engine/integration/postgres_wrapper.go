@@ -8,7 +8,6 @@ package integration
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -97,7 +96,7 @@ func (s *pgStand) writeWrappers(dir, container string, paths, env []string) erro
 	for i, name := range pgPrograms {
 		script := s.wrapper(container, paths[i], env)
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		if err := writeProgram(path, script); err != nil {
 			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
 		}
 	}

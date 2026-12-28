@@ -191,7 +191,7 @@ func Test_newFreezeGate(t *testing.T) {
 			out := filepath.Join(dir, "out")
 			fake := filepath.Join(dir, "fake")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >" + shellQuote(out) + "\n"
-			must(t, os.WriteFile(fake, []byte(script), 0o700))
+			must(t, writeProgram(fake, script))
 			g := newFreezeGate(t, filepath.Join(dir, "gate"), fake)
 			cmd := exec.Command(g.script, tt.args.argv...)
 			must(t, cmd.Start())

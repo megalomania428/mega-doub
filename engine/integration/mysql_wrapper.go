@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -61,8 +60,7 @@ func (m *mysqlServer) wrapPrograms(dir, container, user string, programs,
 			w.forwardDir = m.stand.tmp
 		}
 		script := w.script(container, path, env)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script),
-			0o700); err != nil {
+		if err := writeProgram(filepath.Join(dir, name), script); err != nil {
 			return fmt.Errorf("wrapper %s of %s: %w", name, container, err)
 		}
 	}

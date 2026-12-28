@@ -839,7 +839,7 @@ func Test_serverTimings_times(t *testing.T) {
 func fakeProgram(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	must(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	must(t, writeProgram(path, "#!/bin/sh\n"+body+"\n"))
 	return path
 }
 
