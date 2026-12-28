@@ -1,6 +1,9 @@
 ---
 # cspell:ignore golangci testdata
 EXTENDS: .megalinter-action.yml
+# The commands of the action stay: they install a golangci-lint built with the Go of
+# golang/go.mod, the one of the image is built with an older Go and refuses that version.
+CONFIG_PROPERTIES_TO_APPEND: [GO_GOLANGCI_LINT_PRE_COMMANDS]
 # Files in golang/testdata/invalid/ are broken on purpose to test the loader.
 YAML_YAMLLINT_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
 YAML_PRETTIER_FILTER_REGEX_EXCLUDE: "(^|/)golang/testdata/invalid/"
@@ -23,6 +26,7 @@ GO_GOLANGCI_LINT_PRE_COMMANDS:
   - command: |
       cat <<'EOF' > /gl-ci-custom.sh
       #!/usr/bin/env bash
+      export PATH="/gl-ci-bin:${PATH}"
       [[ $1 = "version" ]] && {
         golangci-lint "$@"
         exit $?

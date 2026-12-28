@@ -10,12 +10,12 @@ upstream_name='duplicacy_linux_x64_3.3.1'
 upstream_sha256='3ab76827dded13cf935a1886216145e6'  # DevSkim: ignore DS173237
 upstream_sha256+='316b74fbe981e4cb4b298db8fa01c117' # DevSkim: ignore DS173237
 patched_url='https://github.com/megalomania428/update-graves/releases/download'
-patched_url+='/duplicacy-v3.3.0p003'
-patched_name='duplicacy-3_3_0-p003-linux-amd64'
-patched_sha256='b90a607c25a912347f13cf15d0f97525'      # DevSkim: ignore DS173237
-patched_sha256+='77eac4739636f9b1399bf0e16e641ea5'     # DevSkim: ignore DS173237
-patched_bin_sha256='763b4d60f360678daf83e42c2eb97306'  # DevSkim: ignore DS173237
-patched_bin_sha256+='3e33dcb792e22f34f012ef5f8726b734' # DevSkim: ignore DS173237
+patched_url+='/duplicacy-v3.3.0p004'
+patched_name='duplicacy-3_3_0-p004-linux-amd64'
+patched_sha256='1c7e5c17282a0a44afdcf1b3d575be1c'      # DevSkim: ignore DS173237
+patched_sha256+='05c81755bceec847ae089817fc435277'     # DevSkim: ignore DS173237
+patched_bin_sha256='e8a6d7060f5bc0a95a09c1fdcbfaec27'  # DevSkim: ignore DS173237
+patched_bin_sha256+='44e13b75a3e0dd4a737cc56a09947e07' # DevSkim: ignore DS173237
 # MEGA_DOUB_IT_RUSTFS is the S3 server rustfs. Its name in the cache has the version, so
 # runs of branches with other versions do not replace the binary for each other.
 rustfs_url='https://github.com/rustfs/rustfs/releases/download/1.0.7'

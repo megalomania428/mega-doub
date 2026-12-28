@@ -1,6 +1,6 @@
 module github.com/megalomania428/mega-doub
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/go-sql-driver/mysql v1.11.0
