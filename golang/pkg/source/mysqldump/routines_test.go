@@ -62,13 +62,51 @@ func Test_routinesOff(t *testing.T) {
 	}
 }
 
+func Test_triggersOff(t *testing.T) {
+	tests := []struct {
+		name string
+		typ  string
+		args []string
+		want bool
+	}{
+		{name: "no args", typ: TypeMySQL},
+		{name: "skip", typ: TypeMySQL, args: []string{"--skip-triggers"}, want: true},
+		{name: "disable", typ: TypeMariaDB, args: []string{"--disable-triggers"}, want: true},
+		{name: "zero", typ: TypeMySQL, args: []string{"--triggers=0"}, want: true},
+		{name: "off", typ: TypeMySQL, args: []string{"--triggers=off"}, want: true},
+		{name: "false", typ: TypeMySQL, args: []string{"--triggers=false"}, want: true},
+		{name: "last of two", typ: TypeMySQL, args: []string{"--triggers", "--skip-triggers"},
+			want: true},
+		{name: "on again", typ: TypeMySQL, args: []string{"--skip-triggers", "--triggers"}},
+		{name: "on again abbreviated", typ: TypeMariaDB,
+			args: []string{"--skip-triggers", "--tri"}},
+		{name: "prefix that leaves them on", typ: TypeMySQL,
+			args: []string{"--skip-loose-triggers"}},
+		{name: "other option", typ: TypeMySQL, args: []string{"--skip-routines"}},
+		{name: "short option of the routines", typ: TypeMySQL,
+			args: []string{"--skip-triggers", "-R"}, want: true},
+		{name: "value of an option", typ: TypeMySQL, args: []string{"--where",
+			"--skip-triggers"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := triggersOff(tt.args, optionsOf(tt.typ)); got != tt.want {
+				t.Errorf("triggersOff() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSource_Run_routines(t *testing.T) {
 	const dbGrant = "GRANT SELECT, SHOW VIEW, EVENT, TRIGGER ON `%`.* TO `backup`@`%`"
+	const selects = "GRANT SELECT ON *.* TO `backup`@`%`"
 	tests := []struct {
 		name   string
 		typ    string
 		args   []string
 		grants []string
+		// partial is the row of partial_revokes, that of newFake when empty.
+		partial string
 		// failed maps the databases without a dump to a part of their error.
 		failed map[string]string
 	}{
@@ -77,12 +115,34 @@ func TestSource_Run_routines(t *testing.T) {
 		{name: "mysqldump with routines off", typ: TypeMySQL,
 			args: []string{"--skip-routines"}, grants: []string{dbGrant}},
 		{name: "mysqldump with the right revoked on one database", typ: TypeMySQL,
-			grants: []string{"GRANT SELECT ON *.* TO `backup`@`%`",
+			grants: []string{"GRANT SELECT, TRIGGER ON *.* TO `backup`@`%`",
 				"REVOKE SELECT ON `alpha`.* FROM `backup`@`%`"},
 			failed: map[string]string{"alpha": "SHOW_ROUTINE"}},
 		{name: "mariadb-dump with the right on one database", typ: TypeMariaDB,
-			grants: []string{"GRANT SHOW CREATE ROUTINE ON `beta`.* TO `backup`@`%`"},
+			grants: []string{"GRANT TRIGGER ON *.* TO `backup`@`%`",
+				"GRANT SHOW CREATE ROUTINE ON `beta`.* TO `backup`@`%`"},
 			failed: map[string]string{"alpha": "SHOW CREATE ROUTINE ON `alpha`.*"}},
+		{name: "mysqldump without the right on triggers", typ: TypeMySQL,
+			grants: []string{selects}, failed: map[string]string{
+				"alpha": "grant TRIGGER ON `alpha`.*", "beta": "--skip-triggers"}},
+		{name: "mariadb-dump with the right on triggers of one database", typ: TypeMariaDB,
+			grants: []string{selects, "GRANT TRIGGER ON `beta`.* TO `backup`@`%`"},
+			failed: map[string]string{"alpha": "grant TRIGGER ON `alpha`.*"}},
+		{name: "mysqldump with triggers off", typ: TypeMySQL,
+			args: []string{"--skip-triggers"}, grants: []string{selects}},
+		{name: "mysqldump without both rights", typ: TypeMySQL,
+			grants: []string{"GRANT USAGE ON *.* TO `backup`@`%`"},
+			failed: map[string]string{
+				"alpha": "--skip-routines in args; the account may not see every trigger",
+				"beta":  "SHOW_ROUTINE"}},
+		{name: "mysqldump with a literal pattern", typ: TypeMySQL, partial: "1",
+			grants: []string{selects, "GRANT TRIGGER ON `%`.* TO `backup`@`%`"},
+			failed: map[string]string{"alpha": "TRIGGER ON `alpha`.*",
+				"beta": "TRIGGER ON `beta`.*"}},
+		{name: "mysqldump with an unexpected mode", typ: TypeMySQL, partial: "ON",
+			grants: []string{dbGrant}, failed: map[string]string{
+				"alpha": "query grants: unexpected output",
+				"beta":  "query grants: unexpected output"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,6 +151,9 @@ func TestSource_Run_routines(t *testing.T) {
 			f.outcomes = map[string]outcome{"alpha": {stdout: sqlDump("alpha")},
 				"beta": {stdout: sqlDump("beta")}}
 			f.grants = tt.grants
+			if tt.partial != "" {
+				f.partial = tt.partial
+			}
 			dst := t.TempDir()
 			_, rec, err := runWith(context.Background(), t, Config{Args: tt.args}, f, dst)
 			if (err != nil) != (len(tt.failed) > 0) {
@@ -122,7 +185,7 @@ func TestSource_Run_routines(t *testing.T) {
 func TestSource_Run_sessionUser(t *testing.T) {
 	// The rows of USER() in HEX: app@host and the anonymous @localhost.
 	const app, anonymous = "61707040686F7374", "406C6F63616C686F7374"
-	skip := []string{"--skip-routines"}
+	skip := []string{"--skip-routines", "--skip-triggers"}
 	tests := []struct {
 		name, session string
 		user          *string
@@ -140,6 +203,8 @@ func TestSource_Run_sessionUser(t *testing.T) {
 		{name: "anonymous", session: anonymous, wantErr: "set user"},
 		{name: "unexpected", session: "unexpected", wantErr: "unexpected output"},
 		{name: "routines off", session: anonymous, args: skip},
+		{name: "routines off only", session: app, args: skip[:1], wantUser: "app"},
+		{name: "triggers off only", session: app, args: skip[1:], wantUser: "app"},
 	}
 	for _, typ := range []string{TypeMySQL, TypeMariaDB} {
 		for _, tt := range tests {
@@ -171,8 +236,9 @@ func TestSource_Run_sessionUser(t *testing.T) {
 				if got := strings.Join(users, " "); got != tt.wantUser {
 					t.Errorf("--user = %q in %q, want %q", got, calls[0], tt.wantUser)
 				}
-				if last := calls[0][len(calls[0])-3:]; len(tt.args) > 0 && last[0] != tt.args[0] {
-					t.Errorf("end of the call = %q, want args before --", last)
+				end := strings.Join(append(tt.args[:len(tt.args):len(tt.args)], "--"), " ")
+				if call := strings.Join(calls[0], " "); !strings.HasSuffix(call, " "+end+" alpha") {
+					t.Errorf("call = %q, want args before --", call)
 				}
 			})
 		}

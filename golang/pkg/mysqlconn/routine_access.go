@@ -29,6 +29,10 @@ const quotedNames = "SET SESSION sql_quote_show_create = ON"
 // userQuery asks for the user and the host of the session.
 const userQuery = "SELECT HEX(USER())" + allRows
 
+// noInitCommand replaces the init-command of the option files, which the dump program
+// does not read: a role that it turns on would add rights to the check only.
+const noInitCommand = "--init-command=DO 0"
+
 // errNoUser is the error of a session without a user name, such as an anonymous one: the
 // dump program takes an empty --user in its own way.
 var errNoUser = errors.New("the session has no user name: set user")
@@ -36,11 +40,13 @@ var errNoUser = errors.New("the session has no user name: set user")
 // routineSeries is the oldest checked series of MariaDB with SHOW CREATE ROUTINE.
 var routineSeries = Version{Family: FamilyMariaDB, Major: 11, Minor: 4}
 
-// RoutineAccess tells in which databases the account of a place sees every routine. The
-// dump programs skip the others without an error, and no query tells about them.
+// RoutineAccess tells in which databases the account of a place sees every routine and
+// every trigger, see CheckTriggers. The dump programs skip the others without an error,
+// and no query tells about them.
 type RoutineAccess struct {
 	version Version
 	grants  []grant
+	literal bool   // MySQL with partial_revokes, whose grants hold names, not patterns
 	user    string // user of the session, read only when user is unset or empty
 }
 
@@ -60,11 +66,14 @@ func (p *Place) RoutineAccess(ctx context.Context) (RoutineAccess, error) {
 		return RoutineAccess{}, err
 	}
 	ask := p.cfg.User == nil || *p.cfg.User == ""
-	queries := []string{"SHOW GRANTS"}
+	var queries []string
 	if ask {
-		queries = []string{userQuery, "SHOW GRANTS"}
+		queries = append(queries, userQuery)
 	}
-	rows, err := p.sessionRows(ctx, queries...)
+	if version.Family == FamilyMySQL {
+		queries = append(queries, partialQuery)
+	}
+	rows, err := p.rightsRows(ctx, append(queries, "SHOW GRANTS")...)
 	if err != nil {
 		return RoutineAccess{}, fmt.Errorf("query grants: %w", err)
 	}
@@ -72,6 +81,12 @@ func (p *Place) RoutineAccess(ctx context.Context) (RoutineAccess, error) {
 	if ask {
 		if access.user, err = sessionUser(rows); err != nil {
 			return RoutineAccess{}, err
+		}
+		rows = rows[1:]
+	}
+	if version.Family == FamilyMySQL {
+		if access.literal, err = partialRevokes(rows); err != nil {
+			return RoutineAccess{}, fmt.Errorf("query grants: %w", err)
 		}
 		rows = rows[1:]
 	}
@@ -102,22 +117,8 @@ func (a RoutineAccess) Check(database string) error {
 	if a.version.Family == FamilyMariaDB {
 		return a.checkMariaDB(database)
 	}
-	selects, revoked := false, false
-	for _, g := range a.grants {
-		switch {
-		case g.revoke:
-			// partial_revokes takes a privilege on *.* back for one database. A name that
-			// matches only as a pattern counts too: a false error is better than a loss.
-			revoked = revoked || g.has(selectPrivilege, allPrivileges) &&
-				(g.target == "" || g.target == quoteName(database)+".*" || g.matches(database))
-		case g.target == "*.*":
-			if g.has(showRoutine) {
-				return nil
-			}
-			selects = selects || g.has(selectPrivilege, allPrivileges)
-		}
-	}
-	if selects && !revoked {
+	if a.onServer(showRoutine) || a.onServer(selectPrivilege, allPrivileges) &&
+		!a.revoked(database, selectPrivilege, allPrivileges) {
 		return nil
 	}
 	return errors.New("the account may not see every routine: grant SHOW_ROUTINE ON *.* " +
@@ -140,24 +141,72 @@ func (a RoutineAccess) checkMariaDB(database string) error {
 		if a.onDatabase(database, showCreateRoutine, allPrivileges) {
 			return nil
 		}
-		// GRANT takes the name as a pattern: a name as it is would match other databases.
-		pattern := strings.NewReplacer(`\`, `\\`, "_", `\_`, "%", `\%`).Replace(database)
-		hint += " or SHOW CREATE ROUTINE ON " + quoteName(pattern) + ".*"
+		hint += " or SHOW CREATE ROUTINE ON " +
+			a.hintTarget(database, showCreateRoutine, allPrivileges)
 	}
 	return errors.New("the account may not see every routine: " + hint)
 }
 
+// databaseTarget returns the target of a statement GRANT for the database only. Unless
+// the names are literal, GRANT takes a pattern: a name as it is would match others.
+func (a RoutineAccess) databaseTarget(database string) string {
+	if !a.literal {
+		database = strings.NewReplacer(`\`, `\\`, "_", `\_`, "%", `\%`).Replace(database)
+	}
+	return quoteName(database) + ".*"
+}
+
+// hintTarget returns the target of GRANT for the hint. The server applies one matching
+// grant, so a new one would hide the old rights: the matching grants of the account that
+// lack the privileges are named verbatim.
+func (a RoutineAccess) hintTarget(database string, privileges ...string) string {
+	var targets []string
+	if !a.literal {
+		for _, g := range a.grants {
+			if !g.revoke && g.ofAccount() && g.matches(database) && !g.has(privileges...) {
+				targets = append(targets, g.target)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return a.databaseTarget(database)
+	}
+	return strings.Join(targets, " and ON ")
+}
+
+// onServer tells whether the grants give one of the privileges on the whole server.
+func (a RoutineAccess) onServer(privileges ...string) bool {
+	return slices.ContainsFunc(a.grants, func(g grant) bool {
+		return !g.revoke && g.target == "*.*" && g.has(privileges...)
+	})
+}
+
+// revoked tells whether MySQL takes one of the privileges back on the database. It does
+// so only with partial_revokes, so the name in the row is never a pattern.
+func (a RoutineAccess) revoked(database string, privileges ...string) bool {
+	return slices.ContainsFunc(a.grants, func(g grant) bool {
+		return g.revoke && g.has(privileges...) &&
+			(g.target == "" || g.target == quoteName(database)+".*")
+	})
+}
+
 // onDatabase tells whether the grants give one of the privileges on the database. The
-// server applies one matching grant of an account, so all of them must have it. The
-// grants of the account, its roles and PUBLIC add up.
+// server applies one matching grant of a grantee, so all of them must have it. The
+// grantees add up.
 func (a RoutineAccess) onDatabase(database string, privileges ...string) bool {
 	given := map[string]bool{}
+	merged := slices.ContainsFunc(a.grants, func(g grant) bool { return g.roleToPublic })
 	for _, g := range a.grants {
-		if g.revoke || !g.matches(database) {
+		matches := g.matches(database)
+		if a.literal {
+			matches = g.target == quoteName(database)+".*"
+		}
+		if g.revoke || !matches {
 			continue
 		}
-		before, seen := given[g.account]
-		given[g.account] = g.has(privileges...) && (before || !seen)
+		grantee := g.grantee(merged)
+		before, seen := given[grantee]
+		given[grantee] = g.has(privileges...) && (before || !seen)
 	}
 	for _, ok := range given {
 		if ok {
@@ -167,16 +216,19 @@ func (a RoutineAccess) onDatabase(database string, privileges ...string) bool {
 	return false
 }
 
-// grant is a row GRANT or REVOKE of SHOW GRANTS about privileges on an object.
+// grant is a row GRANT or REVOKE of SHOW GRANTS about privileges on an object, or the
+// row of a role that PUBLIC has.
 type grant struct {
 	revoke     bool
 	privileges []string
 	target     string // text after ON, such as `db`.* or PROCEDURE `db`.`p`
 	account    string // quoted account or role that has the grant
+	// roleToPublic is set alone, for the row GRANT of a role to PUBLIC.
+	roleToPublic bool
 }
 
-// parseGrants returns the grants of the rows without the rows of another shape, such as
-// the grant of a role. A row REVOKE of another shape takes SELECT back for any database:
+// parseGrants returns the grants of the rows without those of another shape, such as a
+// role of an account. Another REVOKE row takes SELECT and TRIGGER back for any database:
 // its target is empty.
 func parseGrants(rows []string) []grant {
 	var grants []grant
@@ -184,10 +236,22 @@ func parseGrants(rows []string) []grant {
 		if g, ok := parseGrant(row); ok {
 			grants = append(grants, g)
 		} else if strings.HasPrefix(row, "REVOKE ") {
-			grants = append(grants, grant{revoke: true, privileges: []string{selectPrivilege}})
+			grants = append(grants, grant{revoke: true,
+				privileges: []string{selectPrivilege, triggerPrivilege}})
+		} else if grantsToPublic(row) {
+			grants = append(grants, grant{roleToPublic: true})
 		}
 	}
 	return grants
+}
+
+// grantsToPublic tells whether the row, which is not a grant on an object, gives PUBLIC
+// a role.
+func grantsToPublic(row string) bool {
+	rest, ok := strings.CutPrefix(row, "GRANT ")
+	_, rest, to := cutUnquoted(rest, " TO ")
+	grantee, _, _ := cutUnquoted(rest, " ")
+	return ok && to && grantee == publicRole
 }
 
 // parseGrant returns the grant of the row, false for a row of another shape.
@@ -216,6 +280,22 @@ func parseGrant(row string) (grant, bool) {
 		g.privileges = append(g.privileges, strings.TrimSpace(privilege))
 	}
 	return g, true
+}
+
+// ofAccount tells whether an account has the grant, not a role or PUBLIC.
+func (g grant) ofAccount() bool {
+	_, _, account := cutUnquoted(g.account, "@")
+	return account
+}
+
+// grantee returns whose grants the server takes one of: the account, PUBLIC or "" for all
+// the roles, as their rows do not tell the nesting. MariaDB merges a role of PUBLIC into
+// it, so publicRoles joins PUBLIC to the roles.
+func (g grant) grantee(publicRoles bool) string {
+	if g.ofAccount() || g.account == publicRole && !publicRoles {
+		return g.account
+	}
+	return ""
 }
 
 // has tells whether the grant has one of the privileges on the whole target: a privilege
@@ -278,13 +358,64 @@ func cutUnquoted(s, sep string) (before, after string, found bool) {
 	return s, "", false
 }
 
+// rightsRows is sessionRows for the check of the rights: the session of the client
+// program runs no init-command of the option files, and a row keeps the line breaks of
+// its names.
+func (p *Place) rightsRows(ctx context.Context, queries ...string) ([]string, error) {
+	if *p.cfg.Effective().Client == ClientDriver {
+		return p.sessionRows(ctx, queries...)
+	}
+	var out bytes.Buffer
+	err := p.runScript(ctx, clientProgram(p.family), sessionScript(queries), &out,
+		noInitCommand)
+	if err != nil {
+		return nil, err
+	}
+	return quotedRows(out.String())
+}
+
+// quotedRows splits the output of the client into rows. A line break inside backticks
+// belongs to the name, carriage return included. A backtick in a single-quoted string
+// starts no name.
+func quotedRows(out string) ([]string, error) {
+	var rows []string
+	start, quote := 0, byte(0)
+	for i := 0; i < len(out); i++ {
+		switch c := out[i]; {
+		case quote == '\'' && c == '\\':
+			i++
+		case c == quote:
+			quote = 0
+		case quote == 0 && (c == '`' || c == '\''):
+			quote = c
+		case c == '\n' && quote != '`':
+			if i > start {
+				rows = append(rows, out[start:i])
+			}
+			start, quote = i+1, 0
+		}
+	}
+	if quote == '`' {
+		return nil, errUnexpected
+	}
+	if start < len(out) {
+		rows = append(rows, out[start:])
+	}
+	return rows, nil
+}
+
+// sessionScript returns the statements of the session of the client program.
+func sessionScript(queries []string) string {
+	statements := append([]string{plainMode, quotedNames}, queries...)
+	return strings.Join(statements, ";\n") + ";\n"
+}
+
 // sessionRows returns the rows of the only column of the queries, which run in one
 // session of the client of the place after plainMode and quotedNames. The rows go to no
 // record.
 func (p *Place) sessionRows(ctx context.Context, queries ...string) ([]string, error) {
 	if *p.cfg.Effective().Client != ClientDriver {
-		return p.runBatch(ctx, clientProgram(p.family),
-			strings.Join(append([]string{plainMode, quotedNames}, queries...), ";\n")+";\n")
+		return p.runBatch(ctx, clientProgram(p.family), sessionScript(queries))
 	}
 	var rows []string
 	err := p.driverSession(ctx, func(run queryFunc) error {
