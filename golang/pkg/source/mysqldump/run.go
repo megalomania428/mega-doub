@@ -68,6 +68,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if err != nil {
 		return nil, err
 	}
+	checkRoutines, own := s.routineCheck(ctx, place)
 	dst = filepath.Clean(dst)
 	// _globals goes before the databases, and its failure does not stop them.
 	globals := dump.Globals{On: s.globals,
@@ -75,7 +76,10 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 			return s.dumpGlobals(ctx, place, file)
 		}}.Run(ctx, log, dst)
 	work := func(ctx context.Context, database string) ([]source.Artifact, error) {
-		art, err := s.dumpDatabase(ctx, place, log, dst, database)
+		if err := checkRoutines(database); err != nil {
+			return nil, err
+		}
+		art, err := s.dumpDatabase(ctx, place, log, dst, database, own)
 		if err != nil {
 			return nil, err
 		}
@@ -98,13 +102,14 @@ func (s *Source) open(ctx context.Context, rt *source.Runtime,
 }
 
 // argv returns the arguments of the program for the database after those of the
-// connection fields: baseArgs, gtidArg for mysqldump, args, then -- and the database.
-func (s *Source) argv(database string) []string {
+// connection fields: baseArgs, gtidArg for mysqldump, own, args, then -- and the
+// database.
+func (s *Source) argv(database string, own ...string) []string {
 	argv := slices.Clone(baseArgs)
 	if s.family == mysqlconn.FamilyMySQL {
 		argv = append(argv, gtidArg)
 	}
-	return slices.Concat(argv, s.args, []string{"--", database})
+	return slices.Concat(argv, own, s.args, []string{"--", database})
 }
 
 // dumpDatabase runs the program for the database into dst/<name>.sql. With a password
@@ -114,12 +119,12 @@ func (s *Source) argv(database string) []string {
 // A failed write stops the program and comes before its error; the next Create removes
 // a part that Abort could not remove.
 func (s *Source) dumpDatabase(ctx context.Context, place *mysqlconn.Place,
-	log *slog.Logger, dst, database string) (source.Artifact, error) {
+	log *slog.Logger, dst, database string, own []string) (source.Artifact, error) {
 	path, err := dump.Path(dst, database, sqlForm)
 	if err != nil {
 		return source.Artifact{}, err
 	}
-	opts := []mysqlconn.Option{mysqlconn.WithArgs(s.argv(database)...)}
+	opts := []mysqlconn.Option{mysqlconn.WithArgs(s.argv(database, own...)...)}
 	if s.family == mysqlconn.FamilyMySQL {
 		opts = append(opts, mysqlconn.WithoutLoginPaths())
 	}

@@ -63,8 +63,8 @@ type outcome struct {
 }
 
 // fake is the set of the fake programs in bin, the bin_dir of the source. The client
-// prints server for SELECT VERSION(), else the databases in HEX, and exits with 9 on
-// other arguments.
+// prints server for SELECT VERSION(), else the databases in HEX, acts on its stdin by
+// batchScript and exits with 9 on other arguments.
 //
 // The dump program writes its arguments ended with NUL to calls/<database>, so runs at
 // the same time do not mix, copies descriptor 3 to work/fd3-<database> and acts by the
@@ -81,12 +81,17 @@ type fake struct {
 	databases []string
 	outcomes  map[string]outcome
 	barrier   bool
+	grants    []string // rows of SHOW GRANTS of the account of the source
+	routines  []string // rows of mysql.procs_priv for the fixed grants
+	session   string   // row of USER() of the session of the source
+	grantCode int      // exit code of SHOW GRANTS of the account of the source
 	accounts  []string // rows of the list of the accounts, see batchScript
 	batch     *outcome // answer of the client to SHOW on stdin, nil for exit 9
 }
 
-// newFake returns a fake of the type typ with new directories and the server of the
-// family of typ; the test sets its fields and calls write.
+// newFake returns a fake of the type typ with new directories, the server of the family
+// of typ and an account that sees every routine; the test sets its fields and calls
+// write.
 func newFake(t *testing.T, typ string) *fake {
 	t.Helper()
 	requirePrograms(t, "sh", "cat", "sleep")
@@ -100,6 +105,8 @@ func newFake(t *testing.T, typ string) *fake {
 		t.Fatal(err)
 	}
 	return &fake{typ: typ, bin: t.TempDir(), work: work, calls: calls, server: server,
+		grants:   []string{"GRANT SELECT ON *.* TO `backup`@`%`"},
+		session:  hex.EncodeToString([]byte("backup@localhost")), // DevSkim: ignore DS162092
 		outcomes: map[string]outcome{}}
 }
 
@@ -168,28 +175,39 @@ func (f *fake) barrierScript() string {
 		"if [ \"$n\" -lt 2 ]; then exit 98; fi\n"
 }
 
-// batchScript returns the commands of the client for the statements on its stdin: with
-// SHOW in them it acts by batch, else it prints accounts. The stdout of batch goes into
-// work/batch-out.
+// printRows returns the command of sh that prints the rows.
+func printRows(rows []string) string {
+	if len(rows) == 0 {
+		return ":"
+	}
+	command := "printf '%s\\n'"
+	for _, row := range rows {
+		command += " " + transport.Quote(row)
+	}
+	return command
+}
+
+// batchScript returns the commands of the client for the statements on its stdin: it
+// prints grants for SHOW GRANTS of its own account and routines for the query of
+// mysql.procs_priv. With another SHOW it acts by batch, else it prints accounts. The
+// stdout of batch goes into work/batch-out.
 func (f *fake) batchScript(t *testing.T) string {
 	t.Helper()
+	own := "in=$(cat)\ncase $in in\n*'SHOW GRANTS;'*)\n\tcase $in in *'USER()'*) " +
+		printRows([]string{f.session}) + " ;; esac\n\t" + printRows(f.grants) +
+		"; exit " + strconv.Itoa(f.grantCode) + " ;;\n*Proc_priv*) " +
+		printRows(f.routines) + "; exit 0 ;;\nesac\n"
 	if f.batch == nil {
-		return "exit 9\n"
+		return own + "exit 9\n"
 	}
 	out := filepath.Join(f.work, "batch-out")
 	if err := os.WriteFile(out, f.batch.stdout, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	list := ":"
-	if len(f.accounts) > 0 {
-		list = "printf '%s\\n'"
-		for _, row := range f.accounts {
-			list += " " + transport.Quote(row)
-		}
-	}
-	return "in=$(cat)\ncase $in in\n*'SHOW '*)\n\tprintf '%s' " +
+	return own + "case $in in\n*'SHOW '*)\n\tprintf '%s' " +
 		transport.Quote(f.batch.stderr) + " >&2\n\tcat " + transport.Quote(out) +
-		"\n\texit " + strconv.Itoa(f.batch.code) + "\n\t;;\nesac\n" + list + "\nexit 0\n"
+		"\n\texit " + strconv.Itoa(f.batch.code) + "\n\t;;\nesac\n" +
+		printRows(f.accounts) + "\nexit 0\n"
 }
 
 // readCalls returns the arguments of the runs of the dump program sorted by the last
@@ -289,13 +307,15 @@ var (
 )
 
 // argsOf returns the arguments that the dump program gets: the first ones, then the
-// options of mega-doub of the type, args, -- and the database.
+// options of mega-doub of the type with --user of the session of newFake, args, -- and
+// the database.
 func argsOf(typ string, first, args []string, database string) []string {
 	own := mysqlArgs
 	if typ == TypeMariaDB {
 		own = mariadbArgs
 	}
-	return slices.Concat(first, own, args, []string{"--", database})
+	return slices.Concat(first, own, []string{"--user=backup"}, args,
+		[]string{"--", database})
 }
 
 func TestSource_Run(t *testing.T) {
