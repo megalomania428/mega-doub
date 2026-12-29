@@ -84,14 +84,15 @@ type fake struct {
 	grants    []string // rows of SHOW GRANTS of the account of the source
 	routines  []string // rows of mysql.procs_priv for the fixed grants
 	session   string   // row of USER() of the session of the source
+	partial   string   // row of partial_revokes of a MySQL server
 	grantCode int      // exit code of SHOW GRANTS of the account of the source
 	accounts  []string // rows of the list of the accounts, see batchScript
 	batch     *outcome // answer of the client to SHOW on stdin, nil for exit 9
 }
 
 // newFake returns a fake of the type typ with new directories, the server of the family
-// of typ and an account that sees every routine; the test sets its fields and calls
-// write.
+// of typ and an account that sees every routine and trigger; the test sets its fields and
+// calls write.
 func newFake(t *testing.T, typ string) *fake {
 	t.Helper()
 	requirePrograms(t, "sh", "cat", "sleep")
@@ -105,7 +106,8 @@ func newFake(t *testing.T, typ string) *fake {
 		t.Fatal(err)
 	}
 	return &fake{typ: typ, bin: t.TempDir(), work: work, calls: calls, server: server,
-		grants:   []string{"GRANT SELECT ON *.* TO `backup`@`%`"},
+		grants:   []string{"GRANT SELECT, TRIGGER ON *.* TO `backup`@`%`"},
+		partial:  "0",
 		session:  hex.EncodeToString([]byte("backup@localhost")), // DevSkim: ignore DS162092
 		outcomes: map[string]outcome{}}
 }
@@ -188,13 +190,14 @@ func printRows(rows []string) string {
 }
 
 // batchScript returns the commands of the client for the statements on its stdin: it
-// prints grants for SHOW GRANTS of its own account and routines for the query of
-// mysql.procs_priv. With another SHOW it acts by batch, else it prints accounts. The
-// stdout of batch goes into work/batch-out.
+// prints grants for SHOW GRANTS of its own account, after session and partial when asked,
+// and routines for the query of mysql.procs_priv. With another SHOW it acts by batch,
+// else it prints accounts. The stdout of batch goes into work/batch-out.
 func (f *fake) batchScript(t *testing.T) string {
 	t.Helper()
 	own := "in=$(cat)\ncase $in in\n*'SHOW GRANTS;'*)\n\tcase $in in *'USER()'*) " +
-		printRows([]string{f.session}) + " ;; esac\n\t" + printRows(f.grants) +
+		printRows([]string{f.session}) + " ;; esac\n\tcase $in in *partial_revokes*) " +
+		printRows([]string{f.partial}) + " ;; esac\n\t" + printRows(f.grants) +
 		"; exit " + strconv.Itoa(f.grantCode) + " ;;\n*Proc_priv*) " +
 		printRows(f.routines) + "; exit 0 ;;\nesac\n"
 	if f.batch == nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -381,15 +382,27 @@ var batchOptions = []string{"--raw", "--binary-mode", "--default-character-set=u
 // runBatch runs program with script on stdin and returns the lines of its stdout. They
 // hold the hashes and go to no record; stderr goes to mysql output at the level info.
 func (p *Place) runBatch(ctx context.Context, program, script string) ([]string, error) {
-	cmd, err := p.Command(ctx, program, append(p.familyOptions(),
-		WithArgs(slices.Concat(batchArgs(), batchOptions)...),
-		WithStdin(strings.NewReader(script)))...)
+	var out []string
+	stdout := lines.NewWriter(func(line string) { out = append(out, line) })
+	err := p.runScript(ctx, program, script, stdout)
+	stdout.Flush()
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	return out, nil
+}
+
+// runScript is runBatch with the output of the program into stdout as it is and with args
+// after those of the batch.
+func (p *Place) runScript(ctx context.Context, program, script string, stdout io.Writer,
+	args ...string) error {
+	cmd, err := p.Command(ctx, program, append(p.familyOptions(),
+		WithArgs(slices.Concat(batchArgs(), batchOptions, args)...),
+		WithStdin(strings.NewReader(script)))...)
+	if err != nil {
+		return err
+	}
 	var failed string
-	stdout := lines.NewWriter(func(line string) { out = append(out, line) })
 	output := Output(p.Logger(), slog.LevelInfo, program, "stderr")
 	stderr := lines.NewWriter(func(line string) {
 		if failedRow.MatchString(line) {
@@ -399,12 +412,11 @@ func (p *Place) runBatch(ctx context.Context, program, script string) ([]string,
 	})
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err = p.Transport().Run(ctx, cmd)
-	stdout.Flush()
 	stderr.Flush()
 	if err != nil {
-		return nil, batchError(script, failed, err)
+		return batchError(script, failed, err)
 	}
-	return out, nil
+	return nil
 }
 
 // failedRow matches the row of stderr of the program about a failed statement of stdin.

@@ -68,7 +68,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 	if err != nil {
 		return nil, err
 	}
-	checkRoutines, own := s.routineCheck(ctx, place)
+	check, own := s.objectCheck(ctx, place)
 	dst = filepath.Clean(dst)
 	// _globals goes before the databases, and its failure does not stop them.
 	globals := dump.Globals{On: s.globals,
@@ -76,7 +76,7 @@ func (s *Source) Run(ctx context.Context, rt *source.Runtime, dst string) (
 			return s.dumpGlobals(ctx, place, file)
 		}}.Run(ctx, log, dst)
 	work := func(ctx context.Context, database string) ([]source.Artifact, error) {
-		if err := checkRoutines(database); err != nil {
+		if err := check(database); err != nil {
 			return nil, err
 		}
 		art, err := s.dumpDatabase(ctx, place, log, dst, database, own)
