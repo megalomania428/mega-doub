@@ -5,7 +5,6 @@ package mysqlconn
 
 import (
 	"context"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -224,21 +223,13 @@ func sameAccounts(a, b []Account) bool {
 
 // driverAccounts runs collectAccounts on one connection of the driver.
 func (p *Place) driverAccounts(ctx context.Context) ([]Account, error) {
-	connector, err := p.driverConnector(ctx, p.target)
-	if err != nil {
-		return nil, err
-	}
-	db := sql.OpenDB(connector)
-	defer func() { _ = db.Close() }()
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close() }()
-	return collectAccounts(ctx, p.family, func(ctx context.Context,
-		query string) ([]string, error) {
-		return queryColumn(ctx, conn, query)
+	var accounts []Account
+	err := p.driverSession(ctx, func(run queryFunc) error {
+		var err error
+		accounts, err = collectAccounts(ctx, p.family, run)
+		return err
 	})
+	return accounts, err
 }
 
 // collectAccounts runs the settings, objectsQuery, the list and the SHOW statements of

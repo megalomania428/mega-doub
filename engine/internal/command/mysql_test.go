@@ -1,5 +1,5 @@
 // cspell:ignore binlog ftwrl gtid mariadb mbstream mysqlconn mysqldump mysqlftwrl rsync
-// cspell:ignore tesac testdata xbstream xtrabackup
+// cspell:ignore nesac tesac testdata xbstream xtrabackup
 
 package command
 
@@ -304,7 +304,11 @@ func Test_handle_backupMysql(t *testing.T) {
 			client := "for a in \"$@\"; do\n\tcase $a in\n" +
 				"\t'--execute=SELECT VERSION() LIMIT 18446744073709551615') printf '%s\\n' " +
 				transport.Quote(tt.args.server) + "; exit 0 ;;\n" +
-				"\t--execute=*) printf '%s\\n' 61 62; exit 0 ;;\n\tesac\ndone\nexit 9\n"
+				"\t--execute=*) printf '%s\\n' 61 62; exit 0 ;;\n\tesac\ndone\n" +
+				"case $(cat) in\n*'SHOW GRANTS;'*)\n" +
+				// backup@localhost, the row of USER() of the session without user.
+				"\techo 6261636B7570406C6F63616C686F7374\n" +
+				"\techo 'GRANT SELECT ON *.* TO `backup`@`%`'; exit 0 ;;\nesac\nexit 9\n"
 			dump := tt.args.sample == ""
 			argsLog := filepath.Join(t.TempDir(), "args")
 			// files are the artifacts of the source with their content.

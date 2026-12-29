@@ -65,6 +65,9 @@ func (s *Source) dumpGlobals(ctx context.Context, place *mysqlconn.Place,
 	if err != nil {
 		return source.Artifact{}, err
 	}
+	if err := place.FixRoutineGrants(ctx, accounts); err != nil {
+		return source.Artifact{}, err
+	}
 	text, err := globalsSQL(s.family, accounts)
 	if err != nil {
 		return source.Artifact{}, err
