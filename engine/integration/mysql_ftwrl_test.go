@@ -43,9 +43,11 @@ const (
 	// MySQL and MariaDB name the state differently.
 	ftwrlWaitingQuery = "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE " +
 		"STATE IN ('Waiting for global read lock', 'Waiting for backup lock');\n"
-	// ftwrlUpdateQuery counts the sessions that run the long UPDATE of the table w.
+	// ftwrlUserLock is the user lock that the long UPDATE of the table w waits for.
+	ftwrlUserLock = "it_ftwrl_update"
+	// ftwrlUpdateQuery counts the sessions whose long UPDATE waits for ftwrlUserLock.
 	ftwrlUpdateQuery = "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE " +
-		"INFO LIKE 'UPDATE " + ftwrlDatabase + ".w%';\n"
+		"INFO LIKE 'UPDATE " + ftwrlDatabase + ".w%' AND STATE = 'User lock';\n"
 )
 
 // ftwrlStatus is the content of the result file of the provider.
@@ -336,15 +338,25 @@ func testFtwrlKilled(t *testing.T, m *mysqlServer, addr ftwrlAddress, c ftwrlCli
 
 // testFtwrlLockWait checks that Freeze with the client c fails after lock_wait_timeout
 // while a long UPDATE runs, and that a write with id then passes before the UPDATE ends.
+// The UPDATE waits for a user lock of the test, so the test ends it after the write.
 func testFtwrlLockWait(t *testing.T, m *mysqlServer, addr ftwrlAddress, c ftwrlClient,
 	id int) {
+	holder, err := openMysql(t, m).Conn(context.Background())
+	must(t, err)
+	t.Cleanup(func() { _ = holder.Close() })
+	var locked int
+	must(t, holder.QueryRowContext(context.Background(), "SELECT GET_LOCK(?, 10)",
+		ftwrlUserLock).Scan(&locked))
+	if locked != 1 {
+		t.Fatalf("GET_LOCK of %s = %d, want 1", ftwrlUserLock, locked)
+	}
 	update := startFtwrlQuery(t, m, "UPDATE "+ftwrlDatabase+
-		".w SET v = v + 1 WHERE SLEEP(30) = 0;\n")
+		".w SET v = v + 1 WHERE GET_LOCK('"+ftwrlUserLock+"', 300) = 1;\n")
 	waitFtwrlCount(t, m, ftwrlUpdateQuery, "the long UPDATE")
 	f, _, _ := newFtwrlFreezer(t, m, transport.NewLocal(), addr, c, 2*time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), mysqlCommandTimeout)
 	defer cancel()
-	err := f.Freeze(ctx)
+	err = f.Freeze(ctx)
 	if err == nil || !strings.Contains(err.Error(), "lock_wait_timeout of 2s exceeded") {
 		t.Fatalf("Freeze() error = %v, want lock_wait_timeout of 2s exceeded", err)
 	}
@@ -354,10 +366,14 @@ func testFtwrlLockWait(t *testing.T, m *mysqlServer, addr ftwrlAddress, c ftwrlC
 		if err != nil {
 			t.Fatalf("the write after the failed Freeze: %v", err)
 		}
-	case <-update:
-		t.Fatal("the long UPDATE ended before the write: the write may have waited for " +
-			"a lock that the failed Freeze left")
+	case err := <-update:
+		t.Fatalf("the long UPDATE ended before the write, error = %v", err)
+	case <-time.After(ftwrlWait):
+		t.Fatalf("the write did not end in %s: it may wait for a lock that the failed "+
+			"Freeze left", ftwrlWait)
 	}
+	_, err = holder.ExecContext(ctx, "DO RELEASE_LOCK(?)", ftwrlUserLock)
+	must(t, err)
 	requireFtwrlDone(t, update, "the long UPDATE")
 	if err := f.Thaw(ctx); err != nil {
 		t.Errorf("Thaw() after a failed Freeze error = %v, want nil", err)
