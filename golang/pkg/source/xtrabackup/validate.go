@@ -105,7 +105,8 @@ var mysqlOptions = dump.Options{
 }
 
 // mariadbOptions are the options of mariadb-backup 10.11, 11.4 and 11.8, built as
-// mysqlOptions.
+// mysqlOptions. no-lock is forbidden as well: without the locks the copy misses DDL and
+// applies the log of DDL of an earlier copy, see lockMark.
 var mariadbOptions = dump.Options{
 	ShortWithArg:   "HPShtu",
 	ForbiddenShort: "HPSptuv?",
@@ -139,7 +140,7 @@ var mariadbOptions = dump.Options{
 		"incremental-history-uuid", "incremental-lsn", "compress", "compress-chunk-size",
 		"compress-threads", "decompress", "encrypted-backup", "history",
 		"kill-long-queries-timeout", "kill-long-query-type", "safe-slave-backup",
-		"safe-slave-backup-timeout", "no-version-check", "log-bin", "log", "debug",
+		"safe-slave-backup-timeout", "no-lock", "no-version-check", "log-bin", "log", "debug",
 		"debug-sync", "debug-sleep-before-unlock", "core-file", "help", "version"},
 	MyGetopt: true,
 }

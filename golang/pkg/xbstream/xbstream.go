@@ -117,10 +117,13 @@ func (e *ChunkError) Unwrap() error { return e.Err }
 type Option func(*options)
 
 type options struct {
-	dir    string
-	dirSet bool // WithDir was given, even with an empty name
-	format Format
-	closed func(name string)
+	dir     string
+	dirSet  bool // WithDir was given, even with an empty name
+	format  Format
+	closed  func(name string)
+	renamed func(from, to string)
+	removed func(match func(name string) bool)
+	stale   func(from, to string)
 }
 
 // WithDir sets the existing empty directory Unpack writes into; Unpack requires it and
@@ -140,6 +143,27 @@ func WithFormat(f Format) Option {
 // remove or rewrite the file; a file written anew is reported again.
 func WithClosed(fn func(name string)) Option {
 	return func(o *options) { o.closed = fn }
+}
+
+// WithRenamed sets a function that Unpack and Verify call at each rename chunk of
+// MariaDB before the rename, with the paths without empty and . elements. It is called
+// for a file that the stream does not know as well, which the rename skips.
+func WithRenamed(fn func(from, to string)) Option {
+	return func(o *options) { o.renamed = fn }
+}
+
+// WithRemoved sets a function that Unpack and Verify call at each remove chunk of
+// MariaDB before the removal. Its argument match reports whether the chunk removes the
+// path name, without empty and . elements; the stream need not know the path.
+func WithRemoved(fn func(match func(name string) bool)) Option {
+	return func(o *options) { o.removed = fn }
+}
+
+// WithStaleEnd sets a function called with the paths of a rename chunk of MariaDB at the
+// first end chunk after it with no chunk of data between them. mbstream -x checks the sum
+// of that end against the new path and fails.
+func WithStaleEnd(fn func(from, to string)) Option {
+	return func(o *options) { o.stale = fn }
 }
 
 // collect applies opts to empty options.
@@ -201,7 +225,7 @@ func Unpack(ctx context.Context, r io.Reader, opts ...Option) (Stats, error) {
 	}
 	defer func() { _ = root.Close() }()
 	x := newReader(ctx, r, o.format, root)
-	x.closed = o.closed
+	x.closed, x.renamed, x.removed, x.stale = o.closed, o.renamed, o.removed, o.stale
 	err = x.run()
 	return x.stats, err
 }
@@ -218,7 +242,7 @@ func Verify(ctx context.Context, r io.Reader, opts ...Option) (Stats, error) {
 		return Stats{}, err
 	}
 	x := newReader(ctx, r, o.format, nil)
-	x.closed = o.closed
+	x.closed, x.renamed, x.removed, x.stale = o.closed, o.renamed, o.removed, o.stale
 	err := x.run()
 	return x.stats, err
 }
@@ -355,6 +379,13 @@ type reader struct {
 	buf    []byte
 	stats  Stats
 	closed func(name string) // function of WithClosed, nil without it
+	// functions of WithRenamed and WithRemoved, nil without them
+	renamed func(from, to string)
+	removed func(match func(name string) bool)
+	stale   func(from, to string) // function of WithStaleEnd, nil without it
+	// moved holds the paths of the last rename chunk until a chunk of data or a call of
+	// stale.
+	moved [2]string
 }
 
 // newReader returns a reader of r; a nil root makes it write nothing.
@@ -500,6 +531,7 @@ func (x *reader) payload(h header) error {
 	if err != nil {
 		return err
 	}
+	x.moved = [2]string{}
 	f, err := x.target(h)
 	if err != nil {
 		return err
@@ -649,6 +681,10 @@ func (x *reader) seek(h header) error {
 // end closes a file at its end chunk; a file without chunks of data is empty. The size
 // is set because a trailing hole of a sparse chunk writes nothing.
 func (x *reader) end(h header) error {
+	if x.stale != nil && x.moved != [2]string{} {
+		x.stale(x.moved[0], x.moved[1])
+		x.moved = [2]string{}
+	}
 	f, err := x.target(h)
 	if err != nil {
 		return err
@@ -810,6 +846,10 @@ func (x *reader) rename(h header) error {
 	if err != nil {
 		return fmt.Errorf("new path %q: %w", raw, err)
 	}
+	if x.renamed != nil {
+		x.renamed(from, to)
+	}
+	x.moved = [2]string{from, to}
 	if _, ok := x.dirs[from]; ok {
 		return errRenameDir
 	}
@@ -908,6 +948,9 @@ func (x *reader) remove(h header) error {
 	sel, err := selectRemoved(h.path)
 	if err != nil {
 		return err
+	}
+	if x.removed != nil {
+		x.removed(sel.has)
 	}
 	var files, dirs []string
 	for name := range x.files {

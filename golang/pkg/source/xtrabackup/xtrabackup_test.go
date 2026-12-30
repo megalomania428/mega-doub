@@ -71,9 +71,9 @@ func TestConfig_Validate(t *testing.T) {
 			c: Config{SourceBase: config.SourceBase{Type: TypeMariaDB},
 				Args: []string{"--ssl", "--protocol=TCP", "--PARALLEL=2", "-?",
 					"--incremental-lsn=1", "--debug-sync=before_lock",
-					"--debug-sleep-before-unlock=60"}},
+					"--debug-sleep-before-unlock=60", "--no-lock", "--loose-No_Lock=1"}},
 			want: []string{"args[1]", "args[2]", "args[3]", "args[4]", "args[5]",
-				"args[6]"}},
+				"args[6]", "args[7]", "args[8]"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
