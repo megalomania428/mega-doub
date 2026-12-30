@@ -50,7 +50,8 @@ const (
 	mysqlProgram   = "xtrabackup version 9.7.1-rc1 based on MySQL server 9.7.1 Linux"
 	mariadbProgram = "mariadb-backup based on MariaDB server 11.8.10-MariaDB debian"
 	mysqlDone      = "2026-12-26T10:00:00 0 [Note] [MY-011825] [Xtrabackup] completed OK!\n"
-	mariadbDone    = "[00] 2026-12-26 10:00:00 completed OK!\n"
+	mariadbDone    = "[00] 2026-12-26 10:00:00 " + lockMark + "\n" +
+		"[00] 2026-12-26 10:00:00 completed OK!\n"
 )
 
 // Streams of the fake programs: the samples of the package xbstream.
@@ -258,9 +259,9 @@ func TestSource_Run(t *testing.T) {
 			wantScratch: true,
 			wantFD3:     "[client]\npassword=\"" + testPassword + "\"\n"},
 		{name: "mariadb-backup unpack with args", typ: TypeMariaDB,
-			c: Config{Unpack: ptr(true), Parallel: ptr(3), Args: []string{"--no-lock"}},
+			c: Config{Unpack: ptr(true), Parallel: ptr(3), Args: []string{"--throttle=9"}},
 			wantArgs: append(append([]string{}, socketArgs...), "--protocol=SOCKET",
-				"--backup", "--stream=mbstream", "--parallel=3", "--no-lock")},
+				"--backup", "--stream=mbstream", "--parallel=3", "--throttle=9")},
 		{name: "mariadb-backup password with defaults_file", typ: TypeMariaDB,
 			c: Config{Config: mysqlconn.Config{Password: passRef, DefaultsFile: &defaults}},
 			wantArgs: append(append([]string{"--defaults-file=/dev/fd/3"}, socketArgs...),

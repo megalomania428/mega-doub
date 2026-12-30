@@ -1051,6 +1051,120 @@ func TestWithClosed(t *testing.T) {
 	}
 }
 
+func TestWithRenamed(t *testing.T) {
+	type args struct {
+		stream []byte
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    []string // calls of the functions: R with the paths, D with those removed
+		wantErr error
+	}{
+		{
+			name: "known and unknown files",
+			args: args{stream: bytes.Join([][]byte{mkE("a"), mkRename("./a", "d//b"),
+				mkRename("x", "d/y"), mkRemove("d/y"), mkRemove("d/*")}, nil)},
+			want: []string{"R a d/b", "R x d/y", "D d/y", "D d/b d/y"},
+		},
+		{
+			name:    "bad new path",
+			args:    args{stream: mkRename("a", "../b")},
+			wantErr: errDotDot,
+		},
+		{
+			name:    "bad path to remove",
+			args:    args{stream: mkRemove("*")},
+			wantErr: errEmptyPath,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			opts := []Option{WithFormat(MariaDB),
+				WithRenamed(func(from, to string) { calls = append(calls, "R "+from+" "+to) }),
+				WithRemoved(func(match func(name string) bool) {
+					call := "D"
+					for _, name := range []string{"a", "d/b", "d/y"} {
+						if match(name) {
+							call += " " + name
+						}
+					}
+					calls = append(calls, call)
+				})}
+			_, err := Verify(context.Background(), bytes.NewReader(tt.args.stream), opts...)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Verify() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			verified := calls
+			calls = nil
+			_, err = Unpack(context.Background(), bytes.NewReader(tt.args.stream),
+				append(opts, WithDir(t.TempDir()))...)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Unpack() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if !reflect.DeepEqual(verified, tt.want) || !reflect.DeepEqual(calls, tt.want) {
+				t.Errorf("calls in Verify = %q, in Unpack = %q, want %q", verified, calls,
+					tt.want)
+			}
+		})
+	}
+}
+
+func TestWithStaleEnd(t *testing.T) {
+	rename, data := mkRename("d/a.MAD", "d//b.MAD"), mkP("d/x", 0, "x")
+	end, closed := mkE("d/y"), mkE("d/x") // closed ends the file of data
+	moved := []string{"d/a.MAD -> d/b.MAD"}
+	type args struct {
+		chunks [][]byte
+	}
+	tests := []struct {
+		name string
+		args args
+		want []string // calls of the function
+	}{
+		{name: "rename and end", args: args{[][]byte{rename, end}}, want: moved},
+		{name: "remove between", args: args{[][]byte{rename, mkRemove("d/b.MAD"), end}},
+			want: moved},
+		{name: "seek between", args: args{[][]byte{rename, mkSeek("d/y", 0), end}},
+			want: moved},
+		{name: "data between", args: args{[][]byte{rename, data, end, closed}}},
+		{name: "empty rewrite between", args: args{[][]byte{mkP("d/w", 0, "w"), mkE("d/w"),
+			rename, mkData(flagRewrite, 'P', "d/w", 0, ""), end, mkE("d/w")}}},
+		{name: "remove and data between",
+			args: args{[][]byte{rename, mkRemove("d/b.MAD"), data, end, closed}}},
+		{name: "once for two ends", args: args{[][]byte{rename, end, mkE("d/x")}},
+			want: moved},
+		{name: "last of two renames",
+			args: args{[][]byte{rename, mkRename("d/c.MYD", "d/e.MYD"), end}},
+			want: []string{"d/c.MYD -> d/e.MYD"}},
+		{name: "end before the rename", args: args{[][]byte{end, rename}}},
+		{name: "no rename", args: args{[][]byte{data, end, closed}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := bytes.Join(tt.args.chunks, nil)
+			var calls []string
+			opts := []Option{WithFormat(MariaDB), WithStaleEnd(func(from, to string) {
+				calls = append(calls, from+" -> "+to)
+			})}
+			if _, err := Verify(context.Background(), bytes.NewReader(b), opts...); err != nil {
+				t.Fatalf("Verify() error = %v", err)
+			}
+			verified := calls
+			calls = nil
+			if _, err := Unpack(context.Background(), bytes.NewReader(b),
+				append(opts, WithDir(t.TempDir()))...); err != nil {
+				t.Fatalf("Unpack() error = %v", err)
+			}
+			if !reflect.DeepEqual(verified, tt.want) || !reflect.DeepEqual(calls, tt.want) {
+				t.Errorf("calls in Verify = %q, in Unpack = %q, want %q", verified, calls,
+					tt.want)
+			}
+		})
+	}
+}
+
 func TestChunkError_Error(t *testing.T) {
 	tests := []struct {
 		name string

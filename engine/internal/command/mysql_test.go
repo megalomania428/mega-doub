@@ -339,6 +339,7 @@ func Test_handle_backupMysql(t *testing.T) {
 				program = "for a in \"$@\"; do\n\tcase $a in\n\t--version) printf '%s\\n' " +
 					transport.Quote(tt.args.version) + " >&2; exit 0 ;;\n\tesac\ndone\n" +
 					"cat " + transport.Quote(sample) + " || exit 1\n" +
+					"echo 'Acquiring BACKUP LOCKS...' >&2\n" +
 					"echo 'completed OK!' >&2\n"
 			}
 			bin := fakeMysqlPrograms(t, map[string]string{tt.args.client: client,

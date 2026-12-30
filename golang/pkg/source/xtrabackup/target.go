@@ -247,19 +247,22 @@ func (s *Source) copyTargetDir(ctx context.Context, rt *source.Runtime, log *slo
 	if err != nil {
 		return nil, err
 	}
-	warnings, err := s.runStep(ctx, log, place, "backup", backup)
+	out, err := s.runStep(ctx, log, place, "backup", backup)
 	if err != nil {
 		return nil, err
 	}
+	if s.family == mysqlconn.FamilyMariaDB && !out.locked {
+		return nil, errNoLocks
+	}
 	if s.prepare {
-		var more []string
-		if more, err = s.runStep(ctx, log, place, "prepare",
+		var prepared *output
+		if prepared, err = s.runStep(ctx, log, place, "prepare",
 			s.prepareCommand(h.dir)); err != nil {
 			return nil, err
 		}
-		warnings = append(warnings, more...)
+		out.errors = append(out.errors, prepared.errors...)
 	}
-	return s.syncTarget(ctx, rt, log, h.dir, dst, warnings)
+	return s.syncTarget(ctx, rt, log, h.dir, dst, out)
 }
 
 // targetArgv returns the arguments of the copy into dir after those of the connection:
@@ -285,11 +288,11 @@ func (s *Source) prepareCommand(dir string) transport.Cmd {
 }
 
 // runStep runs cmd of the step backup or prepare of the program on the target, passes
-// the lines of its output to the records mysql output and returns the warnings of the
-// lines with errorMark. A step without completedMark is an error.
+// the lines of its output to the records mysql output and returns what its stderr
+// reports. A step without completedMark is an error.
 func (s *Source) runStep(ctx context.Context, log *slog.Logger, place *mysqlconn.Place,
-	step string, cmd transport.Cmd) ([]string, error) {
-	out := &output{record: mysqlconn.Output(log, slog.LevelInfo, s.program, "stderr")}
+	step string, cmd transport.Cmd) (*output, error) {
+	out := newOutput(mysqlconn.Output(log, slog.LevelInfo, s.program, "stderr"))
 	stdout := lines.NewWriter(mysqlconn.Output(log, slog.LevelInfo, s.program, "stdout"))
 	stderr := lines.NewWriter(out.line)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -303,19 +306,16 @@ func (s *Source) runStep(ctx context.Context, log *slog.Logger, place *mysqlconn
 		return nil, fmt.Errorf("%s --%s did not report %s", s.program, step,
 			completedMark)
 	}
-	warnings := make([]string, 0, len(out.errors))
-	for _, line := range out.errors {
-		warnings = append(warnings, s.program+": "+line)
-	}
-	return warnings, nil
+	return out, nil
 }
 
 // syncTarget copies dir on the target with rsync into the part of the new dst/backup,
 // with --link-dest of the previous dst/backup when it is a directory, and commits it,
-// which replaces the previous one; a failed rsync leaves the previous one as it was.
-// After the commit the files of the streams go away.
+// which replaces the previous one; a failed rsync or a renamed table of Aria in the part,
+// which out of --backup tells, leaves the previous one as it was. The lines of out with
+// errorMark are warnings. After the commit the files of the streams go away.
 func (s *Source) syncTarget(ctx context.Context, rt *source.Runtime, log *slog.Logger,
-	dir, dst string, warnings []string) (*source.Report, error) {
+	dir, dst string, out *output) (*source.Report, error) {
 	w, err := dump.Create(filepath.Join(dst, dirName), dump.WithKind(source.KindTree),
 		dump.WithDir())
 	if err != nil {
@@ -327,6 +327,9 @@ func (s *Source) syncTarget(ctx context.Context, rt *source.Runtime, log *slog.L
 		args = append(args, "--link-dest="+previous)
 	}
 	res, err := rsync.Run(ctx, s.rsyncOptions(rt, log, dir, w.Part(), args)...)
+	if err == nil && s.family == mysqlconn.FamilyMariaDB {
+		err = out.copies.check(w.Part())
+	}
 	if err != nil {
 		_ = w.Abort()
 		return nil, err
@@ -336,7 +339,11 @@ func (s *Source) syncTarget(ctx context.Context, rt *source.Runtime, log *slog.L
 		return nil, fmt.Errorf("%s: %w", dirName, err)
 	}
 	report := &source.Report{Artifacts: []source.Artifact{art}, Bytes: res.Bytes,
-		Files: res.Files, Warnings: append(warnings, res.Warnings...)}
+		Files: res.Files}
+	for _, line := range out.errors {
+		report.Warnings = append(report.Warnings, s.program+": "+line)
+	}
+	report.Warnings = append(report.Warnings, res.Warnings...)
 	for _, other := range []string{dirName + "." + streamMySQL,
 		dirName + "." + streamMariaDB} {
 		removeLeft(log, report, dst, other)

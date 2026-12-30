@@ -196,7 +196,7 @@ func (s *Source) copyStream(ctx context.Context, log *slog.Logger,
 	if err != nil {
 		return nil, fmt.Errorf("create %s: %w", name, err)
 	}
-	out := &output{record: mysqlconn.Output(log, slog.LevelInfo, s.program, "stderr")}
+	out := newOutput(mysqlconn.Output(log, slog.LevelInfo, s.program, "stderr"))
 	stats, err := s.pipeStream(ctx, place, cmd, w, name, out)
 	if err != nil {
 		_ = w.Abort()
@@ -230,7 +230,8 @@ func (s *Source) copyStream(ctx context.Context, log *slog.Logger,
 // program at once.
 //
 // The error of a write comes first, then that of the program unless the failed reader
-// stopped it, then that of the reader, then a copy without completedMark.
+// stopped it, then that of the reader, then no completedMark, then, of MariaDB, no
+// lockMark, a renamed table of Aria and, without unpack, a stream mbstream -x rejects.
 func (s *Source) pipeStream(ctx context.Context, place *mysqlconn.Place,
 	cmd transport.Cmd, w *dump.Writer, name string, out *output) (xbstream.Stats, error) {
 	runCtx, cancel := context.WithCancel(ctx)
@@ -246,13 +247,18 @@ func (s *Source) pipeStream(ctx context.Context, place *mysqlconn.Place,
 		err   error
 	}
 	read := make(chan result, 1)
+	renames := ariaRenames{}
+	opts := []xbstream.Option{xbstream.WithFormat(s.format),
+		xbstream.WithRenamed(renames.rename), xbstream.WithRemoved(renames.remove)}
+	var stale staleEnd
 	go func() {
 		var r result
 		if s.unpack {
-			r.stats, r.err = xbstream.Unpack(runCtx, pr, xbstream.WithDir(w.Part()),
-				xbstream.WithFormat(s.format))
+			r.stats, r.err = xbstream.Unpack(runCtx, pr,
+				append(opts, xbstream.WithDir(w.Part()))...)
 		} else {
-			r.stats, r.err = xbstream.Verify(runCtx, pr, xbstream.WithFormat(s.format))
+			r.stats, r.err = xbstream.Verify(runCtx, pr,
+				append(opts, xbstream.WithStaleEnd(stale.note))...)
 		}
 		if r.err != nil {
 			cancel()
@@ -276,17 +282,52 @@ func (s *Source) pipeStream(ctx context.Context, place *mysqlconn.Place,
 		return r.stats, fmt.Errorf("%s: %w", name, r.err)
 	case !out.completed:
 		return r.stats, fmt.Errorf("%s did not report %s", s.program, completedMark)
+	case s.family == mysqlconn.FamilyMariaDB && !out.locked:
+		return r.stats, errNoLocks
 	}
-	return r.stats, nil
+	if err := renames.err(); err != nil {
+		return r.stats, err
+	}
+	return r.stats, stale.err()
+}
+
+// staleEnd holds the paths of the first rename that xbstream.WithStaleEnd reports:
+// mbstream -x stops there.
+type staleEnd struct{ from, to string }
+
+// note keeps the paths of the first call.
+func (e *staleEnd) note(from, to string) {
+	if e.from == "" {
+		e.from, e.to = from, to
+	}
+}
+
+// err returns the error of the noted rename, nil without one.
+func (e *staleEnd) err() error {
+	if e.from == "" {
+		return nil
+	}
+	return fmt.Errorf("%s: mbstream -x cannot unpack the stream, which ends a file after "+
+		"the rename %s -> %s with no data between; unpack: true reads it", TypeMariaDB,
+		e.from, e.to)
 }
 
 // output passes the lines of stderr of the program to the records mysql output and
-// notes completedMark and the lines with errorMark. The writer of lines calls line under
-// its lock, and the fields are read after the run.
+// notes completedMark, lockMark, the copies of the files of tables and the lines with
+// errorMark. The writer of lines calls line under its lock, and the fields are read
+// after the run.
 type output struct {
 	record    func(line string)
 	completed bool
+	locked    bool
+	copies    tableCopies
 	errors    []string
+}
+
+// newOutput returns the output that passes the lines to record.
+func newOutput(record func(line string)) *output {
+	return &output{record: record, copies: tableCopies{defs: map[string]int{},
+		data: map[string]int{}, defLast: map[string]bool{}}}
 }
 
 // line records one line of stderr and notes what it reports.
@@ -295,6 +336,8 @@ func (o *output) line(line string) {
 	if strings.HasSuffix(strings.TrimRight(line, " \t"), completedMark) {
 		o.completed = true
 	}
+	o.locked = o.locked || strings.Contains(line, lockMark)
+	o.copies.line(line)
 	if strings.Contains(line, errorMark) {
 		o.errors = append(o.errors, line)
 	}
