@@ -232,10 +232,38 @@ func leastRows(writes []basebackupWrite, start time.Time, atBackup int64) int64 
 	return max(n, atBackup)
 }
 
+// mysqlBlock is a block of a stream of mariadb-backup.
+type mysqlBlock struct {
+	kind    byte
+	path    string
+	to      string // new path of R
+	rewrite bool   // P that replaces the file
+	length  uint64 // length of the data of P
+}
+
 // mysqlStreamBlocks returns the blocks of a stream of mariadb-backup that end, rename,
 // remove or rewrite a file, in their order: "E <path>", "R <path> <new path>", "D <path>"
 // and "W <path>".
 func mysqlStreamBlocks(stream io.Reader) ([]string, error) {
+	var blocks []string
+	err := walkMysqlStream(stream, func(b mysqlBlock) {
+		switch {
+		case b.rewrite:
+			blocks = append(blocks, "W "+b.path)
+		case b.kind == 'R':
+			blocks = append(blocks, "R "+b.path+" "+b.to)
+		case b.kind == 'E', b.kind == 'D':
+			blocks = append(blocks, string(b.kind)+" "+b.path)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return blocks, nil
+}
+
+// walkMysqlStream calls visit for every whole block of a stream of mariadb-backup.
+func walkMysqlStream(stream io.Reader, visit func(b mysqlBlock)) error {
 	const rewrite = 0x02 // the flag of P that replaces the file
 	in := bufio.NewReader(stream)
 	text := func() (string, error) {
@@ -250,23 +278,23 @@ func mysqlStreamBlocks(stream io.Reader) ([]string, error) {
 		_, err := io.ReadFull(in, path)
 		return string(path), err
 	}
-	var blocks []string
-	for {
+	for n := 0; ; n++ {
 		head := make([]byte, 10)
 		if _, err := io.ReadFull(in, head); errors.Is(err, io.EOF) {
-			return blocks, nil
+			return nil
 		} else if err != nil {
-			return nil, fmt.Errorf("block %d: %w", len(blocks), err)
+			return fmt.Errorf("block %d: %w", n, err)
 		}
 		if string(head[:8]) != "XBSTCK01" {
-			return nil, fmt.Errorf("signature %q", head[:8])
+			return fmt.Errorf("signature %q", head[:8])
 		}
 		path, err := text()
 		if err != nil {
-			return nil, fmt.Errorf("path: %w", err)
+			return fmt.Errorf("path: %w", err)
 		}
+		b := mysqlBlock{kind: head[9], path: path}
 		skip := int64(0)
-		switch kind := head[9]; kind {
+		switch b.kind {
 		case 'P':
 			var data struct {
 				Length, Offset uint64
@@ -274,26 +302,22 @@ func mysqlStreamBlocks(stream io.Reader) ([]string, error) {
 			}
 			err = binary.Read(in, binary.LittleEndian, &data)
 			skip = int64(data.Length)
-			if head[8]&rewrite != 0 {
-				blocks = append(blocks, "W "+path)
-			}
+			b.length, b.rewrite = data.Length, head[8]&rewrite != 0
 		case 'S':
 			skip = 8
 		case 'E', 'D':
-			blocks = append(blocks, string(kind)+" "+path)
 		case 'R':
-			var to string
-			to, err = text()
-			blocks = append(blocks, "R "+path+" "+to)
+			b.to, err = text()
 		default:
-			err = fmt.Errorf("type %q", kind)
+			err = fmt.Errorf("type %q", b.kind)
 		}
 		if err == nil {
 			_, err = io.CopyN(io.Discard, in, skip)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("block %c of %s: %w", head[9], path, err)
+			return fmt.Errorf("block %c of %s: %w", b.kind, path, err)
 		}
+		visit(b)
 	}
 }
 
@@ -371,19 +395,21 @@ func holdMysqlCopy(ctx context.Context, db *sql.DB) (*mysqlHold, error) {
 		_, err := db.ExecContext(ctx, insert)
 		h.done <- err
 	}()
-	if err := h.await(ctx, insert, "User lock"); err != nil {
+	if err := awaitMysqlSession(ctx, h.conn, insert, "User lock"); err != nil {
 		return nil, errors.Join(err, h.release(ctx))
 	}
 	return h, nil
 }
 
-// await waits until a session of the server runs the statement in the state.
-func (h *mysqlHold) await(ctx context.Context, statement, state string) error {
+// awaitMysqlSession waits until a session of the server of conn runs a statement like the
+// pattern of LIKE in the state.
+func awaitMysqlSession(ctx context.Context, conn *sql.Conn, statement,
+	state string) error {
 	deadline := time.Now().Add(mysqlPhysicalWait)
 	for {
 		var n int
-		if err := h.conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+
-			"information_schema.processlist WHERE info = ? AND state = ?", statement,
+		if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+
+			"information_schema.processlist WHERE info LIKE ? AND state = ?", statement,
 			state).Scan(&n); err != nil {
 			return err
 		}
@@ -400,7 +426,8 @@ func (h *mysqlHold) await(ctx context.Context, statement, state string) error {
 
 // change waits for the copy at its stage and runs the statements.
 func (h *mysqlHold) change(ctx context.Context, statements ...string) error {
-	if err := h.await(ctx, "BACKUP STAGE BLOCK_DDL", "Waiting for backup lock"); err != nil {
+	if err := awaitMysqlSession(ctx, h.conn, "BACKUP STAGE BLOCK_DDL",
+		"Waiting for backup lock"); err != nil {
 		return err
 	}
 	// The statements do not wait for the stage forever when they come too late.
