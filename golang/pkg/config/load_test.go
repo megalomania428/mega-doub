@@ -1,4 +1,4 @@
-// cspell:ignore pgdata testfreezer testsource
+// cspell:ignore mariadb pgdata testfreezer testsource
 
 package config_test
 
@@ -16,13 +16,17 @@ import (
 	"github.com/megalomania428/mega-doub/internal/testfreezer"
 	"github.com/megalomania428/mega-doub/internal/testsource"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/mysqlftwrl"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
+	"github.com/megalomania428/mega-doub/pkg/mysqlconn"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/mysqldump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
+	"github.com/megalomania428/mega-doub/pkg/source/xtrabackup"
 )
 
 func init() {
@@ -33,6 +37,9 @@ func init() {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	mysqldump.Register()
+	xtrabackup.Register()
+	mysqlftwrl.Register()
 }
 
 func defaultTarget(name string) config.Target {
@@ -175,6 +182,7 @@ func exampleConfig() *config.Config {
 		Flags:         map[string]string{"fast_list": "true", "transfers": "8"},
 	}}
 	cfg.Targets[1].Hooks = exampleHooks()
+	cfg.Targets = append(cfg.Targets, exampleMysqlTargets()...)
 	cfg.Storage.URL = "b2://example-bucket/mega-doub"
 	cfg.Storage.SnapshotID = "example-main"
 	cfg.Storage.Password = "env:MEGA_DOUB_EXAMPLE_STORAGE_PASSWORD"
@@ -183,6 +191,61 @@ func exampleConfig() *config.Config {
 		"b2_key": "env:MEGA_DOUB_EXAMPLE_B2_KEY",
 	}
 	return cfg
+}
+
+// exampleMysqlTargets returns the targets db02 and db03 of example.yaml.
+func exampleMysqlTargets() []config.Target {
+	backup, driver, remoteTmp := "backup", mysqlconn.ClientDriver, "/var/tmp"
+	targetDir, stream := xtrabackup.ModeTargetDir, xtrabackup.ModeStream
+	yes, no, two := true, false, 2
+	mysqlLogin := mysqlconn.Config{User: &backup,
+		Password: "env:MEGA_DOUB_EXAMPLE_MYSQL_PASSWORD"}
+	mariadbLogin := mysqlconn.Config{User: &backup,
+		Password: "env:MEGA_DOUB_EXAMPLE_MARIADB_PASSWORD"}
+	freezeLogin := mysqlLogin
+	freezeLogin.Client = &driver
+	target := func(name string, sources ...config.SourceConfig) config.Target {
+		out := defaultTarget(name)
+		out.Transport, out.Host, out.User = "ssh", name+".example.invalid", "root"
+		out.Auth = []string{"agent", "key"}
+		out.Key = "env:MEGA_DOUB_EXAMPLE_SSH_KEY"
+		out.KnownHosts = "/etc/ssh/ssh_known_hosts"
+		out.Sources = sources
+		return out
+	}
+	return []config.Target{
+		target("db02", mysqldump.Config{
+			SourceBase:       config.SourceBase{Type: mysqldump.TypeMySQL, ID: "databases"},
+			Config:           mysqlLogin,
+			DatabasesInclude: []string{"app_.*"},
+			DatabasesExclude: []string{"app_tmp_.*"},
+		}, xtrabackup.Config{
+			SourceBase: config.SourceBase{Type: xtrabackup.TypeMySQL, ID: "physical"},
+			Config:     mysqlLogin,
+			Mode:       &targetDir,
+			Prepare:    &yes,
+			RemoteTmp:  &remoteTmp,
+			Parallel:   &two,
+		}, files.Config{
+			SourceBase: config.SourceBase{Type: files.Type, ID: "uploads",
+				Hooks: &config.Hooks{Freeze: &config.Freeze{Config: mysqlftwrl.Config{
+					FreezerBase: config.FreezerBase{Provider: mysqlftwrl.Provider},
+					Config:      freezeLogin,
+				}}}},
+			Paths: []string{"/srv/app/./uploads"},
+		}),
+		target("db03", mysqldump.Config{
+			SourceBase: config.SourceBase{Type: mysqldump.TypeMariaDB, ID: "databases"},
+			Config:     mariadbLogin,
+			Parallel:   &two,
+			Globals:    &no,
+		}, xtrabackup.Config{
+			SourceBase: config.SourceBase{Type: xtrabackup.TypeMariaDB, ID: "physical"},
+			Config:     mariadbLogin,
+			Mode:       &stream,
+			Unpack:     &yes,
+		}),
+	}
 }
 
 // exampleHooks returns the hooks of the target local of example.yaml.

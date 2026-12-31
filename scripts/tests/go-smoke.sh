@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# cspell:ignore doub fsynclock mapfile mariadb mktemp testdata
-# Checks the exit codes of the mega-doub binary given as the only argument: the commands,
-# the configuration files of golang/testdata and init, backup and prune on a local
-# storage in RUNNER_TEMP, or /tmp without it. The binary is not built here.
+# cspell:ignore doub fsynclock mapfile mariadb mktemp mysqld testdata
+# Checks the exit codes of the mega-doub binary given as the only argument and the output
+# of config show for the MySQL types. The binary is not built here.
+#
+# The checks use the files of golang/testdata and a local storage in RUNNER_TEMP, or /tmp
+# without it.
 set -euo pipefail
 if [[ $# -ne 1 || ! -f "${1:-}" || ! -x "${1:-}" ]]; then
   echo 'go-smoke.sh: the only argument must be an executable mega-doub binary' >&2
@@ -30,6 +32,32 @@ expect() {
   "${bin}" "$@" >/dev/null 2>&1 || got=$?
   if [[ "${got}" -ne "${want}" ]]; then
     printf 'mega-doub %s: exit code %s, want %s\n' "$*" "${got}" "${want}"
+    exit 1
+  fi
+}
+# Checks that config show of the configuration $1 prints each of the other arguments as a
+# whole line and that its output is valid and config show prints it the same.
+round_trip() {
+  local path="$1" line
+  local shown="${path%.yaml}-shown.yaml" again="${path%.yaml}-again.yaml"
+  shift
+  if ! "${bin}" config show -c "${path}" >"${shown}" 2>/dev/null; then
+    printf 'mega-doub config show -c %s failed\n' "${path}"
+    exit 1
+  fi
+  for line in "$@"; do
+    if ! grep -qFx -e "${line}" "${shown}"; then
+      printf 'mega-doub config show -c %s: no line [%s]\n' "${path}" "${line}"
+      exit 1
+    fi
+  done
+  expect 0 config validate -c "${shown}"
+  if ! "${bin}" config show -c "${shown}" >"${again}" 2>/dev/null; then
+    printf 'mega-doub config show -c %s failed\n' "${shown}"
+    exit 1
+  fi
+  if ! cmp -s "${shown}" "${again}"; then
+    printf 'mega-doub config show -c %s: the output differs from the file\n' "${shown}"
     exit 1
   fi
 }
@@ -165,6 +193,10 @@ db_head=('---' 'global:' "  copy_dir: '${dir}/db/copy'"
     >"${mongo_dir}/oplog-selection.yaml" || exit 1
   expect 2 config validate -c "${mongo_dir}/oplog-selection.yaml"
 ) || exit 1
+# The effective values that config show prints for each MySQL type.
+mysql_shown=('        host: /var/run/mysqld/mysqld.sock' '        port: 3306'
+  '        run_on: target' '        client: mysql' '        parallel: 1'
+  '        args: []')
 # MySQL: each type is valid with the defaults, an option that mega-doub manages is a
 # problem in args, and a physical copy reads the data directory, so run_on: local is a
 # problem.
@@ -174,6 +206,12 @@ for type in mysqldump mariadb-dump xtrabackup mariadb-backup; do
     source=('      - id: databases' "        type: ${type}")
     printf '%s\n' "${db_head[@]}" "${source[@]}" >"${mysql_dir}/valid.yaml" || exit 1
     expect 0 config validate -c "${mysql_dir}/valid.yaml"
+    shown=('        globals: true')
+    if [[ "${type}" == *backup ]]; then
+      shown=('        mode: stream' '        unpack: false')
+    fi
+    round_trip "${mysql_dir}/valid.yaml" "      - type: ${type}" '        id: databases' \
+      "${mysql_shown[@]}" "${shown[@]}"
     option='--result-file=dump.sql'
     if [[ "${type}" == *backup ]]; then
       option='--compress'
@@ -188,6 +226,17 @@ for type in mysqldump mariadb-dump xtrabackup mariadb-backup; do
     fi
   ) || exit 1
 done
+for type in xtrabackup mariadb-backup; do
+  (
+    mysql_dir="$(mktemp -d -p "${dir}")" || exit 1
+    printf '%s\n' "${db_head[@]}" '      - id: physical' "        type: ${type}" \
+      '        mode: target_dir' '        prepare: true' \
+      >"${mysql_dir}/target-dir.yaml" || exit 1
+    round_trip "${mysql_dir}/target-dir.yaml" "      - type: ${type}" \
+      '        id: physical' "${mysql_shown[@]}" '        mode: target_dir' \
+      '        unpack: false' '        prepare: true' '        remote_tmp: /var/tmp'
+  ) || exit 1
+done
 (
   mysql_dir="$(mktemp -d -p "${dir}")" || exit 1
   printf '%s\n' "${db_head[@]}" '      - id: data' '        type: files' \
@@ -195,6 +244,11 @@ done
     '            provider: mysql-ftwrl' '            flavor: mysql' \
     >"${mysql_dir}/freeze.yaml" || exit 1
   expect 0 config validate -c "${mysql_dir}/freeze.yaml"
+  round_trip "${mysql_dir}/freeze.yaml" '      - type: files' '        id: data' \
+    '            provider: mysql-ftwrl' \
+    '            host: /var/run/mysqld/mysqld.sock' '            port: 3306' \
+    '            run_on: target' '            client: mysql' \
+    '            flavor: mysql' '            lock_wait_timeout: 1m0s'
 ) || exit 1
 expect 0 config show -c testdata/example.yaml
 # The env: references of example.yaml resolve to fake values.
