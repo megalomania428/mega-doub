@@ -18,6 +18,7 @@ import (
 	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/executable"
 	"github.com/megalomania428/mega-doub/pkg/lines"
+	"github.com/megalomania428/mega-doub/pkg/lock"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
@@ -44,6 +45,8 @@ type job struct {
 	passphrase string
 	stats      stats
 	warnings   []string
+	// held is the lock of the source, whose file is the stdin of rsync.
+	held *lock.Lock
 }
 
 // partialRoot is the directory of the partial files in the state directory.
@@ -172,7 +175,7 @@ func (j *job) cleanup() {
 		return
 	}
 	if err := os.RemoveAll(j.tmp); err != nil {
-		j.log.Warn("remove key directory failed", "error", err.Error())
+		j.log.Warn(msgKeyDirFailed, "path", j.tmp, "error", err.Error())
 	}
 }
 
@@ -201,7 +204,7 @@ func (j *job) copy(ctx context.Context) error {
 	cmd := j.command()
 	stdout := lines.NewWriter(j.stdoutLine)
 	stderr := lines.NewWriter(j.stderrLine)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = j.held.File(), stdout, stderr
 	err := j.local.Run(ctx, cmd)
 	stdout.Flush()
 	stderr.Flush()

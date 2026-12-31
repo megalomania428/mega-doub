@@ -180,7 +180,8 @@ const (
 // directory are required when Run writes the key, the passphrase variable when the key
 // has a passphrase. A missing or wrong option of these is an error before rsync and
 // before any change on the disk. The arguments of WithArgs are not checked: the caller
-// checks them with CheckArgs.
+// checks them with CheckArgs. While rsync of a previous run still writes into the copy of
+// the source, Run returns *BusyError before rsync.
 func Run(ctx context.Context, opts ...Option) (*Result, error) {
 	var o options
 	for _, opt := range opts {
@@ -218,6 +219,10 @@ func Run(ctx context.Context, opts ...Option) (*Result, error) {
 	if err := j.checkPartial(); err != nil {
 		return nil, err
 	}
+	if err := j.hold(ctx); err != nil {
+		return nil, err
+	}
+	defer j.release()
 	if err := j.preparePartial(); err != nil {
 		return nil, err
 	}

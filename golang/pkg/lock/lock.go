@@ -145,6 +145,13 @@ func readPID(file *os.File) int {
 	return pid
 }
 
+// File returns the open lock file, for the stdin of a child process: the child then keeps
+// the lock after Release and after the end of this process, as long as it neither closes
+// nor replaces its stdin. The caller must not close the file.
+func (l *Lock) File() *os.File {
+	return l.file
+}
+
 // Release unlocks the state directory by closing the lock file. The file stays: removing
 // it would let a new run lock a new file while another run still holds the removed one.
 // Only the first call closes the file and returns the error of the close; later calls,

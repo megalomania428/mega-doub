@@ -85,13 +85,17 @@ func (m *markers) exitCode(code int) int {
 }
 
 // prepare is the step of backup without targets: the recovery of the freezes and of
-// the markers, then prepareCopy. Without targets no freeze marker can be recovered, so
+// the markers, the check of the previous rsync with the removal of the key directories,
+// see leftovers, then prepareCopy. Without targets no freeze marker can be recovered, so
 // every one stays.
 func (m *markers) prepare(ctx context.Context) int {
 	if code := m.recoverFreezes(ctx, m.sr.loaded.Config, nil); code != model.ExitOK {
 		return code
 	}
 	if code := m.recoverMarkers(ctx); code != model.ExitOK {
+		return code
+	}
+	if code := m.sr.leftovers(ctx); code != model.ExitOK {
 		return code
 	}
 	return m.sr.prepareCopy(ctx)
