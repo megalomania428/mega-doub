@@ -63,7 +63,7 @@ func duplicacyCLIs(t *testing.T) []duplicacyCLI {
 	t.Helper()
 	return []duplicacyCLI{
 		{name: upstreamName, bin: requireEnv(t, "MEGA_DOUB_IT_UPSTREAM")},
-		{name: "patched-3.3.0-p003", bin: requireEnv(t, "MEGA_DOUB_IT_PATCHED")},
+		{name: "patched-3.3.0-p004", bin: requireEnv(t, "MEGA_DOUB_IT_PATCHED")},
 	}
 }
 

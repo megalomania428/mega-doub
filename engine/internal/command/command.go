@@ -21,15 +21,18 @@ import (
 	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/mysqlftwrl"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/logging"
 	"github.com/megalomania428/mega-doub/pkg/model"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/mysqldump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
+	"github.com/megalomania428/mega-doub/pkg/source/xtrabackup"
 	"github.com/megalomania428/mega-doub/pkg/units"
 )
 
@@ -58,7 +61,10 @@ func New(deps Deps) cli.Handler {
 	pgdump.Register()
 	pgdumpall.Register()
 	pgbasebackup.Register()
+	mysqldump.Register()
+	xtrabackup.Register()
 	pgbackup.Register()
+	mysqlftwrl.Register()
 	mongofsync.Register()
 	rclone.Register()
 	mongodb.Register()

@@ -8,7 +8,6 @@ package pgbackup
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -21,15 +20,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/megalomania428/mega-doub/internal/project"
 	"github.com/megalomania428/mega-doub/pkg/lines"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
+	"github.com/megalomania428/mega-doub/pkg/pipesession"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
@@ -41,14 +38,6 @@ const psqlProgram = "psql"
 // for a password, unaligned output without headers, no command tags, and the end of
 // psql at the first failed query.
 var psqlArgs = []string{"-X", "-w", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1"}
-
-// markerPrefix starts the marker that ends every answer of psql. A dash is outside the
-// alphabet of base64 and of the digits, so no line of data equals the marker.
-var markerPrefix = project.Name + "-end-"
-
-// maxAnswer bounds the lines of one answer of psql before its marker, in bytes with
-// their line feeds, as the limits of the configuration and of Vault.
-const maxAnswer = 1 << 20
 
 // passwordScript wraps psql, its "$@", when the password is set: as the user of psql
 // it reads the first line of stdin and replaces itself by psql with the line in
@@ -65,11 +54,10 @@ const psqlStopQuery = "SELECT " +
 	"replace(encode(convert_to(spcmapfile, 'UTF8'), 'base64'), chr(10), '') " +
 	"FROM pg_backup_stop(%t);"
 
-// psqlCloseTimeout bounds the whole work of close and of broken, from the start of the
-// call, and psqlCloseGrace is the reserve inside it: the session is aborted
-// psqlCloseGrace before psqlCloseTimeout, and the call returns at psqlCloseTimeout at
-// the latest, whichever part of its work blocks. They are variables so that the tests
-// can shorten them.
+// psqlCloseTimeout and psqlCloseGrace are Timeout and Grace of the pipesession of psql,
+// which a session takes when it opens: close and the wait after a broken exchange
+// return at psqlCloseTimeout at the latest, and psql is aborted psqlCloseGrace before
+// it. They are variables so that the tests can shorten them.
 var (
 	psqlCloseTimeout = closeTimeout
 	psqlCloseGrace   = 2 * time.Second
@@ -78,9 +66,10 @@ var (
 // Errors of the session of psql.
 var (
 	errPsqlHung       = errors.New("psql did not end in time")
-	errAnswerTooLarge = fmt.Errorf("the answer of psql is larger than %d bytes", maxAnswer)
-	errPsqlEnded      = errors.New("psql ended before the end of the answer")
-	errBadLabel       = errors.New(
+	errAnswerTooLarge = fmt.Errorf("the answer of psql is larger than %d bytes",
+		pipesession.MaxAnswer)
+	errPsqlEnded = errors.New("psql ended before the end of the answer")
+	errBadLabel  = errors.New(
 		"the label is not valid UTF-8 or has a backslash or a control character")
 	errBadPassword = errors.New("the password has a line break or a NUL byte, " +
 		"which the line of passwordScript cannot hold")
@@ -107,10 +96,8 @@ func psqlOpener(cfg pgconn.Config, target, local transport.Transport,
 // place, with passwordScript when the password is set, and waits for the first marker,
 // which proves the connection. Until then the end of ctx cancels the context too, so
 // that a wait of Open or Pipe, such as for a session of ssh, ends with ctx; the open
-// session outlives ctx. On an error it aborts the session and closes it within
-// psqlCloseTimeout, and the error of the cleanup joins the error, with errPsqlHung when
-// the closing did not end in time and psql and the place end in the background; the exit
-// code of psql after the abort does not join it.
+// session outlives ctx. On an error Discard aborts the session and closes it within
+// psqlCloseTimeout.
 func openPsql(ctx context.Context, cfg pgconn.Config, target, local transport.Transport,
 	secrets secret.Resolver, log *slog.Logger) (session, error) {
 	checked, err := checkLocalSSLModeCtx(ctx, cfg)
@@ -128,24 +115,32 @@ func openPsql(ctx context.Context, cfg pgconn.Config, target, local transport.Tr
 	if err != nil {
 		stop()
 		cancel()
-		return nil, withCtxErr(ctx, err)
+		return nil, pipesession.WithContextError(ctx, err)
 	}
-	s := &psqlSession{cancel: cancel, place: place, marker: markerPrefix + rand.Text(),
-		stderr: lines.NewWriter(pgconn.Output(log, slog.LevelInfo, psqlProgram, "stderr"))}
-	err = s.launch(ctx, life, cfg.Password, secrets)
+	s := &psqlSession{Session: pipesession.New(pipesession.Config{Program: psqlProgram,
+		Request: psqlRequest,
+		Stderr:  lines.NewWriter(pgconn.Output(log, slog.LevelInfo, psqlProgram, "stderr")),
+		Cancel:  cancel, Cleanup: place.Close, Timeout: psqlCloseTimeout,
+		Grace: psqlCloseGrace, Hung: errPsqlHung, TooLarge: errAnswerTooLarge,
+		Ended: errPsqlEnded, Control: true})}
+	err = s.launch(ctx, life, place, cfg.Password, secrets)
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		s.abort()
-		s.closed = true
-		endErr, cleanupErr := s.shutdown()
-		if !errors.Is(endErr, errPsqlHung) {
-			endErr = nil
-		}
-		return nil, errors.Join(withCtxErr(ctx, err), endErr, cleanupErr)
+		return nil, s.Discard(pipesession.WithContextError(ctx, err))
 	}
 	return s, nil
+}
+
+// psqlRequest returns the text of sql, which may be empty, and the \echo of the marker;
+// psql flushes stdout after \echo.
+func psqlRequest(sql, marker string) string {
+	text := "\\echo " + marker + "\n"
+	if sql != "" {
+		text = sql + "\n" + text
+	}
+	return text
 }
 
 // checkLocalSSLModeCtx runs checkLocalSSLMode and returns when it ends or when ctx
@@ -170,46 +165,19 @@ func checkLocalSSLModeCtx(ctx context.Context, cfg pgconn.Config) (*string, erro
 	}
 }
 
-// withCtxErr returns err with the error of ctx when ctx has ended and err does not hold
-// it, so that errors.Is finds the cause of a wait that the end of ctx cut.
-func withCtxErr(ctx context.Context, err error) error {
-	if cause := ctx.Err(); cause != nil && !errors.Is(err, cause) {
-		return fmt.Errorf("%w: %w", cause, err)
-	}
-	return err
-}
-
 // psqlSession is a session in a process of psql. Its queries go to stdin of psql, each
 // one followed by the \echo of the marker, and its answer is the lines of stdout up to
 // the line that equals the marker. psql ends at the first failed query, so a failure
 // gives the end of stdout and the result of psql with the tail of its stderr.
 type psqlSession struct {
-	// cancel cancels the context of the place and of psql: abort.
-	cancel context.CancelFunc
-	place  *pgconn.Place
-	marker string
-	stderr *lines.Writer
-	// stream, wait and lines are set once psql is started.
-	stream io.ReadWriteCloser
-	wait   func() error
-	lines  *bufio.Scanner
-	closed bool
-	// finishOnce starts the goroutine of finish; done closes when it ends and result
-	// is set before that.
-	finishOnce sync.Once
-	done       chan struct{}
-	result     error
-	// hung is set when bounded gave up on the work of close or of broken.
-	hung atomic.Bool
-	// shutdownDone closes when the work of shutdown, which may outlive close, ends.
-	shutdownDone chan struct{}
+	*pipesession.Session
 }
 
-// launch starts psql, wrapped in passwordScript when ref is set, writes the password of
-// ref as the first line of stdin and waits for the first marker. The errors never hold
-// the password.
-func (s *psqlSession) launch(ctx, life context.Context, ref secret.Ref,
-	secrets secret.Resolver) error {
+// launch starts psql of place, wrapped in passwordScript when ref is set, writes the
+// password of ref as the first line of stdin and waits for the first marker. The errors
+// never hold the password.
+func (s *psqlSession) launch(ctx, life context.Context, place *pgconn.Place,
+	ref secret.Ref, secrets secret.Resolver) error {
 	line := ""
 	if ref != "" {
 		v, err := secrets.Resolve(ctx, ref)
@@ -223,7 +191,7 @@ func (s *psqlSession) launch(ctx, life context.Context, ref secret.Ref,
 		}
 		line = password + "\n"
 	}
-	cmd, err := s.place.PipeCommand(life, psqlProgram, pgconn.WithArgs(psqlArgs...),
+	cmd, err := place.PipeCommand(life, psqlProgram, pgconn.WithArgs(psqlArgs...),
 		pgconn.WithDatabase("postgres"))
 	if err != nil {
 		return err
@@ -232,147 +200,12 @@ func (s *psqlSession) launch(ctx, life context.Context, ref secret.Ref,
 		cmd.Args = slices.Concat([]string{"-c", passwordScript, "sh", cmd.Path}, cmd.Args)
 		cmd.Path = "sh"
 	}
-	cmd.Stderr = s.stderr
-	stream, wait, err := s.place.Transport().Pipe(life, cmd)
-	if err != nil {
-		return fmt.Errorf("start psql: %w", err)
-	}
-	s.stream, s.wait = stream, wait
-	s.lines = bufio.NewScanner(stream)
-	s.lines.Buffer(make([]byte, 0, 64<<10), maxAnswer)
-	if line != "" {
-		if _, err := io.WriteString(s.stream, line); err != nil {
-			return s.broken(fmt.Errorf("write password to sh: %w", err))
-		}
-	}
-	if _, err := s.query(ctx, ""); err != nil {
-		return fmt.Errorf("connect: %w", err)
-	}
-	return nil
-}
-
-// query sends sql, which may be empty, and returns the lines of its answer. The end of
-// ctx aborts the session, and query then returns the error of ctx.
-func (s *psqlSession) query(ctx context.Context, sql string) ([]string, error) {
-	stop := context.AfterFunc(ctx, s.abort)
-	lines, err := s.exchange(sql)
-	if !stop() {
-		return nil, fmt.Errorf("psql session: %w", ctx.Err())
-	}
-	return lines, err
-}
-
-// exchange writes sql and the \echo of the marker to psql and reads the lines up to the
-// marker, at most maxAnswer bytes of them; a line that holds the marker with other text
-// is not the end. A failed write means that psql has ended or is ending, so its result
-// is awaited as at the end of stdout.
-func (s *psqlSession) exchange(sql string) ([]string, error) {
-	text := "\\echo " + s.marker + "\n"
-	if sql != "" {
-		text = sql + "\n" + text
-	}
-	if _, err := io.WriteString(s.stream, text); err != nil {
-		return nil, s.broken(fmt.Errorf("write to psql: %w", err))
-	}
-	var lines []string
-	size := 0
-	for s.lines.Scan() {
-		line := s.lines.Text()
-		if line == s.marker {
-			return lines, nil
-		}
-		size += len(line) + 1
-		if size > maxAnswer {
-			s.abort()
-			return nil, s.broken(errAnswerTooLarge)
-		}
-		lines = append(lines, line)
-	}
-	err := s.lines.Err()
-	switch {
-	case errors.Is(err, bufio.ErrTooLong):
-		s.abort()
-		return nil, s.broken(errAnswerTooLarge)
-	case err != nil:
-		s.abort()
-		return nil, s.broken(fmt.Errorf("read from psql: %w", err))
-	}
-	return nil, s.broken(errPsqlEnded)
-}
-
-// broken awaits the end of psql with await, within psqlCloseTimeout of bounded, and
-// returns err with its result, which holds the tail of stderr. A psql that does not end
-// within psqlCloseTimeout less psqlCloseGrace is aborted, and one that has not ended
-// within psqlCloseTimeout gives errPsqlHung in the result.
-func (s *psqlSession) broken(err error) error {
-	if result := s.bounded(s.await); result != nil {
-		return fmt.Errorf("%w: %w", err, result)
-	}
-	return err
-}
-
-// bounded runs work in a goroutine and returns its result, or errPsqlHung when work has
-// not returned psqlCloseTimeout after the call. At psqlCloseTimeout less psqlCloseGrace
-// it aborts the session, so the transport and the place can end. The stderr that psql
-// wrote until then goes to the log. A work that outlives the call ends in the
-// background when what it waits for returns, and its result is dropped; later calls
-// that wait for the result of psql then do not wait again.
-func (s *psqlSession) bounded(work func() error) error {
-	timer := time.AfterFunc(psqlCloseTimeout-psqlCloseGrace, s.abort)
-	defer timer.Stop()
-	defer s.stderr.Flush()
-	result := make(chan error, 1)
-	go func() { result <- work() }()
-	limit := time.NewTimer(psqlCloseTimeout)
-	defer limit.Stop()
-	select {
-	case err := <-result:
-		return err
-	case <-limit.C:
-		s.hung.Store(true)
-		return errPsqlHung
-	}
-}
-
-// finish reads stdout of psql to the end, at most maxAnswer bytes before the abort, and
-// waits for the transport, once in a goroutine that ends with the result of wait; later
-// calls return the same channel.
-func (s *psqlSession) finish() <-chan struct{} {
-	s.finishOnce.Do(func() {
-		s.done = make(chan struct{})
-		go func() {
-			defer close(s.done)
-			n, _ := io.Copy(io.Discard, io.LimitReader(s.stream, maxAnswer))
-			if n == maxAnswer {
-				s.abort()
-				_, _ = io.Copy(io.Discard, s.stream)
-			}
-			s.result = s.wait()
-		}()
-	})
-	return s.done
-}
-
-// await returns the result of psql from finish. It has no limit of its own, bounded
-// limits it; once bounded has given up, await returns the result only when it is there
-// already and errPsqlHung otherwise, so a later call does not wait again. The goroutine
-// of finish ends when the transport returns, and its result is dropped then.
-func (s *psqlSession) await() error {
-	if s.hung.Load() {
-		select {
-		case <-s.finish():
-			return s.result
-		default:
-			return errPsqlHung
-		}
-	}
-	<-s.finish()
-	return s.result
+	return s.Launch(ctx, life, place.Transport(), cmd, line)
 }
 
 // version implements session.
 func (s *psqlSession) version(ctx context.Context) (int, error) {
-	lines, err := s.query(ctx, versionQuery+";")
+	lines, err := s.Query(ctx, versionQuery+";")
 	if err != nil {
 		return 0, err
 	}
@@ -389,7 +222,7 @@ func (s *psqlSession) version(ctx context.Context) (int, error) {
 
 // noTransactionTimeout implements session.
 func (s *psqlSession) noTransactionTimeout(ctx context.Context) error {
-	_, err := s.query(ctx, transactionTimeoutQuery+";")
+	_, err := s.Query(ctx, transactionTimeoutQuery+";")
 	return err
 }
 
@@ -409,13 +242,13 @@ func (s *psqlSession) start(ctx context.Context, label string, fast bool) error 
 	}
 	fmt.Fprintf(&b, "SELECT pg_backup_start('%s', %t);",
 		strings.ReplaceAll(label, "'", "''"), fast)
-	_, err := s.query(ctx, b.String())
+	_, err := s.Query(ctx, b.String())
 	return err
 }
 
 // stop implements session: the answer is one line of two fields in base64.
 func (s *psqlSession) stop(ctx context.Context, wait bool) (string, string, error) {
-	lines, err := s.query(ctx, fmt.Sprintf(psqlStopQuery, wait))
+	lines, err := s.Query(ctx, fmt.Sprintf(psqlStopQuery, wait))
 	if err != nil {
 		return "", "", err
 	}
@@ -442,58 +275,15 @@ func (s *psqlSession) stop(ctx context.Context, wait bool) (string, string, erro
 // abort implements session: the cancellation of the context of the session makes the
 // transport end psql and closes the tunnel of run_on: local.
 func (s *psqlSession) abort() {
-	s.cancel()
+	s.Abort()
 }
 
-// close implements session: it ends psql with end, which also ends the sh of
-// passwordScript, and closes the place with cleanup, both inside shutdown. It returns
-// within psqlCloseTimeout of its call, even when the closing of stdin, the transport or
-// the closing of the place does not return; the rest of the work then ends in the
-// background.
+// close implements session: it ends psql, which also ends the sh of passwordScript, and
+// closes the place within psqlCloseTimeout of its call, even when the closing of stdin,
+// the transport or the closing of the place does not return; the rest of the work then
+// ends in the background.
 func (s *psqlSession) close() error {
-	if s.closed {
-		return nil
-	}
-	s.closed = true
-	return errors.Join(s.shutdown())
-}
-
-// shutdown runs end and then cleanup in bounded and returns their errors; when bounded
-// gives up it returns errPsqlHung as the first one. The work goes on in the background,
-// and shutdownDone closes when it ends.
-func (s *psqlSession) shutdown() (endErr, cleanupErr error) {
-	s.shutdownDone = make(chan struct{})
-	var cleanup error
-	endErr = s.bounded(func() error {
-		defer close(s.shutdownDone)
-		err := s.end()
-		cleanup = s.cleanup()
-		return err
-	})
-	if errors.Is(endErr, errPsqlHung) && !s.shutdownEnded() {
-		return endErr, nil
-	}
-	return endErr, cleanup
-}
-
-// shutdownEnded tells whether the work of shutdown has ended.
-func (s *psqlSession) shutdownEnded() bool {
-	select {
-	case <-s.shutdownDone:
-		return true
-	default:
-		return false
-	}
-}
-
-// end closes stdin of psql and returns the result of psql after await. bounded aborts
-// the session at its time, and finish aborts it after maxAnswer bytes of stdout.
-func (s *psqlSession) end() error {
-	if s.stream == nil {
-		return nil
-	}
-	_ = s.stream.Close()
-	return s.await()
+	return s.Close()
 }
 
 // sslModeSource is the service or the variable that gave the sslmode of psql.
@@ -677,11 +467,4 @@ func parseServiceFile(file, service string) (map[string]string, bool, error) {
 			values[key] = value
 		}
 	}
-}
-
-// cleanup closes the place and cancels the context of the session.
-func (s *psqlSession) cleanup() error {
-	err := s.place.Close()
-	s.cancel()
-	return err
 }

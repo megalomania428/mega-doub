@@ -1,6 +1,7 @@
 ---
 # cspell:ignore basebackup bwlimit dumpall pgdata postmaster psql tablespace tablespaces
-# cspell:ignore fsynclock mongodump tblspc tpslimit
+# cspell:ignore binlog fsynclock innodb mariadb mbstream mongodump mysqld tblspc
+# cspell:ignore tpslimit
 # Example configuration of mega-doub, see the Configuration section of README.md.
 # Secrets are read from the environment variables of the env: references.
 # Templates hold anchors for reuse; a template is checked only where it is used.
@@ -132,7 +133,8 @@ targets:
         user: backup
         password: 'env:MEGA_DOUB_EXAMPLE_MONGO_PASSWORD'
         # Regular expressions on the whole name; databases_exclude keeps its
-        # default local, config and admin.
+        # default local and config. Without databases_include the copy would
+        # also hold admin with the users and roles.
         databases_include: ['app_.*']
         collections_exclude: ['tmp_.*']
         hooks:
@@ -206,3 +208,80 @@ targets:
         every: 30s
       post:
         command: [sh, -c, 'echo "thaw $MEGA_DOUB_TARGET"']
+  # A MySQL server. Without host its sources reach the default socket of the
+  # target, /var/run/mysqld/mysqld.sock.
+  - <<: *ssh-root
+    name: db02
+    host: db02.example.invalid
+    sources:
+      # mysqldump writes a file per database. globals is true by default and
+      # writes the accounts with their grants into _globals.sql; load it after
+      # the dumps, as the grants on objects need the objects.
+      - id: databases
+        type: mysqldump
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_MYSQL_PASSWORD'
+        # Regular expressions on the whole name; the system schemas are never
+        # dumped.
+        databases_include: ['app_.*']
+        databases_exclude: ['app_tmp_.*']
+      # mode: target_dir copies the data files into a directory under remote_tmp
+      # of db02, which needs room for a full copy, and fetches it with rsync.
+      # prepare: true first makes the copy ready for a server.
+      - id: physical
+        # The program must be of the series of the server, such as 8.4.
+        type: xtrabackup
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_MYSQL_PASSWORD'
+        mode: target_dir
+        prepare: true
+        remote_tmp: /var/tmp
+        # The threads of the program; parallel_sources limits the sources.
+        parallel: 2
+      # The rows of the application database refer to these files. This freeze
+      # does not match them with the dump of the source with id databases: that
+      # dump may have a row of a new file that this copy lacks.
+      - id: uploads
+        type: files
+        paths: ['/srv/app/./uploads']
+        # mysql-ftwrl keeps the tables unchanged while the files are copied and
+        # puts the position of the binary log next to them, into
+        # binlog_status.yaml.
+        hooks:
+          freeze:
+            # The lock does not hold the files themselves, and it does not make
+            # a copy of the data directory of a running InnoDB consistent: take
+            # xtrabackup, mariadb-backup or a file system snapshot for that.
+            provider: mysql-ftwrl
+            # driver connects without the program mysql; client: mysql, the
+            # default, also needs flavor: mysql or flavor: mariadb.
+            client: driver
+            # The sources of a target run at once, so the lock waits for long
+            # queries, such as the dump of databases, and writes on the server
+            # wait with it, up to lock_wait_timeout.
+            user: backup
+            password: 'env:MEGA_DOUB_EXAMPLE_MYSQL_PASSWORD'
+  # A MariaDB server.
+  - <<: *ssh-root
+    name: db03
+    host: db03.example.invalid
+    sources:
+      # globals: false writes no _globals.sql: the copy then holds no accounts
+      # and no grants at all, so save them by other means.
+      - id: databases
+        type: mariadb-dump
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_MARIADB_PASSWORD'
+        globals: false
+        # The databases dumped at once.
+        parallel: 2
+      # mode: stream, the default, needs no space on db03. unpack: true writes
+      # the files into the directory backup instead of the file backup.mbstream.
+      - id: physical
+        type: mariadb-backup
+        user: backup
+        password: 'env:MEGA_DOUB_EXAMPLE_MARIADB_PASSWORD'
+        mode: stream
+        # The copy is not prepared: run mariadb-backup --prepare of the same
+        # series before a restore.
+        unpack: true

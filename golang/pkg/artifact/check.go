@@ -124,19 +124,19 @@ func checkTree(ctx context.Context, path string) error {
 
 // checkPlain checks the marker at the end of a dump of pg_dump in the plain format.
 func checkPlain(ctx context.Context, path string) error {
-	return checkMarker(ctx, path, plainMarker)
+	return checkMarker(ctx, path, plainMarker, onlyEnd)
 }
 
 // checkCluster checks the marker at the end of a dump of pg_dumpall.
 func checkCluster(ctx context.Context, path string) error {
-	return checkMarker(ctx, path, clusterMarker)
+	return checkMarker(ctx, path, clusterMarker, onlyEnd)
 }
 
 // checkMarker checks that the file at path ends with marker within its last tailSize
-// bytes. Only empty lines and the line of \unrestrict may follow the marker. The data
-// is not parsed, so a dump cut right after rows of data that repeat the marker block
-// byte for byte passes.
-func checkMarker(ctx context.Context, path string, marker []byte) (err error) {
+// bytes and that end accepts what follows the marker. The data is not parsed, so a dump
+// cut right after rows of data that repeat the marker block byte for byte passes.
+func checkMarker(ctx context.Context, path string, marker []byte,
+	end func(rest []byte) bool) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -160,7 +160,7 @@ func checkMarker(ctx context.Context, path string, marker []byte) (err error) {
 	// A dump moved through Windows may end its lines with CRLF.
 	tail = bytes.ReplaceAll(tail, []byte("\r\n"), []byte("\n"))
 	i := bytes.LastIndex(tail, marker)
-	if i < 0 || !onlyEnd(tail[i+len(marker):]) {
+	if i < 0 || !end(tail[i+len(marker):]) {
 		return fmt.Errorf("no marker %q at the end", bytes.TrimSpace(marker))
 	}
 	return nil

@@ -52,7 +52,7 @@ func pauseScenario(journal ...string) *scenario {
 		access: access{snapshotID: "it-local-1"},
 		mega:   &megaDoub{bin: "/bin/mega-doub", config: "/work/mega-doub.yaml"},
 		clis: []duplicacyCLI{{name: upstreamName, bin: "/bin/upstream"},
-			{name: "patched-3.3.0-p003", bin: "/bin/patched"}},
+			{name: "patched-3.3.0-p004", bin: "/bin/patched"}},
 		tree: &tree{root: "/work/copy", journal: journal},
 		backups: map[int]backupCompleted{
 			1: {Revision: 1, Files: 4321, Bytes: 77123456, NewChunks: 123, Duration: "3.2s"},
@@ -474,7 +474,7 @@ func Test_scenario_initBlock(t *testing.T) {
 		"snapshot_id: it-local-1",
 		"mega-doub: /bin/mega-doub",
 		"upstream-3.3.1: /bin/upstream",
-		"patched-3.3.0-p003: /bin/patched",
+		"patched-3.3.0-p004: /bin/patched",
 		"init: storage initialized",
 		"config:",
 	}

@@ -171,6 +171,29 @@ func TestConfig_Warnings(t *testing.T) {
 	}
 }
 
+func TestConfig_HoldsControl(t *testing.T) {
+	tests := []struct {
+		name string
+		c    pgconn.Config
+		want bool
+	}{
+		{name: "default", want: true},
+		{name: "psql on the target", c: pgconn.Config{Client: ptr(pgconn.ClientPsql),
+			RunOn: ptr(pgconn.RunOnTarget)}, want: true},
+		{name: "psql on the local host",
+			c: pgconn.Config{RunOn: ptr(pgconn.RunOnLocal)}},
+		{name: "pgx", c: pgconn.Config{Client: ptr(pgconn.ClientPgx)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var h config.ControlHolder = Config{Config: tt.c}
+			if got := h.HoldsControl(); got != tt.want {
+				t.Errorf("Config.HoldsControl() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestConfig_MarshalYAML(t *testing.T) {
 	setValues := pgxConfig()
 	setValues.User = ptr("backup")

@@ -18,9 +18,9 @@ import (
 // passphraseVar is the variable of the rsync process that the askpass program prints.
 var passphraseVar = project.EnvPrefix + "FILES_KEY_PASSPHRASE"
 
-// keyDirPrefix is the prefix of the temporary directory of the key files inside the
+// KeyDirPrefix is the prefix of the temporary directory of the key files inside the
 // state directory.
-const keyDirPrefix = "files-"
+const KeyDirPrefix = "files-"
 
 // errNoTransport is the error of a run without the transport or the state directory
 // of the target, which the runner always passes.
@@ -79,7 +79,7 @@ func (s *Source) options(rt *source.Runtime, dst string) []rsync.Option {
 		rsync.WithTransport(rt.Transport),
 		rsync.WithStateDir(rt.StateDir),
 		rsync.WithPartialDir(partial),
-		rsync.WithKeyDirPrefix(keyDirPrefix),
+		rsync.WithKeyDirPrefix(KeyDirPrefix),
 		rsync.WithPassphraseVar(passphraseVar),
 		rsync.WithLogger(rt.Logger()),
 	}

@@ -68,25 +68,61 @@ func newTransport(_ context.Context, t config.TargetSettings,
 	return nil, fmt.Errorf("unknown transport %q", t.Transport)
 }
 
-// transportOptions gives an ssh target a service slot per parallel source plus one, so
-// that a renew never waits behind a long pre. The rest of the sessions, at least one,
+// transportOptions gives the ssh target name a service slot per parallel source plus
+// one, so that a renew never waits behind a long pre, and the slots that its sources
+// hold for their whole run, see heldControl. The rest of the sessions, at least one,
 // carries the data.
-func (sr storageRun) transportOptions() TransportOptions {
-	control := sr.loaded.Config.Global.ParallelSources + 1
+func (sr storageRun) transportOptions(name string) TransportOptions {
+	c := sr.loaded.Config
+	ps := c.Global.ParallelSources
+	control := ps + 1 + heldControl(c, name, ps)
 	return TransportOptions{Resolver: sr.resolver, Logger: sr.logger,
 		ControlSessions: control, DataSessions: max(1, sshSessions-control)}
 }
 
+// heldControl returns the most service slots that the sources of the ssh target name
+// hold at once for their whole run: at most ps of them run together, and each may hold a
+// slot of its own and one of its freezer.
+func heldControl(c *config.Config, name string, ps int) int {
+	var held []int
+	for _, t := range c.Targets {
+		if t.Name != name {
+			continue
+		}
+		for _, s := range t.Sources {
+			n := controlSlots(s)
+			if h := s.SourceHooks(); h != nil && h.Freeze != nil {
+				n += controlSlots(h.Freeze.Config)
+			}
+			held = append(held, n)
+		}
+	}
+	slices.Sort(held)
+	sum := 0
+	for _, n := range held[max(0, len(held)-ps):] {
+		sum += n
+	}
+	return sum
+}
+
+// controlSlots returns 1 when cfg, the configuration of a source or of a freezer, holds
+// a service slot of an ssh target, and 0 otherwise.
+func controlSlots(cfg any) int {
+	if h, ok := cfg.(config.ControlHolder); ok && h.HoldsControl() {
+		return 1
+	}
+	return 0
+}
+
 // transportFactory returns the factory of the runner: the transport factory of the run,
-// newTransport when it is nil, with the settings of transportOptions.
+// newTransport when it is nil, with the settings of transportOptions of the target.
 func (sr storageRun) transportFactory() run.TransportFactory {
-	o := sr.transportOptions()
 	factory := sr.newTransport
 	if factory == nil {
 		factory = newTransport
 	}
 	return func(ctx context.Context, t config.TargetSettings) (transport.Transport, error) {
-		return factory(ctx, t, o)
+		return factory(ctx, t, sr.transportOptions(t.Name))
 	}
 }
 
@@ -128,6 +164,9 @@ func (cl *collection) prepare(ctx context.Context) int {
 		return code
 	}
 	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
+		return code
+	}
+	if code := sr.leftovers(ctx); code != model.ExitOK {
 		return code
 	}
 	if err = os.MkdirAll(dir, 0o700); err != nil {

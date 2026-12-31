@@ -671,10 +671,56 @@ func Test_newTransport(t *testing.T) {
 	}
 }
 
+// holderSource is a source configuration that holds a service slot of an ssh target for
+// its whole run when hold is set.
+type holderSource struct {
+	config.SourceBase
+	hold bool
+}
+
+func (holderSource) Validate() []config.Problem { return nil }
+
+func (s holderSource) HoldsControl() bool { return s.hold }
+
+// holderFreezer is a freezer configuration that holds a service slot of an ssh target
+// when hold is set.
+type holderFreezer struct {
+	config.FreezerBase
+	hold bool
+}
+
+func (holderFreezer) Validate() []config.Problem { return nil }
+
+func (f holderFreezer) HoldsControl() bool { return f.hold }
+
+// frozenSource returns a holderSource of hold with a holderFreezer of freezerHold.
+func frozenSource(hold, freezerHold bool) config.SourceConfig {
+	hooks := &config.Hooks{Freeze: &config.Freeze{Config: holderFreezer{hold: freezerHold}}}
+	return holderSource{SourceBase: config.SourceBase{Type: "holder", Hooks: hooks},
+		hold: hold}
+}
+
+// frozenTarget returns the target web with the sources.
+func frozenTarget(sources ...config.SourceConfig) []config.Target {
+	return []config.Target{{TargetSettings: config.TargetSettings{Name: "web"},
+		Sources: sources}}
+}
+
+// holderTarget returns the target name with a source holderSource per value of holds.
+func holderTarget(name string, holds ...bool) config.Target {
+	target := config.Target{TargetSettings: config.TargetSettings{Name: name}}
+	for i, hold := range holds {
+		base := config.SourceBase{Type: "holder", ID: fmt.Sprintf("s%d", i)}
+		target.Sources = append(target.Sources, holderSource{SourceBase: base, hold: hold})
+	}
+	return target
+}
+
 func Test_storageRun_transportOptions(t *testing.T) {
 	tests := []struct {
 		name            string
 		parallelSources int
+		targets         []config.Target
 		wantControl     int
 		wantData        int
 	}{
@@ -683,6 +729,32 @@ func Test_storageRun_transportOptions(t *testing.T) {
 		{name: "nine sources", parallelSources: 9, wantControl: 10, wantData: 1},
 		{name: "more sources than sessions", parallelSources: 12, wantControl: 13,
 			wantData: 1},
+		{name: "holder with one source", parallelSources: 1,
+			targets: []config.Target{holderTarget("web", true)}, wantControl: 3, wantData: 7},
+		{name: "holders at most parallel sources", parallelSources: 2,
+			targets: []config.Target{holderTarget("web", true, true, true)}, wantControl: 5,
+			wantData: 5},
+		{name: "sources that hold nothing", parallelSources: 2,
+			targets: []config.Target{holderTarget("web", false, false)}, wantControl: 3,
+			wantData: 7},
+		{name: "holders of another target", parallelSources: 2,
+			targets: []config.Target{holderTarget("web", false),
+				holderTarget("db", true, true)}, wantControl: 3, wantData: 7},
+		{name: "holders without data sessions", parallelSources: 9,
+			targets: []config.Target{holderTarget("web", true)}, wantControl: 11, wantData: 1},
+		{name: "freezer that holds", parallelSources: 1,
+			targets: frozenTarget(frozenSource(false, true)), wantControl: 3, wantData: 7},
+		{name: "freezer that holds nothing", parallelSources: 1,
+			targets: frozenTarget(frozenSource(false, false)), wantControl: 2, wantData: 8},
+		{name: "source and its freezer", parallelSources: 1,
+			targets: frozenTarget(frozenSource(true, true)), wantControl: 4, wantData: 6},
+		{name: "sources that hold the most", parallelSources: 2,
+			targets: frozenTarget(frozenSource(true, true), frozenSource(false, false),
+				frozenSource(false, true), frozenSource(true, false)), wantControl: 6,
+			wantData: 4},
+		{name: "hooks without a freezer", parallelSources: 1,
+			targets: frozenTarget(holderSource{SourceBase: config.SourceBase{
+				Hooks: &config.Hooks{}}}), wantControl: 2, wantData: 8},
 	}
 	resolver := secret.New(secret.VaultOptions{})
 	logger := slog.New(slog.DiscardHandler)
@@ -690,12 +762,36 @@ func Test_storageRun_transportOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			sr := storageRun{logger: logger, resolver: resolver,
 				loaded: &config.Loaded{Config: &config.Config{
-					Global: config.Global{ParallelSources: tt.parallelSources}}}}
+					Global:  config.Global{ParallelSources: tt.parallelSources},
+					Targets: tt.targets}}}
 			want := TransportOptions{Resolver: resolver, Logger: logger,
 				ControlSessions: tt.wantControl, DataSessions: tt.wantData}
-			if got := sr.transportOptions(); !reflect.DeepEqual(got, want) {
-				t.Errorf("storageRun.transportOptions() = %+v, want %+v", got, want)
+			if got := sr.transportOptions("web"); !reflect.DeepEqual(got, want) {
+				t.Errorf("storageRun.transportOptions(web) = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func Test_storageRun_transportFactory(t *testing.T) {
+	got := map[string]TransportOptions{}
+	sr := storageRun{loaded: &config.Loaded{Config: &config.Config{
+		Global:  config.Global{ParallelSources: 2},
+		Targets: []config.Target{holderTarget("web", true, true), holderTarget("db")}}},
+		newTransport: func(_ context.Context, t config.TargetSettings,
+			o TransportOptions) (transport.Transport, error) {
+			got[t.Name] = o
+			return transport.NewLocal(), nil
+		}}
+	factory := sr.transportFactory()
+	for _, name := range []string{"web", "db"} {
+		if _, err := factory(t.Context(), config.TargetSettings{Name: name}); err != nil {
+			t.Fatalf("factory(%s) error = %v", name, err)
+		}
+	}
+	want := map[string]TransportOptions{"web": {ControlSessions: 5, DataSessions: 5},
+		"db": {ControlSessions: 3, DataSessions: 7}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("transport options %+v, want %+v", got, want)
 	}
 }

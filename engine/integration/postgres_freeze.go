@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 const (
@@ -108,7 +110,7 @@ func newFreezeGate(t *testing.T, dir, rsync string) freezeGate {
 	g := freezeGate{script: filepath.Join(dir, "rsync"), pid: filepath.Join(dir, "pid"),
 		entered: filepath.Join(dir, "entered"), release: filepath.Join(dir, "release"),
 		cancel: filepath.Join(dir, "cancel")}
-	must(t, os.WriteFile(g.script, []byte(gateScript(rsync, g)), 0o700))
+	must(t, executable.Write(g.script, gateScript(rsync, g)))
 	t.Cleanup(func() { _ = g.open() })
 	return g
 }

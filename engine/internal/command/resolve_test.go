@@ -18,12 +18,15 @@ import (
 	"github.com/megalomania428/mega-doub/engine/pkg/source/rclone"
 	"github.com/megalomania428/mega-doub/internal/cli"
 	"github.com/megalomania428/mega-doub/pkg/config"
+	"github.com/megalomania428/mega-doub/pkg/freezer/mysqlftwrl"
 	"github.com/megalomania428/mega-doub/pkg/freezer/pgbackup"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/source/files"
+	"github.com/megalomania428/mega-doub/pkg/source/mysqldump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgbasebackup"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdump"
 	"github.com/megalomania428/mega-doub/pkg/source/pgdumpall"
+	"github.com/megalomania428/mega-doub/pkg/source/xtrabackup"
 )
 
 // resolvedOne is the pattern of the record of a run with one secret reference.
@@ -364,6 +367,9 @@ func Test_handle_resolveExample(t *testing.T) {
 	pgdumpall.Register()
 	pgbasebackup.Register()
 	pgbackup.Register()
+	mysqldump.Register()
+	xtrabackup.Register()
+	mysqlftwrl.Register()
 	rclone.Register()
 	mongofsync.Register()
 	mongodb.Register()
@@ -386,8 +392,8 @@ func Test_handle_resolveExample(t *testing.T) {
 			if got != 0 {
 				t.Errorf("cli.Execute() = %v, want 0: %s", got, stderr)
 			}
-			if !strings.Contains(stderr, `msg="secrets resolved" count=10`) {
-				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=10", stderr)
+			if !strings.Contains(stderr, `msg="secrets resolved" count=17`) {
+				t.Errorf("cli.Execute() stderr = %q, want secrets resolved with count=17", stderr)
 			}
 		})
 	}

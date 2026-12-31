@@ -25,6 +25,7 @@ The Go code lives in two modules. `golang/` holds the packages without duplicacy
 - Licenses of the modules added to the binary: Apache-2.0 – mongo-tools, mongo-driver, xdg-go/scram, xdg-go/stringprep; MIT – go-safecast, golang-set, goccy/go-yaml; BSD-3-Clause – jessevdk/go-flags.
 - The import raised shared modules of duplicacy and rclone: `aws-sdk-go` v1.55.8 (S3 of duplicacy), `jmespath` v0.4.0 and `go-isatty` v0.0.24 (terminal of rclone).
 - The binary for `linux/amd64` grew from 110514338 bytes at `fa4e038`, before the registration of MongoDB, to 115994786 bytes with it, by 5480448 together with the other changes since `fa4e038`.
+- The binary for `linux/amd64` grew from 116498594 to 117448866 bytes, by 950272, with the registration of the MySQL and MariaDB source types and of `mysql-ftwrl`.
 - The global logger of mongo-tools is set up by `engine/pkg/mongox`: it writes `mongo output` records at the level `info` with the field `text`, see [MongoDB log](#mongodb-log).
 
 Importing the module does not create the config directory of rclone, and an invalid value of `RCLONE_<OPTION>` does not end the process: rclone logs the error. For `RCLONE_TRANSFERS=abc` it logs `Failed to load "main" default values`, and the options of the `main` block take their defaults.
@@ -100,7 +101,7 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 - to release a version, tag `master` and push the tag:
 
   ```bash
-  git checkout master && git pull; TAG4REL='v0.0.6'
+  git checkout master && git pull; TAG4REL='v0.0.7'
   git tag -fm $(git branch --sho) ${TAG4REL} && git push --force origin ${TAG4REL}
   ```
 
@@ -108,9 +109,10 @@ Once a week `.github/workflows/build.yaml` also runs by `schedule` on the defaul
 
 The workflow `build` has two stages: `checks`, then `build`.
 
-- `checks` runs nine jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres`, `mongo` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
-  - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres` and `mongo` run `sudo scripts/tests/podman.sh` first.
-  - Each job has its own `timeout-minutes`: `mongo` has `62` and `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
+- `checks` runs ten jobs in parallel: `go`, `smoke`, `local`, `rustfs`, `rclone`, `files`, `postgres`, `mongo`, `mysql` and `gdrive`. It is skipped on a tag and on a pull request from a fork or from Dependabot.
+  - `go` runs `scripts/tests/go-checks.sh`; the others run `scripts/tests/binary-checks.sh <check>`, and `postgres`, `mongo` and `mysql` run `sudo scripts/tests/podman.sh` first.
+  - `mysql` also logs the AIO limits of the kernel (`aio limits`) and the AppArmor profiles of `mysqld` and `mariadbd` (`apparmor profiles`), and after a failure the last denials of AppArmor (`apparmor denials`).
+  - Each job has its own `timeout-minutes`: `mongo` has `25` and `rclone` has `10`, `max(10, ceil(2·T/60))` for `T` seconds of a cold run of `binary-checks.sh rclone` on four cores.
 - `build` runs five jobs, one per group of platforms, after `checks` has succeeded or has been skipped. A pull request from a fork or from Dependabot is not built.
   - Each job builds its platforms with `scripts/build.sh` and publishes its archives: a tag writes them to the release of the tag, a pull request to the draft release `v999`.
   - A scheduled run builds without publishing.
@@ -118,7 +120,7 @@ The workflow `build` has two stages: `checks`, then `build`.
 #### CI scripts
 
 - `scripts/tests/binary-checks.sh <check>…` builds the platform of `go env GOOS` and `GOARCH` with `build.sh --no-archive`, then runs the checks in the given order and stops at the first failure.
-  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres`, `mongo` and `all`, the scenarios of `integration.sh`.
+  - The checks are `smoke` (`go-smoke.sh`), `local`, `rustfs`, `rclone`, `gdrive`, `files`, `postgres`, `mongo`, `mysql` and `all`, the scenarios of `integration.sh`.
   - An empty list or an unknown check ends with the code `2` before the build.
   - The Google Drive key is not passed to the build and to `smoke`.
 - `scripts/build.sh [--no-archive] [<os>/<arch>…]` builds the given platforms of its list, or all of them without arguments. With `--no-archive` it prints the paths of the binaries and makes no archives.
@@ -142,7 +144,7 @@ A platform added to `scripts/build.sh` must be added to one of the five groups o
 
 ## Tests
 
-`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres`, `mongo` and `rclone`; `all` and a run without an argument run all seven. The workflow runs a job per scenario, see [CI](#ci).
+`scripts/tests/integration.sh local` runs `scripts/engine-mod.sh` and the integration tests in `engine/integration`, the Go tests with the build tag `integration`, the same way in the workflow `.github/workflows/build.yaml` and by hand. The scenarios are `local`, `rustfs`, `gdrive`, `files`, `postgres`, `mongo`, `mysql` and `rclone`; `all` and a run without an argument run all eight. The workflow runs a job per scenario, see [CI](#ci).
 
 The test `TestLocal` backs up four revisions of one `snapshot_id` with the mega-doub binary into a storage in a local directory. Two duplicacy CLIs, the upstream release and the patched build of update-graves, restore each revision into an empty directory, and the result is compared with the backed up tree: paths, types, modes, sizes, times of files, SHA256 and targets of links.
 
@@ -200,7 +202,7 @@ The output goes through gotestsum in the format `testdox`, or `github-actions` w
 
 `MEGA_DOUB_IT_PAUSE=1` adds five stops to the demo mode: after `init`, the backups of r1 and r3, the exclusive prune and the restore of r4 by upstream. A stop prints the commands since the last stop with masked values, the paths and what was done. `next` and `Enter` go on, `q` and `Enter` stop, an empty `Enter` is ignored.
 
-With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres`, `mongo` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
+With the pauses the script sets `-timeout=0` for the whole run, `TestFiles` of `all` included, and keeps `-timeout=30m` with `files`, `postgres`, `mongo`, `mysql` and `rclone`. The pauses are off with a warning without `/dev/tty` or with `GITHUB_ACTIONS=true`.
 
 The title of a stop and the message of `q` name the storage, such as `== rustfs 2/5 r1 backup done ==` and `stopped at pause rustfs 2/5 r1 backup done`. The first stop of `rustfs` also shows the endpoint and the data directory of rustfs, its launch line with masked values and the bucket; the first stop of `googledrive` shows the shared drive, `mega-doub-it` and the folder of the run with their IDs.
 
@@ -226,6 +228,7 @@ MEGA_DOUB_IT_GCD_DRIVE='mega-doub-test' MEGA_DOUB_IT_GCD_JSON="$(<gcd-key.json)"
   scripts/tests/integration.sh gdrive
 scripts/tests/integration.sh postgres
 scripts/tests/integration.sh mongo
+scripts/tests/integration.sh mysql
 scripts/tests/integration.sh rclone
 ```
 
@@ -295,10 +298,11 @@ A test that dies also leaves its directories in its temporary directory: the dat
 The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks.sh` run the tests `TestMongo.*` and `Test_.*` on a stand of MongoDB servers in rootless podman; `all` includes it. The helpers are in `engine/integration/mongo*.go`.
 
 - `MEGA_DOUB_IT_MONGO_VERSIONS` – the versions of the servers as `major.minor`, separated by spaces, `7.0 8.0` by default; CI uses the defaults.
-  - Every version gets its own servers; `TestMongoDumps`, `TestMongoRemote` and `TestMongoFreezeIT` run the versions in parallel.
-- The image is `mirror.gcr.io/library/mongo` with the version as its tag. A server is a replica set of one member, with two exceptions:
+  - Every version gets its own servers; `TestMongoDumps`, `TestMongoAdmin`, `TestMongoRemote` and `TestMongoFreezeIT` run the versions in parallel.
+- The image is `mirror.gcr.io/library/mongo` with the version as its tag. A server is a replica set of one member, with three exceptions:
   - the server of `TestMongoArchive_oplogErrors` has no replica set;
-  - `TestMongoRemote` also starts a replica set of three members and clean servers without a replica set for the restores of the oplog.
+  - `TestMongoRemote` also starts a replica set of three members and clean servers without a replica set for the restores of the oplog;
+  - `TestMongoAdmin` also starts clean servers without a replica set for the restores of the copies.
 - `TestMongoStand` checks the stand itself: the containers are named `mega-doub-it-mongo<version>-…` and carry the label `mega-doub-it`, and a test removes them when it ends.
 - `TMPDIR` is mounted read-only into every server container except that of `TestMongoArchive_oplogErrors`.
   - The client container of `TestMongoRemote` mounts the directory of its scenario inside `TMPDIR` for writing and the binary read-only.
@@ -314,12 +318,74 @@ The scenario `mongo` of `integration.sh` and the check `mongo` of `binary-checks
   - It restores the revision with the patched duplicacy CLI (`MEGA_DOUB_IT_PATCHED`), loads the copies with `mongorestore` and `mongoimport` of the server into new databases and compares them with the source.
   - A second `backup` without changes of the data must give the same files, the archive included.
   - One database has an encoded name, so the load checks the restore of an encoded directory, see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy).
+- `TestMongoAdmin` backs up `admin` with the default `databases_exclude` into a directory and into an archive and loads each copy with `mongorestore` into a clean server and into a new server of the stand.
+  - The users and roles equal the source; on the new server the restored user logs in, writes its database and cannot write another.
+  - A user without the action `listDatabases` fails `admin` and its sources: in directories, `bson` and `json`, the other databases are written, an archive fails as a whole; the backup exits with code `1`.
 - `TestMongoRemote` backs up the same three forms with `through: tunnel` over the SSH server of the tests.
   - mega-doub runs in a separate podman container that reaches only the SSH port: a direct connection to any database port fails.
   - With only the primary in `hosts`, `replica_set` and `read_preference: secondary`, the profiler of the replica set of three members shows the read of the collection on a secondary.
   - On replica sets of one member with `through: direct` and `oplog: true`, in a directory and in an archive, it inserts documents during the dump.
   - A restore of that revision with `--oplogReplay` on a clean server has all of them, a restore without it has none.
   - A backup with one unreachable target exits with code `1` without secrets in the log and still writes the copy of the working target.
+
+### MySQL and MariaDB stand
+
+The scenario `mysql` of `integration.sh` and the check `mysql` of `binary-checks.sh` run the stand of MySQL and MariaDB servers in rootless podman; `all` includes it.
+
+`TestMysqlStand` (build tag `integration`) starts MySQL 8.4 and 9.7 and MariaDB 10.11, 11.4 and 11.8, creates a database of three tables with 2500 rows each and the user `backup`.
+
+It runs the client, dump and physical backup programs from the containers through wrappers and compares the numbers of rows.
+
+- `MEGA_DOUB_IT_MYSQL_VERSIONS` (default `8.4 9.7`) and `MEGA_DOUB_IT_MARIADB_VERSIONS` (default `10.11 11.4 11.8`) list `<major>.<minor>` versions.
+  - An empty value or a version older than 8.4 or 10.11 is an error.
+- `MEGA_DOUB_IT_MYSQL_RUN` labels every container of the run, so the caller knows the label before the test starts; it takes up to 63 characters of `[A-Za-z0-9._-]`.
+- The images are `mirror.gcr.io/library/mysql` and `mirror.gcr.io/library/mariadb` of the version.
+  - A physical copy of MySQL uses `mirror.gcr.io/percona/percona-xtrabackup`, with the tag `8.4` for 8.4 and `9.7.1-rc1.1` for 9.7; a version without a tag skips the physical copy with the reason.
+- The container of `xtrabackup` runs next to the server without a network (`--network=none`), with `--userns=keep-id:uid=1001,gid=1001`.
+  - The data directory and the socket directory are bound at the paths of the server image.
+- The wrappers run `podman exec` in the directory of the test. Of the environment of the caller they pass only variables that start with `MYSQL_`, such as `MYSQL_PWD`; others, such as `MYSQLD_EXPORTER_PASSWORD`, stay out.
+- A password goes only through the environment (`-e NAME`, `MYSQL_PWD`) or an options file on an inherited descriptor; `xtrabackup` does not read `MYSQL_PWD`.
+  - The wrapper passes the open descriptors of the caller from 3 up with `--preserve-fds=N`. The options file lives in `memfd` with mode `0600`, so the password never reaches a disk.
+- The servers run with `--innodb-use-native-aio=0`.
+  - With native AIO a MySQL server takes 8193 slots of `fs.aio-max-nr` of the host and MariaDB 2048, and does not start when the containers of other tests have taken them.
+- A server stops with `podman stop -t 300`, and the stop counts as clean only when the container has exited with code `0`: a server that has outlived the timeout is killed and fails the test.
+- The path of the socket file must not exceed 103 bytes; with a longer path the test fails and asks for a shorter `TMPDIR`.
+
+The stand starts the servers from a copy of the server program, not from `/usr/sbin/mysqld`.
+
+- An AppArmor profile of the host, such as `usr.sbin.mysqld` of the package `mysql-server` of Ubuntu, attaches by the path of the program and confines even a server inside a rootless podman container.
+- The image `ubuntu-24.04` of the GitHub runners installs `mysql-server`, so a runner is expected to have this profile; the step `apparmor profiles` of the job `mysql` shows whether it is loaded.
+- Under the profile the server does not read `/etc/my.cnf` and `/usr/share/mysql-<series>/`, listens on `/var/lib/mysql/mysql.sock` and cannot be removed by `podman rm`.
+- The entrypoint of the container of a server is `sh` with a script that copies `/usr/sbin/mysqld` (`/usr/sbin/mariadbd` for MariaDB) into a new directory of the test, puts it first in `PATH` and runs `docker-entrypoint.sh`.
+  - A new copy is made for each start of the container.
+  - MySQL gets `--basedir=/usr`, because the copy takes the base directory from its own path and loses the messages, the plugins and the data of ICU of the image.
+  - MariaDB gets `MYSQLD_BOOTSTRAP` with the path of the copy, so that `mariadb-install-db` starts the initialization server from it.
+- After the server is ready the stand compares `@@socket` of the server with the socket of the image.
+  - A mismatch stops the test with an error that names the AppArmor profile as a probable cause and shows the label of the process 1 of the container.
+  - The error suggests `sudo aa-status | grep -E 'mysqld|mariadbd'`.
+- The job `mysql` of `build.yaml` has two diagnostic steps: `apparmor profiles` lists the profiles of the runner before the checks, and `apparmor denials` prints the last 40 denials of the kernel log after a failure.
+
+The servers start in parallel and a cold image takes long to pull, so some calls of podman have a limit of 3 minutes:
+
+- `podman inspect` and `podman exec` of the wrappers of the programs;
+- the read of the label of the process 1 after a socket error;
+- the common deadline of `podman stop` and `podman inspect` of a stop, on top of the timeout of the stop.
+
+The probe of readiness and the check that the container runs still make attempts of 10 seconds each until the readiness limit of the stand.
+
+`TestMysqlDumps` runs on MySQL 8.4 and 9.7 and on MariaDB 10.11, 11.4 and 11.8. It backs up two databases with both values of `client`, both values of `run_on` and the transports `local` and `ssh`.
+
+It restores the revision with `mega-doub restore` and loads the dumps into a new server. `TestMysqlDumpsFamily` checks the error of a source on a server of the other family. The tests need podman, `sshd` and `ssh-keygen`.
+
+`TestMysqlPhysical` runs on the same versions. It copies a server under load with `stream`, with `unpack` and with `target_dir` and `prepare`, restores the revision and starts a server on each copy.
+
+`TestMysqlPhysicalKilled` kills `mega-doub` in the middle of a copy with `target_dir`. The tests of physical copies need podman, `rsync`, `sshd` and `ssh-keygen`.
+
+`TestMysqlFreeze` runs on the same versions. It backs up the data directory of a server with the source `files` under `mysql-ftwrl`, with the client `driver` on a local target and with the client `mysql` over ssh.
+
+A write waits in the window and passes after the thaw, after `SIGKILL` of `mega-doub` and after `max_freeze`. The test needs podman, `awk`, `readlink`, `rsync`, `sh`, `sleep` that takes fractions of a second, `ssh`, `sshd` and `ssh-keygen`, and `go` when `MEGA_DOUB_BIN` is not set.
+
+`TestMysqlFilesLeftovers` checks on MySQL 8.4 and MariaDB 10.11, on a local target and over ssh, that `backup` refuses to run both before `rsync` of a killed run starts and while it copies. It needs `ps` in addition to the programs of `TestMysqlFreeze`.
 
 ## Usage
 
@@ -409,7 +475,8 @@ A file that loads is validated next, a file that fails to load is not. The probl
 - A `local` target has none of `host`, `user`, `port`, `auth`, `key`, `key_passphrase`, `password`, `known_hosts` and `connect_timeout`, also through `<<`; every such field is reported at its key, an explicit `null` is allowed and `''` is not.
 - Every source has an `id` that matches the pattern of `name` and is unique inside its target; the problems of the source type are reported too.
 - A repeated `name` or `id` is reported at the key of every repeat after the first, an empty one only as `required`.
-- The source types are [`files`](#files-source), [`rclone`](#rclone-source), [`mongodb`](#mongodb-source) and the PostgreSQL types:
+- The source types are [`files`](#files-source), [`rclone`](#rclone-source), [`mongodb`](#mongodb-source), the MySQL and MariaDB types and the PostgreSQL types:
+  - `mysqldump`, `mariadb-dump`, `xtrabackup` and `mariadb-backup`, see [MySQL and MariaDB sources](#mysql-and-mariadb-sources);
   - [`pg_dump`](#pg_dump), [`pg_dumpall`](#pg_dumpall) and [`pg_basebackup`](#pg_basebackup), see [PostgreSQL sources](#postgresql-sources).
 - The `hooks` of targets and sources follow the rules of [Hooks](#hooks).
 - Every secret reference has the syntax of its prefix below, except the fields that a local target does not allow, a `vault:` reference in `vault.token` and the keys of `storage.keys` rejected as keys of another type or `password`; a broken reference is reported without its value.
@@ -450,7 +517,8 @@ A signal or `global.timeout` during the collection stops it, and the run removes
 
 - A program on the host of mega-doub gets `SIGTERM` to its process group and `SIGKILL` 10 seconds later.
 - When mega-doub itself gets `SIGKILL`, its programs on this host get no signal, since each runs in its own process group, and run to their end.
-- Under systemd the default `KillMode=control-group` stops them together with the unit; after a run from cron the next run may meet the old `rsync` still writing into the copy directory.
+- Under systemd the default `KillMode=control-group` stops them together with the unit.
+- After a run from cron the old `rsync` may still write into the copy directory: the next `backup` then refuses to run, except as described in [Files source](#files-source).
 - Under `sudo` only the command that `sudo` starts gets the signals: its descendants that run as root, and the command itself when it ignores `SIGTERM`, may outlive the stop.
 - On an `ssh` target only the remote program of the session gets the signals, its children are not tracked.
 
@@ -481,7 +549,11 @@ A source may also open its own connections to the host of the target, as `files`
 - Many keys in the agent may exhaust `MaxAuthTries` of the server, then `key` goes first in `auth`.
 - The key types of the host in `known_hosts` come first, a host key of another type is rejected with its fingerprint.
 - A command of an `ssh` target cannot choose its working directory.
-- The transport connection has `parallel_sources + 1` service and `max(1, 10 - service)` data sessions. From 9 parallel sources the sum exceeds 10, the default `MaxSessions` of `sshd`, which must be raised.
+- The transport connection has `parallel_sources + 1 + held` service and `max(1, 10 - service)` data sessions.
+  - `held` counts the service sessions that the sources of the target hold for their whole run: one for `mode: target_dir` of `xtrabackup` and `mariadb-backup`, one for a freezer that runs its program on the target.
+  - A source with both holds two. Only the `parallel_sources` sources that hold the most count.
+  - `sshd` refuses the sessions over its `MaxSessions`, `10` by default, and the source or the hook that needs one fails. When the sum of service and data sessions exceeds `MaxSessions`, raise it or lower `parallel_sources`.
+  - The sum exceeds 10 when `parallel_sources + held` is at least 9: from 9 parallel sources without such sessions, from 5 when each of them holds one and from 3 when each holds two.
 - The transport logs `level=INFO msg="ssh connected"` with `host`, `port` and `user`, and `msg="ssh keepalive failed"` at `DEBUG` with `host`, `port` and `error`; a lost connection shows in the errors of the commands.
 - A method of `auth` that is not ready is skipped with `msg="ssh auth method skipped"` and the fields `method` and `reason`: at `DEBUG` for an agent without a socket, at `WARN` for a broken key or password.
 
@@ -533,7 +605,7 @@ A `local` target runs `rsync` on this host, under `sudo -n` with `sudo`. An `ssh
 
 - `ssh` gets `-F /dev/null`, `StrictHostKeyChecking=yes`, the `known_hosts` of the target as `UserKnownHostsFile` without global known hosts, `ServerAliveInterval=30`, `port` and `user`.
 - `connect_timeout` becomes `ConnectTimeout` in whole seconds, rounded up.
-- `key` is written to a file with the mode `0600` in a directory `files-*` with the mode `0700` in `global.state_dir`, passed as `IdentityFile` and removed after `rsync`; after a crash of mega-doub the directory stays there.
+- `key` goes into a file `0600` in a directory `files-*` `0700` in `global.state_dir`, is passed as `IdentityFile` and removed after `rsync`; after a crash a later `backup` tries to remove it, see the end of this section.
 - With `agent` in `auth` the keys of the agent of `SSH_AUTH_SOCK` are offered too; without it the agent is off and only `key` is offered.
 - A `key_passphrase` reaches `ssh` through `SSH_ASKPASS` with `SSH_ASKPASS_REQUIRE=force`: a script in the same directory prints it from the environment of `rsync`, so the passphrase is in no command line.
 - `rsync_path` is the program on the target: with `sudo` it runs as `sudo -n <rsync_path>`, so the sudoers rule of `user` must allow it without a password.
@@ -576,6 +648,21 @@ The source logs these records besides the records of [Collection](#collection):
 - `level=INFO msg="rsync version"` with `target`, `source`, `side`, `local` or `remote`, and `version`, the first line of `rsync --version`;
 - `level=INFO msg="rsync stats"` with `target`, `source`, `files`, `transferred_files`, `bytes` and `transferred_bytes`;
 - `msg="rsync output"` with `target`, `source`, `stream` and `line`: at `DEBUG` for a line of stdout that is not a statistic, at `INFO` for a line of stderr.
+
+After `SIGKILL` of `mega-doub` its `rsync` goes on until the end of the copy. While it runs, the next `backup` stops before the collection and creates no revision: it exits with `3`.
+
+It logs `rsync of a previous run is still running` with `target`, `source`, `lock`, `run_pid` (the killed `mega-doub`) and `rsync_pids`. Nothing is killed: wait for the end of `rsync`, or stop all processes of `rsync_pids` by hand and wait until they end. If an earlier step fails, as when `<state_dir>/hooks` cannot be read, `backup` ends with the record of that step instead.
+
+- The check uses `flock` on files. Without it `backup` creates no revision and exits with `3`, and the record tells where it failed:
+  - `lock failed`: `flock` does not work in `state_dir` itself, so the run lock is not taken and the check does not start;
+  - `check of the previous rsync failed`: a lock in `<state_dir>/rsync-lock` cannot be checked, such as a lock file that does not open.
+- `rsync_pids` comes from `ps` and may be empty. It lists the processes with the same `--partial-dir`, on a `local` target with `sudo` also `sudo` itself.
+- The lock decides whether `backup` stops, not the list. On a `local` target only the first `rsync` process holds it: if that one dies while its children still work, `backup` does not notice them.
+- Do not use `args` that read a list from stdin, such as `--exclude-from=-`: `rsync` closes stdin after the read and loses the lock.
+- `rsync` started by a version without these locks is not noticed. Wait for its end before the first `backup` after the upgrade.
+- Two instances with one `copy_dir` and different `state_dir` do not see each other.
+
+A `backup` that passes this check also tries to remove the directories `files-*` and `xtrabackup-*` with copies of private keys that killed runs left in `state_dir`, with the record `key directory removed`. If the removal or the reading of `state_dir` fails, it logs the warning `remove key directory failed` with `path` and `error`: the directory stays until the next attempt, and `backup` goes on.
 
 ## PostgreSQL sources
 
@@ -1149,7 +1236,7 @@ From a `uri` the tools take the parameters as mongo-tools does: `compressors` an
 
 ### Items of a MongoDB dump
 
-- `databases_include`, `databases_exclude` – lists of regular expressions on the whole name of a database. All databases are included by default; `databases_exclude` is `local`, `config`, `admin` by default.
+- `databases_include`, `databases_exclude` – lists of regular expressions on the whole name of a database. All databases are included by default; `databases_exclude` is `local` and `config` by default.
 - `collections_include`, `collections_exclude` – lists of regular expressions on the whole name of a collection, without the database. All collections are included by default, none excluded.
 - mongodump skips the system collections itself, so the source has no exclusion of `system.*` of its own; `system.js` of a regular database is dumped.
 - Views are kept as their definition without data, a time series collection as its buckets, and an empty collection as an empty `.bson` file.
@@ -1161,6 +1248,18 @@ The collections skipped at the start of the run are logged as `source item skipp
 - A collection dropped during the dump is a warning, or an empty or complete file, or a failed database, depending on the moment: a selected collection without files fails the database while the server still lists it.
 - `parallel_collections` – the collections of a database dumped at the same time, `4` by default, at least `1`; it applies only to the directory form.
 - `timeout` – the limit of the whole run of the source, `4h` by default, above zero; after it the source fails with `timeout <value> exceeded`.
+
+### MongoDB users and roles
+
+The database `admin` with the users and the roles goes into the copy by default: mongodump writes `system.users`, `system.roles` and `system.version` and skips only `system.keys`. `local` and `config` hold the data of the node and stay out.
+
+The selection applies to `admin` as to any database. `databases_include` without `admin` or `admin` in `databases_exclude` keep the users out of the copy; collection keys that leave out any of `system.users`, `system.roles` and `system.version` give a partial copy of them or none, which this section does not cover. The items below hold when the selection takes `admin` with all three collections.
+
+- The role `backup` reads all of it. A user who cannot read the users and roles fails `admin` and the source on every run; a copy in a directory, `bson` or `json`, still writes the other selected databases, and the backup exits with code `1` when it wrote at least one of them; with `archive: true` the archive fails as a whole and nothing is published.
+- A user without the action `listDatabases` gets only the databases on which it holds a privilege, such as `find` or `insert`. When `admin` is missing from them, it fails with `listDatabases did not return the database`, with the same result as above. When the collections of every other database are listed and none of them is selected, the source fails with `no items selected`, as with `admin` left out; a database whose collections cannot be listed fails with `admin`.
+  - With `oplog` this check is off, and such a user may get a copy without the users and roles.
+- To leave the users and roles out, set `databases_exclude: [local, config, admin]`.
+- `format: json` writes `admin/system.users.json` with the password hashes, but `mongoimport` refuses `system.*` collections, so a json copy does not restore the users. Use `bson` or leave `admin` out.
 
 ### Formats and layout
 
@@ -1218,6 +1317,10 @@ Leave the database out of the path of `<uri>` and name the authentication databa
   - Without `oplog` the source writes the prelude in the order of the database and the collection, so its order no longer changes between runs.
   - On the stand of the tests an unchanged server gives the same file; this is no guarantee for every server.
   - With `oplog: true` mongodump writes them in its own order, and the archive differs from run to run.
+- Users and roles: a `bson` copy with `system.users`, `system.roles` and `system.version` of `admin` restores them without extra options and merges them into those of the server.
+  - A user that the server already has keeps the password of the server.
+  - `--drop` replaces all users and roles of the server with those of the copy, including the administrator who runs the restore.
+  - Do not exclude `admin.system.version`: `mongorestore` takes the version of the authorization schema from it, and without it the restore of the users fails.
 - A copy with `oplog: true`: add `--oplogReplay`; for the directory form point `--dir` at the source directory that holds `oplog.bson`.
   - `--db` is not allowed with `--oplogReplay`, so first rename every encoded directory to the real name of its database.
 - `format: json`: `mongoimport --uri '<uri>' --db <db> --collection <c> --file <file>`, one call per file.
@@ -1244,6 +1347,381 @@ Records of the dump:
 On a cancel mega-doub waits for the dump at most 1 minute; a tool that has not stopped by then keeps working in the background. A dump whose start returns after that limit does not begin.
 
 Known limitation: mongo-tools leaves a goroutine behind when writing a file fails.
+
+## MySQL and MariaDB sources
+
+The source types `mysqldump` and `mariadb-dump` dump databases, `xtrabackup` and `mariadb-backup` copy a whole server, and the freezer [`mysql-ftwrl`](#mysql-ftwrl) holds a global read lock. A source of each type needs only `type` and `id`:
+
+```yaml
+sources:
+  - type: mysqldump
+    id: databases
+```
+
+### MySQL connection fields
+
+The MySQL and MariaDB sources and the `mysql-ftwrl` freezer provider share these fields:
+
+- `bin_dir` – the directory of the programs. Without it the programs come from `PATH` where they run.
+- `host` – the path of the Unix socket when it starts with `/`, otherwise a host name or an address reached by TCP. Default: `/var/run/mysqld/mysqld.sock`.
+- `port` – default: `3306`.
+- `user` – the database account. Without it the program decides, for example from its option files.
+  - A dump that checks privileges gets `--user` of the checked session, see [rights of the dump](#rights-of-the-dump-on-routines-and-triggers).
+- `password` – a secret reference, optional.
+- `defaults_file` – an absolute path to an option file on the side where the program runs, not set by default.
+  - The `driver` client does not read option files, so `defaults_file` with it is a configuration warning.
+- `run_on` – `target` (default) or `local`.
+- `run_as` – the operating-system user of the program: it runs as `sudo -n -u <run_as>`. It is not allowed with `run_on: local`.
+- `client` – `mysql` (default) or `driver`.
+
+`config show` prints the effective values of `host`, `port`, `run_on` and `client`.
+
+The rules below are those of the client programs, such as `mysql` and `mysqldump`. The physical copies by `xtrabackup` and `mariadb-backup` pass the address and the password in their own way, see [physical copies](#mysql-physical-copies).
+
+The address is always in the arguments, with `--user=<user>` added when `user` is set:
+
+- for a socket `--socket=<host> --host=localhost --port=<port> --protocol=SOCKET`, with `--protocol` last;
+- otherwise `--protocol=TCP --host=<host> --port=<port>`.
+
+The arguments win over the same options of the option files. An option that replaces the address still applies, such as `dns-srv-name` of the MySQL client 8.4 and later.
+
+### MySQL option files and password
+
+- Without `password` and `defaults_file` the program reads its usual option files, such as `/etc/my.cnf`, `/etc/mysql/my.cnf`, `~/.my.cnf` and the MySQL login path file `~/.mylogin.cnf`.
+  - With `run_as` it reads the files of that user in the home directory that sudo sets. For example, `run_as: root` reads the credentials of `/root/.my.cnf`.
+- With `defaults_file` the program gets `--defaults-file=<defaults_file>` as its first argument and reads only that file. A missing file is an error of the program.
+  - The global option files and `~/.my.cnf` are not read, so move the settings you need from them, such as TLS, into this file.
+  - MySQL ignores a world-writable option file with a warning, so `defaults_file` must be writable only by its owner.
+- A MySQL login path in `~/.mylogin.cnf` overrides `defaults_file` and the password. The MySQL programs therefore skip login paths with `--no-login-paths` when `password` or `defaults_file` is set; MariaDB has none.
+
+The password:
+
+- The password goes to the program in an option file through a pipe: it is never in the arguments or in the environment, and mega-doub does not write it to a disk.
+- With `run_as` sudo can write it to the disk of the target when it logs the input of commands, see [run_as and sudoers of MySQL](#mysql-run_as-and-sudoers).
+- The global option files and `~/.my.cnf` are not read then, so they cannot override the password.
+- With `defaults_file` the pipe includes that file and then sets the password, which wins over a password of the file; the other settings of the file apply.
+- If `defaults_file` is not a readable regular file for the user of the program, the run fails before the program starts with `defaults_file is not readable: <path>`.
+- The include line cannot hold a path with `#` or with a space at its end, such as a space, a tab or a name ending with `à`. Such a `defaults_file` fails the run before the start.
+- A password with a line break or a NUL character cannot be passed and fails the run.
+- With `run_as` and `password` sudo starts `sh -c '<script>' sh <defaults_file> <program> <arguments>` as `<run_as>`, where `<defaults_file>` is the path of `defaults_file` or an empty argument.
+  - See [run_as and sudoers of MySQL](#mysql-run_as-and-sudoers).
+
+The variables `MYSQL_*` of the environment where the program runs are not cleared, but the arguments and the option file of mega-doub win over them. The errors of mega-doub never hold the password; the output of the programs is not masked.
+
+### MySQL client and tunnel
+
+With `run_on: local` the programs run on the host of mega-doub, and a tunnel through the target leads to the server: to its unix socket when `host` starts with `/`, otherwise to `host:port` over TCP.
+
+- With `host:port` the tunnel listens on a TCP port of `127.0.0.1` of the host of mega-doub while a source or a freeze holds the connection, and any user of that host can connect to it.
+  - The server sees a connection from the address of the target and still checks the credentials.
+  - An account without a password for `localhost` or for the address of the target becomes available to those users. Use a password, or a socket in `host`: its tunnel opens no TCP port.
+- For a server without TLS set the option of the server in `defaults_file`: `skip-ssl` for MariaDB, `ssl-mode=DISABLED` for MySQL. `mysqldump` rejects `skip-ssl`.
+  - Over TCP `caching_sha2_password` of MySQL then also needs `get-server-public-key`, or the login can fail with `Authentication requires secure connection`.
+
+With `client: driver`, mega-doub queries the server itself with go-sql-driver/mysql instead of running `mysql` or `mariadb`.
+
+- Every connection goes through the transport of the target for any `run_on`: over ssh, a `host` that starts with `/` is reached as a unix socket of the target and another `host` as `host:port`, resolved on the target.
+- The client opens one connection per query for the version and the list of databases and closes it.
+  - `_globals.sql`, the check of the rights and `mysql-ftwrl` keep one connection for their queries.
+- The client reads no option files: `~/.my.cnf` and login paths do not apply to it, and `defaults_file` with it is a configuration warning.
+- `run_as` does not apply to the client. Without `password` it cannot log in as the programs of `run_as` do, by `auth_socket` or `~/.my.cnf`, so `run_as` without `password` is a configuration warning on `client`.
+- Set `user`: without it, the client logs in with an empty user name.
+- The client uses no TLS. Over a socket, the password of `caching_sha2_password` goes through the socket in clear text.
+  - Over TCP the client encrypts it with the RSA public key that the server sends, which does not authenticate the server. ssh encrypts only the way to the target.
+- The cancellation of a run closes the connection; the server stops the query when it notices that.
+
+### MySQL programs and versions
+
+- The stand checks the servers MySQL 8.4 and 9.7 and MariaDB 10.11, 11.4 and 11.8.
+  - A server older than MySQL 8.4 or MariaDB 10.11 is refused with its version in the error. Newer series pass this limit but are not checked.
+  - A server of the other family is an error.
+- `mysql` or `mariadb`, depending on the source type, runs the queries of the sources and the session of `mysql-ftwrl` with `client: mysql`, at the place of `run_on`. With `client: driver` they are not needed.
+- A physical copy with `client: mysql` needs the client for the version of the server; with `client: driver` it does not.
+- `mysqldump` and `mariadb-dump` run at the place of `run_on`.
+  - With `run_on: local` the dump program must be of the family of the server and of a series not older than it. The version of `mysql` or `mariadb` is not compared.
+- `xtrabackup` and `mariadb-backup` run only on the target. Their series `major.minor` must equal that of the server, or the source fails before the copy; the patch version is not compared.
+- MySQL 9.7 needs `xtrabackup` 9.7; the stand takes the image `9.7.1-rc1.1`.
+- All these programs come from `bin_dir`, without it from `PATH` where they run. A source has one `bin_dir`: a directory with `xtrabackup` alone, without `mysql`, needs `client: driver`.
+- `rsync` is needed only for `mode: target_dir`, from `PATH` on the host of mega-doub and on an ssh target. Its version is not checked.
+- On the target a physical copy with a password needs `sh`, `stat`, `mktemp`, `rm` and a writable tmpfs `/dev/shm`.
+  - `xtrabackup` with `stream` and `mode: target_dir` of both programs need `sh`, `mktemp` and `rm` also without a password.
+
+### MySQL run_as and sudoers
+
+Every command below runs as `<run_as>`, except `rsync`. A rule for the program alone does not match a command that goes through `sh`.
+
+- The queries of the client, the dump program, `--version` of the copy program, and `--backup` of `mariadb-backup` and of `mode: target_dir`: without `password` the program itself, with it `sh -c <script> sh …`.
+- `--version` of the client, `mysql` or `mariadb`, with `client: mysql` – optional.
+  - It runs only after a failed query of the server version, to add the family and version of the program to the error when they differ from the server's.
+  - Without a rule for it, the error of the query stays as it is, and the source fails anyway.
+  - Its form is the same as that of the queries: without `password` the program itself, with it `sh -c <script> sh …`.
+- `xtrabackup --backup` with `mode: stream` is always `sh -c <script> sh …`: the wrapper creates and removes an empty scratch directory.
+- `--prepare` is the program itself, without a password and `defaults_file`.
+- The holder of the directory of `mode: target_dir` is `sh -c <script> sh <remote_tmp>`.
+  - `<remote_tmp>` is in its clean form: `/var/tmp/` and `/var//tmp` become `/var/tmp`, `/` stays `/`.
+- `rsync` of a source with `mode: target_dir` does not run as `<run_as>`.
+  - With `run_as` it runs as root through `sudo -n`: `rsync --server --sender …` on an ssh target, `rsync …` on a local target.
+  - Without `run_as` there is no sudo and no rule is needed.
+- The paths of the directory of `mode: target_dir` in `--backup`, `--prepare` and `rsync` change at every run, so their rules need a pattern.
+
+With a password the stdin of `sudo` starts with it, so sudo that logs the input of commands writes it to its I/O log on the disk of the target, as with `psql` in [sudo and its logs](#sudo-and-its-logs).
+
+Turn that off for the alias of each rule with a line after its `Cmnd_Alias`, and drop the tag `LOG_INPUT:` from the rule:
+
+```text
+Defaults!MEGA_DOUB_MYSQL !log_input, !log_stdin
+```
+
+The MySQL programs get the password neither in the arguments nor in the environment, so `log_subcmds` adds no password to the logs. `intercept` rejects the program that `sh` starts, so add `!intercept` to the line where it is on.
+
+To get the exact line of a rule, let sudo, 1.9.4 or later, log its refusals as JSON: its usual text records do not show the arguments exactly. Add this line to sudoers and run `mega-doub backup`:
+
+```text
+Defaults:<login> log_format=json, logfile=/var/log/sudo-mega-doub.json
+```
+
+Every `reject` block of the file is a refused command:
+
+- The file repeats the key `reject`, one block per refusal. Read every block: a tool such as `jq` shows only the last one.
+  - After a refused query of the version, the next block can be the optional `--version` of the client.
+- The rule is `command`, then the elements of `runargv` from the second one, in their order, separated by one space.
+- Decode each JSON string first, so `\\` is one backslash and `\"` is `"`. Then escape it as in [Sudoers rules of mysql](#sudoers-rules-of-mysql); the spaces of the script stay as they are.
+- An empty element, such as the missing `<defaults_file>`, is a backslash and a space right after the element before it, with no space before the backslash, as after the second `sh` in the rule with a password there.
+
+Check a rule as root with `sudo -l -U <login> -u <run_as> <command>`: a rule that matches gives the exit code `0` and prints the command. The next command is refused only after the previous one passes, so run again after adding rules.
+
+The blocks hold the environment of sudo, on a local target also the passwords of `env:` references. Remove the line and the file when the rules are ready.
+
+A rule of a client that reads its queries from stdin, such as for `_globals.sql`, the check of the rights or `mysql-ftwrl`, equals a shell as `<run_as>` and any SQL as the database user. This holds for the `sh -c` form too.
+
+### MySQL dumps
+
+- `type: mysqldump` dumps a MySQL server with `mysqldump`, `type: mariadb-dump` dumps a MariaDB server with `mariadb-dump`.
+- Every selected database goes into `<copy_dir>/<target>/<source>/<name>.sql`, with the name encoded, see [Items of a dump](#items-of-a-dump).
+- The databases `information_schema`, `performance_schema`, `mysql` and `sys` are never dumped.
+- `databases_include` and `databases_exclude` are regular expressions on the whole name.
+- `parallel`, `1` by default, is the number of databases dumped at once.
+- `global.parallel_sources` limits the sources of one target that run at once; it does not act on `parallel` and does not count other targets of the same server.
+- mega-doub always passes `--single-transaction --routines --events --triggers --skip-dump-date`, and for `mysqldump` also `--set-gtid-purged=OFF`, then `args`, then `--` and the name of the database.
+  - An option of `args` that turns one of these off wins.
+- With `--set-gtid-purged=OFF` the dump holds no `SET @@GLOBAL.GTID_PURGED`: its restore does not set `GTID_PURGED` of the server it goes into, and the dump gives no GTID position for a replica.
+  - Whether the restore works on another server depends, as for any SQL dump, on its version, its existing objects and the rights of the account.
+- A dump replaces the previous file only when the program exits with `0` and its last 4 KiB hold `-- Dump completed` as a whole line, which the programs write at the end of a complete dump.
+  - A database that fails before that keeps its previous file, and a failed database does not stop the others.
+  - A failure after the rename, such as a failed sync of the directory, leaves the new complete file and still fails the database.
+
+`args` must not hold the options that mega-doub sets or that break the dump of one database into its file. They are recognized in any form that the programs accept:
+
+- any case, `_` for `-`, a group before a dot as in `--client.host`, abbreviations;
+- any chain of the prefixes `loose-`, `maximum-`, `enable-`, `disable-`, `skip-` and `autoset-`;
+- also in the place of the value of an option, which a program takes as an option after a `loose-` option that it does not know.
+
+Both programs refuse:
+
+- the connection and option files, `--databases` and `--all-databases`, the output into files (`--result-file`, `--tab`), `--dump-date`;
+- the actions on the server (`--flush-logs`, `--master-data`, `--dump-slave`, `--delete-master-logs`, `--lock-all-tables`);
+- `--debug`, `--log-error`, `--help` and `--version`.
+
+Only `mysqldump` refuses these:
+
+- `--set-gtid-purged`, `--source-data`, `--dump-replica`, `--delete-source-logs`, `--init-command`, `--init-command-add` and `--bind-address`;
+- the accounts (`--users`, `--include-user`, `--exclude-user`) and the login path options.
+
+Only `mariadb-dump` refuses `--ignore-database`, `--dir` and `--system`.
+
+`args` may narrow a dump (`--no-data`, `--where`, `--ignore-table`): the check of `-- Dump completed` does not see that. Options that change the format (`--xml`, `--compact`, `--skip-comments`) remove that line, and a dump with them fails unless its own data puts such a line into the last 4 KiB.
+
+The check of `args` sees only `args`: the options of the groups `[client]`, `[mysqldump]` or `[mariadb-dump]` in the option files that the program reads, such as `defaults_file`, still apply.
+
+### MySQL accounts
+
+The field `globals` of the dump sources is `true` by default, and `config show` always prints it. The source then writes `_globals.sql` into its directory after the list of databases and before their dumps.
+
+- The file holds the accounts, their grants and the default roles of the server. It has the mode `0600` because it holds password hashes; the hashes never reach the log or the error messages.
+- The internal accounts `mysql.infoschema`, `mysql.session` and `mysql.sys` of MySQL and `mariadb.sys` of MariaDB, all `@localhost`, are skipped.
+- `CREATE USER` becomes `CREATE USER IF NOT EXISTS`, and MariaDB roles become `CREATE ROLE IF NOT EXISTS`, with `PUBLIC` left out.
+- The account of the dump needs `SELECT ON mysql.*`. Without it the item `_globals` fails on every run and the source reports `_globals: …` before the errors of the databases; the databases are still dumped.
+  - The only way out is `globals: false`, which also removes a previous `_globals.sql` and its `.part` file with the record `source item removed`.
+  - A failed removal is only a warning of the source: the file with the password hashes stays and goes into the revision.
+- With `globals: false` mega-doub does not save the accounts, so save them by your own means.
+- The item `_globals` writes the records `source item completed` and `source item failed` with `item=_globals`, like a database does.
+
+The servers damage names with letters outside ASCII in the grants on routines. `_globals.sql` therefore builds the grants on procedures, functions and packages with such a database, routine, user or host name from `mysql.procs_priv`, the same way with both values of `client`.
+
+Such a grant works after the load only until the next `FLUSH PRIVILEGES` or restart of the server, as on the source. This is a defect of the server.
+
+`_globals` fails in two cases; rename the object or the account, or set `globals: false`:
+
+- the server may have cut off a name with letters outside ASCII in `mysql.procs_priv`;
+  - that is a database or routine name that fills its column or is one character shorter, a user name that fills its column or is one character shorter and has no such account, or a host name that fills its column;
+- `SHOW GRANTS` prints a grant that `mysql.procs_priv` does not have, because the table merges some names, such as `ъ` and `њ`.
+
+Load `_globals.sql` after the dumps of the databases: grants on tables, columns and procedures need those objects to exist. For the restore:
+
+- MariaDB `GRANT … IDENTIFIED BY PASSWORD` lines change the passwords of existing accounts, such as `root`.
+  - This includes `healthcheck` of the container of the official MariaDB image, so the health check of that container breaks.
+- `CREATE USER IF NOT EXISTS` leaves existing accounts as they are, but the `GRANT` and `SET DEFAULT ROLE` lines still add grants to them and set their default roles.
+- Partial revokes of MySQL need `partial_revokes=ON` on the receiving server.
+- MariaDB with a password validation plugin and `strict_password_validation=ON` (the default) rejects every `IDENTIFIED BY PASSWORD` line with error 1290: turn the option off for the load.
+- A MySQL default role that the source has only from `mandatory_roles` needs the same `mandatory_roles` on the receiving server, or `SET DEFAULT ROLE` fails with error 3530.
+- MariaDB users with the `ed25519` plugin need that plugin loaded on the receiving server.
+- The creator of MariaDB roles gets `ADMIN OPTION`.
+
+A user without a global `SELECT` can dump the databases with `globals: false`. It needs `SELECT, SHOW VIEW, TRIGGER, EVENT` on every database, `PROCESS` on `*.*` and the rights on routines of the next section.
+
+On MySQL 9.7 `mysqldump` writes `Error: … column_masking_policy` for such a user and exits with `0`. The dump has the tables, views, triggers, procedures, functions and events, but no masking policies.
+
+### Rights of the dump on routines and triggers
+
+The dump programs leave out, without an error, the procedures and functions that the account may not see. So before the dump of a database the dump sources check the grants of the account.
+
+A database whose routines the account may not see fails on every run, and the error names the privilege to grant. The other databases and `_globals` go on. If `SHOW GRANTS` itself fails, every database fails with that reason.
+
+The account needs one of these:
+
+- MySQL: `SHOW_ROUTINE` on `*.*`, or `SELECT` on `*.*` without a partial revoke of `SELECT` for the database;
+- MariaDB: `SELECT` or `ALL PRIVILEGES` on `*.*`, on `mysql.*` or on `mysql.proc`, or `SHOW CREATE ROUTINE` on `*.*`;
+- MariaDB 11.4 and later also: `SHOW CREATE ROUTINE` or `ALL PRIVILEGES` on the database.
+
+Set `user` to a name; an empty `user: ''` works like an unset one. Without a name the dump logs in as the same account as the client of mega-doub: `user` in the option file groups of the dump program, such as `[mysqldump]` or `[mariadb-dump]`, has no effect. An anonymous session fails every database.
+
+The error comes also for a database without routines and for the definer of all of its routines, because the grants do not tell that there are no others.
+
+To back up without the routines on purpose, put `--skip-routines` into `args`; `--disable-routines` and `--routines=0`, `off` or `false` work too. The privileges on routines are then not checked. The check stays on if a later argument may turn the routines on again.
+
+The dump programs also leave out, without an error, the triggers that the account may not see. A database whose triggers the account may not see fails on every run, and the error names the `TRIGGER` privilege to grant and `--skip-triggers`. The other databases and `_globals` go on.
+
+The account needs `TRIGGER` or `ALL PRIVILEGES` on `*.*` or on the database. Privileges on tables do not count, even on all the tables of the database.
+
+One of these is enough: the account, the roles of the session taken together, or `PUBLIC`. It must have the privilege in every grant of its own whose database matches the name. The same rule holds for the grants on `mysql.*` that show the routines. On MariaDB, when a role is granted to `PUBLIC`, `PUBLIC` and the roles of the session count together as one.
+
+The rule of every matching grant holds on MySQL with `partial_revokes=OFF` too. So an account with an active role may fail although the dump would be whole: grant the privilege in every matching grant.
+
+When grants of the account match the database and lack the privilege, such as one on `app%`, the error names them, because a new and more precise grant would hide their other privileges. Otherwise it names the database itself. Grant the privilege on every database it names.
+
+On MySQL a revoke of `TRIGGER` or `ALL PRIVILEGES` for the database fails it, whatever else is granted. With `partial_revokes=ON` the name of the database in a grant is compared literally, otherwise as a pattern. The name in a revoke is always literal: with a revoke on `app_1` the database `app-1` passes.
+
+The error comes also for a database without triggers, and for an account that is the definer of every trigger in it, because the grants do not tell about hidden ones. A database that lacks both rights gets one error with both reasons.
+
+To back up without the triggers on purpose, put `--skip-triggers` into `args`; `--disable-triggers` and `--triggers=0`, `off` or `false` work too. The privilege is then not checked. A later `--add-drop-trigger` does not bring the triggers back into the dump, it only brings back the check.
+
+A role that `init-command` of an option file turns on does not count, as the dump program does not run it: make it a default role.
+
+The check does not see the privileges of an anonymous account `''@…` on the same database, which the server may apply instead of those of the account: then the triggers, and on MariaDB the routines, are lost without an error. Grant the privileges on `*.*` or drop the anonymous account.
+
+The grants are not read and `--user` of the checked session is not passed only when both the routines and the triggers are turned off.
+
+### MySQL physical copies
+
+`type: xtrabackup` copies a MySQL server with Percona XtraBackup, `type: mariadb-backup` a MariaDB server. The program runs on the target (`run_on: local` is rejected) as `run_as` and must read the data directory of the server.
+
+- `mode: stream`, the default, writes `backup.xbstream` (xtrabackup) or `backup.mbstream` (mariadb-backup) into the directory of the source and checks the stream on the fly.
+  - `unpack: true` writes the files of the stream into `backup/` instead. A successful run removes the other forms.
+  - `prepare` and `remote_tmp` are not allowed with `stream`, whatever their value.
+- `mode: target_dir` is described in [target_dir](#mysql-target_dir). `unpack: false` is allowed there and `config show` prints it; only `unpack: true` is refused.
+- `parallel`, `1` by default, is `--parallel` of the program, the number of its threads in one source.
+- `global.parallel_sources` limits the sources of one target that run at once; it does not act on `parallel` and does not count other targets of the same server.
+- The password never goes into argv or the environment: a wrapper `sh` writes `[client] password=…` into a file in `/dev/shm` whose name it removes first and gives the program `--defaults-file=/dev/fd/3`.
+  - `/dev/shm` must be a tmpfs writable by `run_as`; tmpfs pages may go to swap.
+- xtrabackup does not know `--protocol`: `host: localhost` is rejected, set the path of the socket or an address such as `127.0.0.1`. With `password` or `defaults_file` it gets `--no-login-paths`.
+- For a stream xtrabackup gets an empty scratch directory under `$TMPDIR` of the wrapper, `/tmp` without it (sudo of `run_as` usually drops `TMPDIR`).
+  - The wrapper removes it after the run unless the wrapper is killed. On `TERM`, `INT` and `HUP` the wrapper sends `TERM` to xtrabackup.
+- A copy succeeds only with the exit code `0` and `completed OK!` in stderr. A copy of MariaDB also needs the line `Acquiring BACKUP LOCKS...` in the output.
+- Lines with `[ERROR]` of a successful copy become warnings of the source, such as a missing `SELECT` on `performance_schema.replication_group_members`: grant it to drop the warning.
+- The rights of the user on MySQL are `BACKUP_ADMIN, PROCESS, RELOAD, LOCK TABLES, REPLICATION CLIENT` and `SELECT` on `performance_schema.log_status`, `keyring_component_status`, `replication_group_members`.
+- The rights of the user on MariaDB are `RELOAD, PROCESS, LOCK TABLES, BINLOG MONITOR`.
+
+`args` must not hold the following, in any form that the programs accept:
+
+- the options of the connection, the stream and the directories, `--parallel`, compression and encryption;
+- other operations (`--prepare`, `--copy-back`, `--export`, incremental copies and others);
+- the options that change the server (`--history`, `--register-redo-log-consumer`, `--kill-long-queries-timeout`, `--safe-slave-backup`, `--dump-innodb-buffer-pool`);
+- `--no-server-version-check`, `--log-bin`, `--log`, `--debug`, `--core-file`, `--help` and `--version`;
+- `--no-lock` of `mariadb-backup`, and `--page-tracking` and `--redo-log-arch-dir` of `xtrabackup`.
+
+`--databases`, `--tables`, `--lock-ddl`, `--no-lock` of `xtrabackup` and similar are allowed: they narrow the copy or change its consistency, and the source does not see that. A narrowed copy must not replace the data directory, see [Restore of databases](#restore-of-databases). `--datadir` and the other options of the location of the data of the server are allowed too.
+
+Such options, also `--innodb-data-home-dir`, `--innodb-undo-directory` and `--aria-log-dir-path`, change where the program reads the data, and a wrong value copies the wrong files or fails.
+
+**The copy of `mode: stream` is not prepared**, and neither is the copy of `mode: target_dir` without `prepare: true`. Before a restore unpack a stream and run `--prepare` with a program of the same series as the server, see [Restore of databases](#restore-of-databases).
+
+### MySQL target_dir
+
+- `mode: target_dir` copies the server with `--backup --target-dir` into a new temporary directory on the target, then copies the directory into `<copy_dir>/<target>/<source>/backup` with `rsync`.
+- `prepare: true` runs `--prepare` on the temporary directory before `rsync`, so a full copy can be restored by moving the files into an empty data directory. It is `false` by default.
+- `remote_tmp`, `/var/tmp` by default, is the directory on the target for the temporary directory.
+- The temporary directory is `<remote_tmp>/mega-doub-<instance>-<run id>.<random>` with mode `0700`, owned by `run_as` or by the login of the target.
+  - The records `target directory created` and `target directory removed` carry its path.
+- Free space under `remote_tmp`: a full copy of the data files plus the growth of `--prepare`. Put `remote_tmp` on a volume with room; `/tmp` on a tmpfs and the volume of the data directory are poor choices.
+- The directory goes away after every run, failed, cancelled or interrupted runs included: a shell on the target owns it and removes it when the run ends or the connection of mega-doub breaks.
+  - It stays after a `SIGKILL` of that shell, a reboot of the target or a failed removal, for example of a file that `run_as` cannot delete.
+- A failed removal fails the source and names the directory.
+  - When the run is cancelled or interrupted, during the copy or during the removal after a complete copy, the source ends as interrupted, and the record `target directory not removed` at `ERROR` names the directory.
+- A `SIGKILL` of mega-doub itself does not stop the program on the target: it may run on to its end and write part of the copy into a new directory of the same path.
+  - Remove such `mega-doub-*` directories under `remote_tmp` by hand.
+- The new `backup` replaces the previous one only after `rsync` succeeds; a run that fails before that leaves the previous `backup` as it was.
+  - When only the removal of the temporary directory fails, the source fails or ends as interrupted, but the new `backup` is already in place.
+- `rsync` compares the files by their content (`--checksum`, with `--no-times`) and uses `--link-dest` of the previous `backup`, so a file with unchanged content and attributes (mode, owner and group) becomes a hard link.
+  - A changed file is copied even with the same size and mtime. A file whose mode or owner changed is copied too, since a hard link shares them with the previous `backup`.
+  - The comparison reads the whole temporary directory and the previous `backup` on every run, and the files of `backup` do not keep the mtime of the files of the server.
+- A target over ssh needs `auth: [agent]` or `auth: [key]`: `rsync` goes through OpenSSH.
+- The shell that owns the directory holds a session of the connection for the whole copy, see [ssh targets](#ssh-targets).
+  - With many parallel sources the commands of the sources of one target wait in turn for a free data session, and the wait counts towards `global.timeout`.
+- The artifact is the directory `backup`, as with `unpack: true`; switching the mode removes `backup.xbstream` and `backup.mbstream` after a successful run.
+
+### MySQL stream check
+
+With `unpack: true`, a stream of `xbstream` or `mbstream` is written as a directory of files; the format is set by the option, not guessed. The stream is checked while it is read, without a separate pass, and a check without writing gives the same count and size of files.
+
+- The magic and the CRC32 sum of the data of every chunk are checked.
+- Empty and absolute paths, paths with `..` or NUL and paths of 512 bytes and longer are refused; nothing is written outside the target directory.
+- The data of a file continues at its current position, except for a repeated copy of a file in the MariaDB dialect, which starts with a data chunk with the rewrite flag.
+  - A repeated copy of an empty file has only an end chunk and fails the check.
+- A file without an end chunk fails the check.
+- Data chunks, the sparse chunks of xtrabackup, the position, rename and remove chunks of mariadb-backup and unknown chunks with the ignorable flag, which are checked and skipped, are supported besides end chunks.
+- The first error stops the unpacking and fails the operation with the path of the chunk and its offset in the stream. The files written before the error stay in the target directory; the caller removes them.
+
+### DDL during a MariaDB copy
+
+With `mariadb-backup` the source fails when a table of Aria without partitions is renamed during the copy (MDEV-44249), unless an option below leaves it out under its old name:
+
+- `--databases`, `--databases-exclude`, `--databases-file`;
+- `--tables`, `--tables-exclude` or `--tables-file`.
+
+MariaDB builds before 10.11.8 and 11.4.2 are an exception: they copy Aria under a lock, so a `RENAME` there neither damages the copy nor fails the source.
+
+The error lists the renamed tables: with `stream` and `unpack` with the whole chain of names, with `target_dir` with the last name only. The names are as in the file names, with special characters encoded by the server (a dot is `@002e`). The previous artifact, if any, stays and `mega-doub backup` exits with `1`.
+
+A later `DROP` of the renamed table or of its database during the copy leaves no error about lost rows of this table, with `stream` and `unpack` also when it is created anew. Other renames in the same copy still fail the source with such an error.
+
+For this rename with a drop, `stream` fails only when `mbstream -x` cannot unpack its stream, of a MyISAM table too. This depends on the order of the files of the log tables in the data directory of the server, so the same DDL may fail on one server and succeed on another.
+
+That error names one renamed file with its old and new name. It keeps the previous artifact, if any; `unpack: true` reads such a stream.
+
+A change of the engine of the renamed table is still an error with `stream` and `unpack`, with `target_dir` it may leave none. A second `RENAME` after `PARTITION BY` may leave no error of the rename. The rename may be harmless, the source cannot tell. Repeat the backup without DDL.
+
+With `target_dir` other DDL that looks like a `RENAME` in the output of the program may fail the source too: a drop with a new creation or two changes of the engine in one copy. `target_dir` relies on that output and fails a copy with `.frm` files when the output has no lines of copied `.frm` files.
+
+These changes are not detected, so avoid DDL on Aria and MyISAM during the copy:
+
+- `TRUNCATE` of Aria, `DROP` + `CREATE` and `CREATE OR REPLACE` of Aria and MyISAM (MDEV-44527);
+- a swap of names of MyISAM or partitioned Aria tables;
+- a rename of a table left out by the six options above;
+- a table or view created under the name of a table of Aria or MyISAM dropped during the copy, which the copy may lack.
+
+`--no-lock` is rejected in `args` of `mariadb-backup`. Set in an option file (`[mariabackup]`, `[mariadb-backup]`, `[xtrabackup]`) it fails the source.
+
+### MySQL log
+
+- `mysql server` with `version` and `flavor` of the server. It is written before the check of the family and the series, so the record stays even when the server is refused.
+  - A source writes it for either `client` at the first successful query of the version; later queries reuse the saved version.
+  - `mysql-ftwrl` writes it once per session, for either `client`.
+- `mysql output` with `program`, `stream` and `line`: stdout of the queries of the client at `debug`, its stderr and the output of the dump and copy programs at `info`.
+  - The messages of the driver have `program: driver` and `stream: stderr` at `info`, a record per line.
+  - The records of the dump programs also have `item` with the database name.
+  - The stdout of the queries for `_globals.sql` is not logged: it holds password hashes.
+- `target directory created`, `target directory removed` and `target directory not removed`, see [target_dir](#mysql-target_dir).
+- `source item completed`, `source item failed` and `source item removed` with `item` for the databases, `_globals` and the forms of a physical copy that a run removes.
 
 ## Hooks
 
@@ -1384,11 +1862,11 @@ Before the collection, also without targets, `backup` runs the `post` of every m
 - A directory of the markers that can not be read stops `backup` before the collection with the exit code `3`.
 - `init`, `prune` and `--dry-run` do not touch the markers.
 
-A lock bound to a database session can not be a shell hook, it ends with the client that the hook starts. `FLUSH TABLES WITH READ LOCK` ends when the client exits, and `pg_backup_start()` and `pg_backup_stop()` of PostgreSQL 15 run in one connection: the freezer provider `pg-backup` serves them, see [Freeze](#freeze).
+A lock bound to a database session can not be a shell hook, it ends with the client that the hook starts. `FLUSH TABLES WITH READ LOCK` ends when the client exits, and `pg_backup_start()` and `pg_backup_stop()` of PostgreSQL 15 run in one connection: the freezer providers `mysql-ftwrl` and `pg-backup` serve them, see [Freeze](#freeze).
 
 ### Freeze
 
-The key `hooks.freeze` of a source names a freezer provider and sets its fields at the level of `provider`; a target takes no `freeze`. The providers of the binary are [`pg-backup`](#pg-backup) and [`mongo-fsynclock`](#mongo-fsynclock); a provider is set in `hooks.freeze` of a source of any type, not only of the type that shares its connection fields.
+The key `hooks.freeze` of a source names a freezer provider and sets its fields at the level of `provider`; a target takes no `freeze`. The providers of the binary are [`pg-backup`](#pg-backup), [`mongo-fsynclock`](#mongo-fsynclock) and [`mysql-ftwrl`](#mysql-ftwrl); a provider is set in `hooks.freeze` of a source of any type, not only of the type that shares its connection fields.
 
 ```yaml
 hooks:
@@ -1500,8 +1978,9 @@ The log and the thaw:
 - Every line of the stderr of `psql`, such as the NOTICE of `pg_backup_stop` about the archiving of WAL, is the record `postgres output` with `program=psql` and `stream=stderr`.
 - When a query fails, `psql` ends, and the error of the freeze or the thaw holds the tail of its stderr.
 - The thaw closes the stdin of `psql` and waits for it; a `psql` that ends before the thaw means a lost session.
-- On an `ssh` target `psql` takes one session of the ssh connection for the whole freeze, and the other commands of the target wait for a free one, see [ssh targets](#ssh-targets).
-  - With `parallel_sources` 8 or more the target has only one such session.
+- On an `ssh` target `psql` with `run_on: target` holds one service session of the ssh connection for the whole freeze, and the target gets one more for it, see [ssh targets](#ssh-targets).
+  - It takes no data session, so the dumps of the target do not wait for the thaw to get one.
+  - `client: pgx` and `run_on: local` hold no session.
 
 ##### psql and TLS
 
@@ -1676,6 +2155,152 @@ After the reply `LockTimeout` or a refusal of rights to `fsyncLock` and after a 
 
 If the recovery fails again and again, check the server, release the lock with `fsyncUnlock` or by a restart of `mongod`, and the next run removes the marker.
 
+#### mysql-ftwrl
+
+The provider `mysql-ftwrl` in `hooks.freeze` of a source holds the global read lock (`FLUSH TABLES WITH READ LOCK`, FTWRL) of a MySQL or MariaDB server between `Freeze` and `Thaw` in one database session. The connection fields are those of [MySQL connection fields](#mysql-connection-fields).
+
+```yaml
+hooks:
+  freeze:
+    provider: mysql-ftwrl
+    flavor: mysql
+```
+
+The field `client` selects how the session is made; any other value is an error:
+
+- `mysql`, the default: the program `mysql` or `mariadb` runs at the place of `run_on`, under `run_as` when it is set, and one session goes through its stdin.
+- `driver`: the Go MySQL driver of mega-doub, see [client and tunnel](#mysql-client-and-tunnel). `run_on` does not change its path: it always dials the server through the transport of the target.
+
+`flavor` is `mysql` or `mariadb`, the family of the server; any other value is the configuration problem `flavor: must be one of mysql, mariadb`.
+
+- With `client: mysql`, also when `client` is not set, it is required and selects the program: `<bin_dir>/mysql` or `<bin_dir>/mariadb`, without `bin_dir` just the name.
+- With `client: driver` it is optional. When it is set, the family that `VERSION()` reports is compared with it, and a mismatch fails `Freeze` with both families and the version.
+- With `flavor: mysql` and a `mysql` that is the client of MariaDB, such as a link to `mariadb`, a session with a password or `defaults_file` fails on the unknown option `--no-login-paths` before the check of the family.
+
+`lock_wait_timeout` sets that variable of the session: from `1s` to `1h` in whole seconds, `60s` by default. The server applies it to each stage of FTWRL, so the whole wait for the lock can last several times longer.
+
+While FTWRL waits for long queries, the server delays all writes. MySQL also delays reads of the tables used by those queries, and after a failed FTWRL it goes on delaying them until those queries end.
+
+The user needs `RELOAD` and `REPLICATION CLIENT` on MySQL, or `RELOAD` and `BINLOG MONITOR` on MariaDB.
+
+With a password the command of `client: mysql` is `sh` with a one-line script that reads the first line of stdin and gives the program `[client] password=…` as `--defaults-file=/dev/fd/3`, so the password never gets into the command line.
+
+The arguments of the session keep the option files of the user from hiding a failed statement or changing the delimiter and the escaping of the output: `--skip-force`, `--skip-reconnect`, `--skip-raw` and `--delimiter=;`.
+
+Options in an option file that the program reads and that change its output, such as `verbose`, `silent` or `column-type-info`, break the answers of the session, so `Freeze` fails.
+
+The log has the record `mysql server` once per session and a record `mysql output` for every line of the stderr of the program or of the driver.
+
+##### Coordinates of the binary log
+
+On a successful thaw the provider writes `binlog_status.yaml` in the directory of the source. With the binary log on, it holds the coordinates and the GTID set when it is not empty:
+
+```text
+binlog: 'on'
+file: mysql-bin.000003
+position: 157
+gtid: 3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5
+```
+
+With the binary log off, the file has only the state `binlog: 'off'`. A failed thaw leaves no `binlog_status.yaml`, even one that the work of the window has put in the directory.
+
+##### Files under the lock
+
+**`mysql-ftwrl` does not make a file copy of a running InnoDB consistent.** The lock stops writes of the clients, but the server still flushes its files in the background. A copy of a live data directory with `files` may not start: with MariaDB 11.8 this happened after heavy writes.
+
+Take a snapshot of the file system in the window, or use `xtrabackup` and `mariadb-backup`.
+
+In the data directory of a running server a changed file may stay old in the revision. `backup` compares the size and mtime of a file with their record in the previous revision.
+
+If the size is the same and the mtime, in whole seconds, differs by at most one, the file is not read and the new revision keeps the old content. A file with an mtime at least two whole seconds later than the recorded one is read by the next `backup`.
+
+##### End of the lock
+
+- The server releases the lock when the session closes, when the process exits and on `KILL`, so there is no marker and no recovery step.
+- After `SIGKILL` of `mega-doub` the server drops the lock by itself: nothing has to be done for the lock. About the `rsync` of the killed run see [Files source](#files-source).
+- A connection that breaks without closing (the provider host is lost, the network is cut) keeps the lock until the server notices the break.
+  - This takes no longer than `wait_timeout` of the session, 31536000 s, about a year. The operator releases the lock earlier with `KILL` of the session of the provider user.
+- If the session is lost before the thaw, the run fails with `phase: thaw` and the message `global read lock was lost before thaw`, and `binlog_status.yaml` is not written.
+- When `max_freeze` ends the window, the lock is released and the source fails.
+  - If `Thaw` succeeds and the revision is created, `backup` exits with `1` and the revision holds `binlog_status.yaml`, but do not take the files next to it as a complete copy of this window.
+  - A failed `Thaw` leaves no `binlog_status.yaml`. A failure of the storage gives the exit code `3`.
+
+A cancel of the run while the session still waits for FTWRL differs by the server:
+
+- MySQL may keep the wait of the session until `lock_wait_timeout` or until the blocking query ends, even after the program is stopped or the connection of the driver is closed, and goes on delaying writes.
+- MariaDB ends the wait when the client goes away.
+- `max_freeze` does not stop this wait: its timer starts only after the freeze returns.
+- The program itself is stopped or gets the end of stdin, depending on the form of the command and on the transport.
+- Under `run_as` with a password, and through `ssh`, the program may stay until the answer of the server.
+
+On an `ssh` target `client: mysql` with `run_on: target` holds one service session of the ssh connection for the whole freeze, and the target gets one more for it, see [ssh targets](#ssh-targets).
+
+It takes no data session, so the dumps of the target do not wait for the thaw to get one. `client: driver` and `run_on: local` hold no session.
+
+##### Sudoers rules of mysql
+
+`run_as` works only with `run_on: target`. The command has one of two forms, and the rule allows exactly the arguments of the form in use.
+
+`<bin_dir>`, `<host>`, `<port>` and `<user>` take the form in which mega-doub passes them, as in [Sudoers rules of psql](#sudoers-rules-of-psql).
+
+The arguments, in this order:
+
+- `--defaults-file=…`: `/dev/fd/3` with a password; `<defaults_file>` without a password when `defaults_file` is set; absent otherwise.
+- `--no-login-paths`: only for `mysql`, and only with a password or `defaults_file`.
+- The address. For a socket, a `host` that starts with `/`: `--socket=<host> --host=localhost --port=<port> --protocol=SOCKET`. For TCP: `--protocol=TCP --host=<host> --port=<port>`.
+- `--user=<user>` when `user` is set.
+- The arguments of the session, listed below.
+
+The arguments of the session:
+
+```text
+--batch --skip-column-names --skip-safe-updates --skip-vertical
+--skip-auto-vertical-output --skip-html --skip-xml --skip-table --skip-show-warnings
+--column-names --unbuffered --skip-force --skip-reconnect --skip-raw --delimiter=;
+--default-character-set=utf8mb4
+```
+
+In an argument of a rule each `=`, `,`, `:`, `#`, `*`, `?`, `[` and `]` gets a backslash before it, and each backslash is written as `\\\\`: sudoers and its match of the arguments as a pattern each take one level of the escapes.
+
+A space inside a value gets a backslash too, as in [Sudoers rules of psql](#sudoers-rules-of-psql).
+
+The examples are for `bin_dir: /usr/bin`, `flavor: mysql`, the socket `/var/run/mysqld/mysqld.sock`, port `3306` and `user: backup`.
+
+Without a password and without `defaults_file` sudo starts the program directly:
+
+<!-- jscpd:ignore-start -->
+<!-- markdownlint-disable MD013 -->
+
+```text
+Cmnd_Alias MEGA_DOUB_MYSQL = /usr/bin/mysql --socket\=/var/run/mysqld/mysqld.sock --host\=localhost --port\=3306 --protocol\=SOCKET --user\=backup --batch --skip-column-names --skip-safe-updates --skip-vertical --skip-auto-vertical-output --skip-html --skip-xml --skip-table --skip-show-warnings --column-names --unbuffered --skip-force --skip-reconnect --skip-raw --delimiter\=; --default-character-set\=utf8mb4
+<login> ALL=(<run_as>) NOPASSWD: MEGA_DOUB_MYSQL
+```
+
+<!-- markdownlint-enable MD013 -->
+
+With a password the command is `sh` with the script as one argument, then `sh`, `<defaults_file>` or an empty argument, the program and its arguments; the program needs no rule of its own. In the example `defaults_file` is not set, so the empty argument is written as a backslash and a space after the second `sh`:
+
+<!-- markdownlint-disable MD013 -->
+
+```text
+Cmnd_Alias MEGA_DOUB_MYSQL = /usr/bin/sh -c set +avx; unset p f; IFS\= read -r p || exit 1; f\=$1; shift; if \[ -n "$f" \] && { \[ ! -f "$f" \] || \[ ! -r "$f" \]; }; then printf 'defaults_file is not readable\: %s\\\\n' "$f" >&2; exit 1; fi; exec 4<&0; { if \[ -n "$f" \]; then printf '!include %s\\\\n' "$f"; fi; printf '\[client\]\\\\npassword\=%s\\\\n' "$p"; } | { exec 3<&0 0<&4 4<&-; exec "$@"; } sh\  /usr/bin/mysql --defaults-file\=/dev/fd/3 --no-login-paths --socket\=/var/run/mysqld/mysqld.sock --host\=localhost --port\=3306 --protocol\=SOCKET --user\=backup --batch --skip-column-names --skip-safe-updates --skip-vertical --skip-auto-vertical-output --skip-html --skip-xml --skip-table --skip-show-warnings --column-names --unbuffered --skip-force --skip-reconnect --skip-raw --delimiter\=; --default-character-set\=utf8mb4
+<login> ALL=(<run_as>) NOPASSWD: MEGA_DOUB_MYSQL
+```
+
+<!-- markdownlint-enable MD013 -->
+<!-- jscpd:ignore-end -->
+
+- `/usr/bin/sh` is the path of `sh` that sudo finds in its `secure_path`.
+- With `defaults_file` its path stands in place of that backslash and space, for example `sh /etc/mysql/backup.cnf /usr/bin/mysql`.
+- Check a rule as root with `sudo -l -U <login> -u <run_as>` followed by the command and all its arguments: a rule that matches gives the exit code `0` and prints the command.
+  - Without the command `sudo -l` only lists the rules and does not match them.
+- With a password add the `Defaults!` line of [run_as and sudoers of MySQL](#mysql-run_as-and-sudoers): without it the I/O log of sudo can hold the password.
+- For `mariadb` the program is `/usr/bin/mariadb` and `--no-login-paths` is absent.
+
+Either rule lets `<login>` run any SQL as the database user of the freezer and, through the commands of the client such as `system` and `\!`, any command of the operating system as `run_as`, since the program reads its commands from the stdin that `<login>` writes.
+
+- So each rule equals a shell as `run_as`; choose a dedicated operating system user with the minimal rights.
+
 ### Records of the hooks
 
 The field `source` is left out for a target.
@@ -1729,6 +2354,7 @@ The limits of `duplicacy init` stay: the first initialization of a shared storag
 - takes the run lock, see [Output](#output), and opens the storage without initializing it, with the larger of `storage.threads` and, when the run prunes, `prune.threads` threads;
 - puts the file `lock` and the subdirectory `duplicacy` into `global.state_dir`, as `init` does, and `backup` also the markers of the hooks, see [Markers](#markers);
   - `backup` also puts there the freeze markers of a freezer that is a `Recoverer`, see [Freeze](#freeze), all in `<state_dir>/hooks`;
+  - `backup` also keeps there the lock files of the sources that `rsync` copies, in `<state_dir>/rsync-lock`, see [Files source](#files-source);
 - needs `global.state_dir` and `global.copy_dir` that do not overlap a local storage, see [Configuration](#configuration).
 
 A storage without a config stays without one: the run logs `level=ERROR msg="storage is not initialized"` with the fields `instance`, `storage`, the URL as in the records of `init`, and `hint`, `run 'mega-doub init' first`, and exits with `3`; duplicacy may still create the empty directory of a local storage.
@@ -1737,12 +2363,16 @@ With `--dry-run` both log `command`, print the configuration, log `dry run, noth
 
 `backup` works under the run lock in this order:
 
-1. The freezes, then the post hooks of the markers of earlier runs are released and run, see [Freeze](#freeze), [Markers](#markers); a missing `global.copy_dir` and its parents get `0700`, an existing one keeps its mode.
+1. The freezes, then the post hooks of the markers of earlier runs are released and run, see [Freeze](#freeze), [Markers](#markers).
 2. With targets the storage is opened and the session of mega-doub is closed at once, but a backend connection, such as SFTP, may stay open to the end of the run; a failed opening stops the run before the collection.
 3. With targets their data is collected, see [Collection](#collection).
 4. The `.part` files are removed from the copy directory, also those that the sources of this run have left.
 5. The storage is opened, with targets for the second time, the copy directory is backed up and, with `prune.enabled`, the storage is pruned.
 6. With a new revision the checks of the section `check` run in the same session, see [Checks of backup](#checks-of-backup).
+
+At the end of step 1 `backup` stops if `rsync` of a killed run still works, else it removes the key directories of killed runs, see [Files source](#files-source).
+
+A missing `global.copy_dir` and its parents get `0700` in step 1, an existing one keeps its mode.
 
 The creation and the removal are the preparation of `global.copy_dir`. The removal takes every entry of the directory and its subdirectories whose name ends with `.part` in this letter case, an incomplete file of a source, unless it is a directory; the other entries stay.
 
@@ -1819,6 +2449,7 @@ mega-doub repair [--resurrect] [--rewrite] [flags of check]
 
 - Without `--files` and `--chunks` the check looks only at the metadata and tells whether every chunk exists; no data is downloaded.
 - `--chunks` downloads and verifies every chunk once. The chunks that the cache `verified_chunks` of `global.state_dir` already holds are skipped, and the new successes are added to it.
+  - On `arm64` a chunk that an old official Duplicacy such as 3.0.1 wrote with a wrong erasure coding hash passes with a warning, but every check reads it again until `repair --chunks --rewrite` rewrites it.
 - `--files` restores every file of every selected revision in memory and wins over `--chunks`.
 - A manual `--chunks` or `--files` needs no consent flag and does not depend on the schedule of the checks of `backup`.
 - `--fossils` looks for a missing chunk among the fossils and does not bring them back.
@@ -1994,7 +2625,32 @@ mega-doub verify [--revision N] [--bytes BUDGET] [--report PATH]
 - `pg-custom` is `pg_dump` in the custom format (`<db>.dump`): the whole file is read and every entry of its table of contents with data has its data block.
   - The archive versions 1.14 to 1.16 (PostgreSQL 15 to 18) are read; a newer version is skipped.
 - `tar` is `<db>.tar`, `base.tar` and the archives in `basebackup`: every entry is read and the archive ends with at least two zero blocks and only zeros after them.
+- The kinds of MySQL and MariaDB are described in [MySQL and MariaDB artifacts](#mysql-and-mariadb-artifacts).
 - `unknown` is any other file, also one of a source that is no longer in the configuration: it is not empty.
+
+#### MySQL and MariaDB artifacts
+
+`verify` and the test restore of `backup` check each restored artifact of `mysqldump`, `mariadb-dump`, `xtrabackup` and `mariadb-backup` by its kind, not only by its size.
+
+- `mysql-plain` is `<database>.sql` and `mysql-globals` is `_globals.sql`: the line `-- Dump completed` is within the last 4 KiB, followed only by empty lines.
+  - LF and CRLF line ends are accepted. Only the end of the file is checked: the data is not parsed and no version is checked.
+- `mysql-xbstream` is `backup.xbstream` and `mysql-mbstream` is `backup.mbstream`: the whole stream is read and verified in the format that the file name tells.
+  - It must hold the finished checkpoints and info files of one program.
+  - These are `xtrabackup_checkpoints` and `xtrabackup_info` (`xtrabackup`, `mariadb-backup` 10.11) or `mariadb_backup_checkpoints` and `mariadb_backup_info` (`mariadb-backup` 11).
+  - The content of the files is not inspected, so an incremental copy in a stream is not detected.
+  - A stream cut between two files after the finished checkpoints and info files passes, although some versions write more files after them.
+- `mysql-backup` is the directory `backup` of `unpack` and `target_dir`: the same pair of files must be in it, both regular, not empty and ending with a line break.
+  - The checkpoints must start with `backup_type`, `from_lsn` and `to_lsn`.
+  - The types `full-backuped`, `log-applied` and `full-prepared` pass, and `incremental` fails because it cannot be restored without its base. The data files are not read.
+- `mysql-binlog` is `binlog_status.yaml` of `mysql-ftwrl` for the four source types above.
+  - It is either `binlog: off` alone, or `binlog: on` with a non-empty `file`, a `position` above zero and optionally `gtid`, with a final line break.
+  - With the `files` source the file is checked as a part of the tree.
+- An unknown version is reported as not checked rather than failed, and it does not change the exit code.
+  - Such is a file of a stream that starts with `XBSTCK` and two other digits, another `backup_type` or an unknown field of `binlog_status.yaml`.
+- A regular file of these sources outside the artifacts above, such as `<database>.sql.part`, `backup.xbstream.part` or a file under `.backup.old`, has the kind `unknown`: only its size is checked, and an empty file fails.
+  - A `*.part` file inside `backup` belongs to that directory and is not checked by itself.
+
+`verify --bytes=-1` reads every block of a stream, so it finds damaged data there. A smaller budget, such as the default `256M`, may leave a stream unchecked. For a directory it checks only the files `*_checkpoints` and `*_info`: damaged data files of `unpack` and `target_dir` stay unnoticed. `--bytes` sets what is downloaded, with `-1` the whole revision.
 
 #### MongoDB artifacts
 
@@ -2135,7 +2791,38 @@ A missing key and `null` select the default. `chunks` and `files` are the levels
   - A copy with `wal_method: none` restores only with the WAL from a separate archive.
 - `mongodb`: see [Restore of a MongoDB copy](#restore-of-a-mongodb-copy).
 - `files` and `rclone`: the files are restored as they are.
+- `mysqldump` and `mariadb-dump`, `<database>.sql`: a dump has no `CREATE DATABASE` and no `USE`, so create the database and load the file into it, as below.
+  - Create the database with the character set and the collation of the source database, or it takes the defaults of the server.
+  - The dump does not keep them, so write them down beforehand: `SHOW CREATE DATABASE <database>` on the source server shows them.
+- `_globals.sql` of MySQL and MariaDB: load it after the databases, unlike PostgreSQL, whose roles go before the databases; see [MySQL accounts](#mysql-accounts).
+- `xtrabackup` and `mariadb-backup`: unpack the stream and prepare the copy with the programs of the same series as the server that was copied, as below.
 - The password of PostgreSQL goes into `PGPASSWORD` or a password file, never into the command line.
+
+A dump of MySQL. The `CHARACTER SET` and `COLLATE` of this example are sample values: take those of the source database.
+
+```sh
+mysql --default-character-set=utf8mb4 -e \
+  'CREATE DATABASE app CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
+mysql --default-character-set=utf8mb4 --database=app < app.sql
+mysql --default-character-set=utf8mb4 < _globals.sql
+```
+
+On MariaDB use the program `mariadb` with the same options: the images of MariaDB 11.4 and 11.8 have no `mysql`.
+
+A physical copy of MySQL:
+
+```sh
+mkdir copy
+xbstream -x -C copy < backup.xbstream
+xtrabackup --prepare --target-dir=copy
+```
+
+- For MariaDB use `mbstream`, `backup.mbstream` and `mariadb-backup`.
+- With `unpack: true`, and with `mode: target_dir` without `prepare: true`, the default, skip the first two commands and run `--prepare --target-dir=backup`.
+- With `mode: target_dir` and `prepare: true` the directory `backup` is already prepared.
+- Use the prepared directory of a full copy as the data directory of a stopped server. The server needs to own the files: change the owner if needed.
+- A copy narrowed by `--databases`, `--tables` or similar in `args` must not replace the data directory.
+  - Restore its tables one by one: run `--prepare` with `--export`, then `ALTER TABLE … IMPORT TABLESPACE`, see the documentation of the program.
 
 ## Output
 
@@ -2192,6 +2879,7 @@ The output masks the secrets: a non-empty `plain:` reference and a value without
   - a failed operation of the storage, such as the preparation of `global.copy_dir` or a copy directory without files, or a storage that is not initialized;
   - another run of the instance holding the run lock or a failure to take it;
   - a directory of the freeze markers or of the markers of the hooks that can not be read, see [Freeze](#freeze) and [Markers](#markers);
+  - `rsync` of a killed run that still writes into the copy directory, or a failed check of it, see [Files source](#files-source);
   - a failed operation of the storage of `list`, `check`, `repair`, `restore` and `verify`, and `list` of a storage with no revisions;
 - `4` – interrupted by a signal before or during the command, or stopped by `global.timeout` during `init`, `backup`, `prune`, `list`, `check`, `repair` or `verify`, the collection and the checks of `backup` included;
 - `5` is reserved for the failures of the protection and is not returned yet;
@@ -2203,3 +2891,4 @@ When several codes apply to `backup`, the order is `4`, `3`, `1`, `6`, `0`: `4` 
 
 <!-- cspell:ignore acd alvistack askpass awk azureblob azurefiles basebackup bashopts bwlimit cdpath chown chunker cmnd combinebackup datab dependabot doub dparam dumpall duplicacy egid euid evn fichier filefabric flock gcd gcs gdrive goarch gofmt gonoproxy gonosumdb googledrive goprivate goproxy goroutines gotestsum groupmap gssencmode hubic iclouddrive inplace internxt isready keepalive keygen ldflags linkbox lipa mapfile minio minios mktemp msgs2stderr namenode noexec nopasswd odb oracleobjectstorage passfile passwordless pgappname pgdata pgdatabase pgdg pgdmp pggssencmode pghost pghostaddr pgpass pgpassfile pgpassword pgport pgrep pgrequiressl pgservice pgsslmode pgsslrootcert pgsysconfdir pguser pipestatus protondrive publickey rclonelink receivewal rustfs sftpc shellopts shlvl smb sshd sslmode sslrootcert storj subcmds submitenv subtests sudoers tablespaces tblspc testdata testdox tpslimit ttyin ttyout unrestrict unzip usermap verifybackup visudo walsenders wasabi webdav -->
 <!-- cspell:ignore fsynclock goccy jessevdk mongoexport mongoimport safecast subdocument userns -->
+<!-- cspell:ignore aio apparmor autoset binlog docker fds gtid innodb mariabackup mariadbd mbstream backuped healthcheck infoschema mdev memfd mtime myisam tmpfs xbstck mylogin mysqld runargv sql xbstream xtrabackup -->

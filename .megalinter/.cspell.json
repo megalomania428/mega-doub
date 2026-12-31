@@ -3,11 +3,17 @@
   "import": [".cspell-action.json"],
   "words": [
     "basebackup",
+    "dbconn",
+    "dbsource",
     "doub",
+    "ftwrl",
     "lintignore",
     "mongoconn",
     "mongofsync",
     "mongox",
+    "mysqlconn",
+    "mysqldump",
+    "mysqlftwrl",
     "oplog",
     "pgbackup",
     "pgbasebackup",
@@ -15,12 +21,15 @@
     "pgdump",
     "pgdumpall",
     "pgsource",
+    "pipesession",
     "rclonefilter",
     "rcloneremote",
     "rclonex",
     "rustfs",
     "testdata",
     "testfreezer",
-    "testsource"
+    "testsource",
+    "xbstream",
+    "xtrabackup"
   ]
 }

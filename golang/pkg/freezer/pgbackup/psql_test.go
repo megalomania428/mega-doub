@@ -32,6 +32,7 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/config"
 	"github.com/megalomania428/mega-doub/pkg/hook"
 	"github.com/megalomania428/mega-doub/pkg/pgconn"
+	"github.com/megalomania428/mega-doub/pkg/pipesession"
 	"github.com/megalomania428/mega-doub/pkg/secret"
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
@@ -331,10 +332,10 @@ func stdinLines(t *testing.T, binDir string) []string {
 		if marker == "" {
 			marker = rest
 		}
-		if rest != marker || !strings.HasPrefix(rest, markerPrefix) ||
-			len(rest) != len(markerPrefix)+26 {
+		if rest != marker || !strings.HasPrefix(rest, pipesession.MarkerPrefix) ||
+			len(rest) != len(pipesession.MarkerPrefix)+26 {
 			t.Errorf("marker %q, want the same marker %q with prefix %q", rest, marker,
-				markerPrefix)
+				pipesession.MarkerPrefix)
 		}
 		lines[i] = `\echo <marker>`
 	}
@@ -410,7 +411,7 @@ func Test_psqlSession_freezeThaw(t *testing.T) {
 			want := []transport.Cmd{{Path: filepath.Join(binDir, "psql"),
 				Args: append(slices.Clone(psqlArgs), "host='/var/run/postgresql' "+
 					"hostaddr='' port='5432' dbname='postgres' "+
-					"application_name='mega-doub'")}}
+					"application_name='mega-doub'"), Control: true}}
 			if got := tr.recorded(); !reflect.DeepEqual(got, want) {
 				t.Errorf("commands = %#v, want %#v", got, want)
 			}
@@ -594,7 +595,7 @@ func Test_psqlSession_password(t *testing.T) {
 				Args: slices.Concat([]string{"-c", passwordScript, "sh",
 					filepath.Join(binDir, "psql")}, psqlArgs,
 					[]string{"host='/var/run/postgresql' hostaddr='' port='5432' " +
-						"dbname='postgres' application_name='mega-doub'"})}}
+						"dbname='postgres' application_name='mega-doub'"}), Control: true}}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("commands = %#v, want %#v", got, want)
 			}
@@ -838,7 +839,7 @@ func within(t *testing.T, what string, d time.Duration, fn func()) time.Duration
 func waitDone(t *testing.T, s *psqlSession) {
 	t.Helper()
 	select {
-	case <-s.finish():
+	case <-s.Finished():
 	case <-time.After(30 * time.Second):
 		t.Fatal("the goroutine of the wait of psql does not end after its result")
 	}
@@ -1036,7 +1037,7 @@ func Test_psqlSession_closeBounded(t *testing.T) {
 func shutdownEndedIn(t *testing.T, s *psqlSession) {
 	t.Helper()
 	select {
-	case <-s.shutdownDone:
+	case <-s.ShutdownDone():
 	case <-time.After(30 * time.Second):
 		t.Fatal("the work of shutdown does not end after the release")
 	}

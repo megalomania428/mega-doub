@@ -31,6 +31,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // pgStandDatabase is the database of TestPostgresStand, with spaces, '=', a quote, a
@@ -307,7 +309,7 @@ func randomPgRole(user string) string {
 func testPostgresStand(t *testing.T, s *pgStand, version int) {
 	c := s.start(t, version, true)
 	label := `{{index .Config.Labels "%s"}}`
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), podmanCallTimeout)
 	owner := text(t, s.podmanCmd(ctx, "inspect", "--format",
 		fmt.Sprintf(label+" "+label+" "+label, standLabelPID, standLabelStart, pgLabelRun),
 		c.name))
@@ -839,7 +841,7 @@ func Test_serverTimings_times(t *testing.T) {
 func fakeProgram(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	must(t, os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	must(t, executable.Write(path, "#!/bin/sh\n"+body+"\n"))
 	return path
 }
 

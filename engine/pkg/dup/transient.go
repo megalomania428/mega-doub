@@ -27,7 +27,7 @@ import (
 const maxOrigErr = 8
 
 // statusCodes take the HTTP status out of the error types of the SDKs of the backends
-// of duplicacy p003 that reach the caller through Unwrap.
+// of duplicacy p004 that reach the caller through Unwrap.
 var statusCodes = []func(error) (int, bool){
 	statusOf(func(e awserr.RequestFailure) int { return e.StatusCode() }),
 	statusOf(func(e *s3.Error) int { return e.StatusCode }),

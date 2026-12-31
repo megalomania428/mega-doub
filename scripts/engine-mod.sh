@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# cspell:ignore aklxe cbcb doub duplicacy gffv gonosumdb goproxy gotoolchain mktemp
-# cspell:ignore cmzumh hqhl lcwbg modfile goversion nxadm nzia
+# cspell:ignore doub duplicacy ghtj gonosumdb goproxy gotoolchain ilwl mktemp
+# cspell:ignore cmzumh hqhl lcwbg modfile goversion nxadm nzia tjyf xrtv
 # Generates engine/go.mod and engine/go.sum, which git does not keep, from the template
 # below with go mod tidy. GOPROXY and GONOSUMDB come from scripts/module-proxy.sh.
 set -euo pipefail
@@ -33,11 +33,11 @@ module='github.com/megalomania428/mega-doub'
 # The versions follow scripts/module-proxy.sh. GONOSUMDB keeps duplicacy.invalid,
 # rclone.invalid and mongo-tools.invalid out of the checksum database, so these lines of
 # go.sum check the integrity of the modules.
-version='v3.3.0-p003'
-zip_hash='Zx6mYLvwCmmAKLXE0rlHmu'  # DevSkim: ignore DS173237
-zip_hash+='j73a12ka8A512B/ryRGZk=' # DevSkim: ignore DS173237
-mod_hash='mw7oPUGffv3Yu3PMlTGWoz'  # DevSkim: ignore DS173237
-mod_hash+='f3XnL06eR4FIK8R/cbcbI=' # DevSkim: ignore DS173237
+version='v3.3.0-p004'
+zip_hash='/dpe+x/6Z4C5nIlwlZpFun'  # DevSkim: ignore DS173237
+zip_hash+='njh5bvYXrtv5giS0TjyfE=' # DevSkim: ignore DS173237
+mod_hash='TarLIjGhtjDQLeiCrMCysV'  # DevSkim: ignore DS173237
+mod_hash+='PEsMJNEhrGGRzG5TELRhA=' # DevSkim: ignore DS173237
 rclone_version='v1.76.0-p003'
 rclone_zip_hash='q9v1DKGoHEpWG5zrCmzumh'  # DevSkim: ignore DS173237
 rclone_zip_hash+='T+KT5S+B8oHo1CwNHTeWk=' # DevSkim: ignore DS173237
@@ -102,7 +102,9 @@ log="${work}/tidy.log"
   printf '\tgithub.com/rclone/rclone v1.76.0\n'
   printf '\tgithub.com/mongodb/mongo-tools v0.0.0-20261102162629-99fd6bc7140e\n'
   printf '\tgo.mongodb.org/mongo-driver/v2 v2.9.2\n'
+  printf '\tgithub.com/go-sql-driver/mysql v1.11.0\n'
   printf '\tgithub.com/nxadm/tail v1.4.11\n'
+  printf '\tgolang.org/x/sys v0.50.0\n'
   printf '\t%s v0.0.0-00010101000000-000000000000\n)\n\n' "${module}"
   printf 'replace %s => ../golang\n' "${module}"
   printf 'replace github.com/rclone/rclone => rclone.invalid %s\n' "${rclone_version}"

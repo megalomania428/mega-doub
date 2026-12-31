@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/megalomania428/mega-doub/pkg/executable"
 )
 
 // pgWrapperCall is what the fake podman of Test_pgStand_wrapper got: its arguments and
@@ -124,7 +126,7 @@ func Test_pgStand_wrapper(t *testing.T) {
 			s := &pgStand{podman: podman, awk: awk, runtimeDir: tt.fields.runtimeDir,
 				runtimeSet: tt.fields.runtimeSet}
 			wrapper := filepath.Join(dir, "psql")
-			must(t, os.WriteFile(wrapper, []byte(s.wrapper(container, program, env)), 0o700))
+			must(t, executable.Write(wrapper, s.wrapper(container, program, env)))
 			cmd := exec.Command(wrapper, tt.args.args...)
 			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"),
 				"MEGA_DOUB_IT_CALLS=" + calls}, tt.args.env...)
@@ -357,10 +359,9 @@ func testPgWrapper(t *testing.T, c *pgCluster) {
 	t.Helper()
 	dir := t.TempDir()
 	sh := filepath.Join(dir, "sh")
-	must(t, os.WriteFile(sh, []byte(c.stand.wrapper(c.name, "/bin/sh", c.env)), 0o700))
+	must(t, executable.Write(sh, c.stand.wrapper(c.name, "/bin/sh", c.env)))
 	absent := filepath.Join(dir, "absent")
-	must(t, os.WriteFile(absent, []byte(c.stand.wrapper(c.name+"-absent", "/bin/sh", c.env)),
-		0o700))
+	must(t, executable.Write(absent, c.stand.wrapper(c.name+"-absent", "/bin/sh", c.env)))
 	data := make([]byte, 1<<20)
 	_, _ = rand.Read(data)
 	const vars = `printf '%s|%s|%s|%s' "${PGAPPNAME-unset}" "${PGEMPTY-unset}" ` +
