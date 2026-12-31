@@ -50,10 +50,11 @@ const partialSuffix = ".part"
 // run prunes and check.threads when backup checks; backup draws the bar when
 // sr.progress is set and notes its start in sr.started for its checks.
 //
-// backup first runs the post hooks of the markers of the earlier runs, see markers.
-// Without targets it then prepares the copy directory and opens the session once. With
-// targets it prepares the directory, opens a probe session, collects, removes the .part
-// files and opens the working session.
+// backup first runs the post hooks of the markers of the earlier runs, see markers, then
+// refuses while rsync of a previous run still runs and removes the key directories that
+// the killed runs have left, see leftovers. Without targets it then prepares the copy
+// directory and opens the session once. With targets it prepares the directory, opens a
+// probe session, collects, removes the .part files and opens the working session.
 func (sr storageRun) runCommand(ctx context.Context, name string) int {
 	c := sr.loaded.Config
 	threads := c.Storage.Threads

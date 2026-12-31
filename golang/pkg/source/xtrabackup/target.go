@@ -29,9 +29,9 @@ import (
 	"github.com/megalomania428/mega-doub/pkg/transport"
 )
 
-// keyDirPrefix is the prefix of the temporary directory of the key files of rsync inside
+// KeyDirPrefix is the prefix of the temporary directory of the key files of rsync inside
 // the state directory, apart from that of the source files.
-const keyDirPrefix = "xtrabackup-"
+const KeyDirPrefix = "xtrabackup-"
 
 // passphraseVar is the variable of the rsync process that the askpass program prints.
 var passphraseVar = project.EnvPrefix + "XTRABACKUP_KEY_PASSPHRASE"
@@ -370,7 +370,7 @@ func (s *Source) rsyncOptions(rt *source.Runtime, log *slog.Logger, dir, part st
 		rsync.WithTransport(rt.Transport),
 		rsync.WithStateDir(rt.StateDir),
 		rsync.WithPartialDir(partial),
-		rsync.WithKeyDirPrefix(keyDirPrefix),
+		rsync.WithKeyDirPrefix(KeyDirPrefix),
 		rsync.WithPassphraseVar(passphraseVar),
 		rsync.WithLogger(log),
 	}

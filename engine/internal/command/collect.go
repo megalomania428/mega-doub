@@ -166,6 +166,9 @@ func (cl *collection) prepare(ctx context.Context) int {
 	if code := cl.markers.recoverMarkers(ctx); code != model.ExitOK {
 		return code
 	}
+	if code := sr.leftovers(ctx); code != model.ExitOK {
+		return code
+	}
 	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return sr.failed(ctx, stepFailure{operation: operationBackup,
 			err: fmt.Errorf("prepare copy directory: %w", err)})
